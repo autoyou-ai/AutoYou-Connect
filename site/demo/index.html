@@ -12,15 +12,15 @@
 </head>
 <body>
 <main>
-  <div class="top"><span class="tag">AUTOYOU CONNECT / A SHAREABLE LOCAL APP</span><a href="../">About Connect</a></div>
+  <div class="top"><span class="tag">AUTOYOU CONNECT / A SHAREABLE LOCAL APP</span><a href="https://github.com/autoyou-ai/AutoYou-Connect">About Connect</a></div>
   <h1>Local Rally.</h1>
   <p>One orange cube. A few mint hurdles. Space, tap, or click to jump.</p>
   <canvas id="game" width="900" height="360" tabindex="0" role="img" aria-label="Local Rally game. Jump with Space, the up arrow, or a tap to avoid the mint hurdles."></canvas>
   <div class="controls"><button id="jump" type="button">Start game</button><span class="score">Hurdles: <output id="score">0</output></span></div>
   <p id="status" role="status" aria-live="polite">Ready when you are. Start, then jump over the hurdles.</p>
-  <p class="note">This game has no account, analytics, external assets or audio. It runs separately in each browser. It is not a multiplayer server. Sharing it proves that your local web server can reach a friend's browser through Connect.</p>
-  <details><summary>Run and share this demo from the source checkout</summary><pre><code>python -m http.server 3000 --bind 127.0.0.1 --directory autoyou-website/autoyou-connect/demo
-autoyou-connect host --share game=http://127.0.0.1:3000</code></pre><p class="note">Use separate terminals at the repository root. Send the private invite to your friend. They join in Connect, then open the shared <strong>game</strong> app. Both people need Connect running.</p></details>
+  <p class="note">Each player gets a separate round. To share your local copy with a friend, run the game on your computer and invite them through Connect.</p>
+  <details><summary>Run and share this demo from the source checkout</summary><pre><code>python -m http.server 3000 --bind 127.0.0.1 --directory site/demo
+autoyou-connect host --share game=http://127.0.0.1:3000</code></pre><p class="note">Use separate terminals at the root of the standalone AutoYou-Connect repository. Send the private invite to your friend. They join in Connect, then open the shared <strong>game</strong> app. Both people need Connect running.</p></details>
   <footer>Built to be shared from localhost. No deployment required.</footer>
 </main>
 <script>

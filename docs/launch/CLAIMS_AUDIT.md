@@ -1,4 +1,4 @@
-# App-sharing marketing claims: implementation and evidence
+# How app sharing works and what the demo covers
 
 This audit checks product behavior, configuration and interoperability evidence.
 It is not a cryptographic hardness assessment, independent security audit,

@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,7 +21,7 @@ class DraftPublication(unittest.TestCase):
         document = {"id": 42, "tag_name": tag, "draft": True, "assets": [],
                     "html_url": "https://github.com/" + repository + "/releases/tag/" + tag}
         if corrupt:
-            document["assets"].append({"name": receipt.name, "size": receipt.stat().st_size,
+            document["assets"].append({"name": "Build-verification.zip", "size": receipt.stat().st_size,
                                        "digest": "sha256:" + "0" * 64})
         state = {"release": document if existing else None, "created": 0, "published": 0, "by_id": 0}
 
@@ -51,8 +52,15 @@ class DraftPublication(unittest.TestCase):
                 state["created"] += 1
             elif args[:3] == ["gh", "release", "upload"]:
                 for filename in args[6:]:
+                    filename, label = filename.rsplit("#", 1)
+                    self.assertTrue(label)
                     path = Path(filename)
-                    if path.name in {"QUALIFICATION.json", "SHA256SUMS"}:
+                    if path.name == "Build-verification.zip":
+                        with zipfile.ZipFile(path) as bundle:
+                            self.assertEqual(sorted(bundle.namelist()), sorted([receipt.name, "QUALIFICATION.json"]))
+                            self.assertEqual(bundle.read(receipt.name), receipt.read_bytes())
+                            self.assertNotIn(b"\r\n", bundle.read("QUALIFICATION.json"))
+                    if path.name == "SHA256SUMS":
                         self.assertNotIn(b"\r\n", path.read_bytes(), "Draft metadata must resume identically across Windows and Linux")
                     state["release"]["assets"].append({"name": path.name, "size": path.stat().st_size,
                                                         "digest": "sha256:" + publisher.release.sha256(path)})
@@ -63,6 +71,7 @@ class DraftPublication(unittest.TestCase):
         with patch.object(publisher.release, "version", return_value="1.2.3"), \
                 patch.object(publisher.release, "verify_set", return_value=qualification), \
                 patch.object(publisher, "release_notes", return_value="Synthetic release notes"), \
+                patch.object(publisher, "labels", return_value={"Build-verification.zip": "Records", "SHA256SUMS": "Checksums"}), \
                 patch.object(publisher, "api", side_effect=api), \
                 patch.object(publisher.subprocess, "run", side_effect=run), \
                 patch.object(publisher.subprocess, "check_output", return_value=json.dumps([{"synthetic": True}])):
@@ -72,7 +81,7 @@ class DraftPublication(unittest.TestCase):
         self.assertEqual(state["published"], 1)
         self.assertGreaterEqual(state["by_id"], 3)
         self.assertEqual({asset["name"] for asset in state["release"]["assets"]},
-                         {receipt.name, "QUALIFICATION.json", "SHA256SUMS"})
+                         {"Build-verification.zip", "SHA256SUMS"})
 
     def test_new_and_resumed_drafts_use_id_before_publication(self):
         for existing in [False, True]:

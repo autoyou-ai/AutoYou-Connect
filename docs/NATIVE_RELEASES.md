@@ -31,6 +31,32 @@ Authenticode identity is configured. Ad-hoc Apple candidates retain
 signing are separate operations. This workflow does not submit to a store or
 change a developer account.
 
+## Public downloads
+
+The release page links to six installers. Portable archives and the two Mac
+CLI builds are in a separate section. All fourteen packages are individually
+downloadable. The GitHub-generated source archives are always separate.
+
+`Build-verification.zip` holds the six attested receipts, fourteen individual
+checksums, fourteen dependency inventories and `QUALIFICATION.json`. Extract it
+to inspect the original records. GitHub CLI can verify an extracted receipt
+against the release workflow and pinned source revision.
+
+```sh
+gh attestation verify ./RECEIPT_FILE --repo autoyou-ai/AutoYou-Connect \
+  --signer-workflow autoyou-ai/AutoYou-Connect/.github/workflows/release.yml \
+  --source-digest FULL_COMMIT_SHA --deny-self-hosted-runners
+```
+
+Replace the two placeholders with the chosen receipt filename and the full
+commit behind the tag. Check the package hash against the verified receipt.
+The separate `SHA256SUMS` lists public files. For the first compacted release
+it retains the original checksums of individual records inside the ZIP.
+
+After a successful publication update the direct links in `README.md` and
+`site/index.html` together. Keep them on the last working tag until downloads
+have been verified. The source validation checks both lists.
+
 ## Local qualification
 
 Start from a clean, committed standalone checkout on the matching OS and CPU.

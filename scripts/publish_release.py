@@ -8,8 +8,8 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
-from urllib.parse import quote
 
+from downloads import labels, public_files, release_notes
 import release
 
 
@@ -52,43 +52,6 @@ def release_for_tag(repository: str, tag: str):
     raise ValueError("Release listing exceeds the bounded draft lookup")
 
 
-def release_notes(directory: Path, repository: str, tag: str) -> str:
-    rows = []
-    receipts = [json.loads(path.read_text(encoding="utf-8")) for path in directory.glob("*.receipt.json")]
-    receipts.sort(key=lambda receipt: list(release.TARGETS).index(receipt["target"]))
-    for receipt in receipts:
-        system, architecture = release.TARGETS[receipt["target"]]
-        assets = [item["name"] for item in receipt["assets"] if not item["name"].endswith((".sha256", ".sbom.json"))]
-        def link(suffix, label):
-            name = next(name for name in assets if name.endswith(suffix))
-            return f"[{label}](https://github.com/{repository}/releases/download/{tag}/{quote(name, safe='')})"
-        if system == "windows":
-            installer, portable, cli = link(".exe", "Setup EXE"), link(".zip", "Portable ZIP"), "Included in ZIP"
-        elif system == "macos":
-            installer, portable, cli = link(".dmg", "DMG"), link(".zip", "App ZIP"), link(".tar.gz", "CLI archive")
-        else:
-            installer, portable, cli = link(".deb", "Ubuntu DEB"), link(".tar.gz", "Portable archive"), "Included in archive"
-        label = {"windows": "Windows", "macos": "macOS", "linux": "Ubuntu / WSL"}[system]
-        rows.append(f"| {label} | {architecture} | {installer} | {portable} | {cli} |")
-    return (
-        "Choose the operating system and CPU used by your computer.\n\n"
-        "| Platform | CPU | Installer | Portable | CLI |\n"
-        "| --- | --- | --- | --- | --- |\n" + "\n".join(rows) + "\n\n"
-        "Windows candidates have no Authenticode signature and retain `UNOFFICIAL-UNSIGNED` labels. "
-        "macOS application candidates are ad-hoc signed, not notarized, and retain `UNOFFICIAL-ADHOC` labels. "
-        "Store distribution and production signing are separate.\n\n"
-        "All six native targets passed workspace tests, strict Clippy, the CLI protocol smoke and bundled desktop UI startup. "
-        "Receipts identify one source commit and the exact tested executable hashes. Portable payloads include the tested "
-        "binaries and license notices. Ubuntu DEB files declare the required runtime libraries; portable archives list them.\n\n"
-        "Verify `SHA256SUMS` and the GitHub build attestations before installation. Dependency inventories, native receipts "
-        "and `QUALIFICATION.json` accompany the downloads.\n\n"
-        f"See the [support matrix](https://github.com/{repository}/blob/{tag}/docs/SUPPORT.md) and "
-        f"[native desktop implementation status](https://github.com/{repository}/blob/{tag}/docs/NATIVE_DESKTOP.md). "
-        "Native startup and encoded media/control tests do not qualify unfinished physical capture, system audio or native "
-        "input/viewer integration. No store release is announced here.\n"
-    )
-
-
 def publish(directory: Path, revision: str, repository: str):
     if repository != "autoyou-ai/AutoYou-Connect":
         raise ValueError("This publisher is scoped to the AutoYou-Connect repository")
@@ -122,11 +85,10 @@ def publish(directory: Path, revision: str, repository: str):
         temporary = Path(temporary)
         inventory = temporary / "QUALIFICATION.json"
         inventory.write_text(json.dumps(qualification, indent=2) + "\n", encoding="utf-8", newline="\n")
-        files = {path.name: path for path in directory.iterdir()}
-        files[inventory.name] = inventory
-        sums = temporary / "SHA256SUMS"
-        sums.write_text("".join(release.sha256(path) + "  " + name + "\n" for name, path in sorted(files.items())), encoding="utf-8", newline="\n")
-        files[sums.name] = sums
+        files = public_files(directory, inventory, temporary)
+        descriptions = labels(directory)
+        if descriptions.keys() != files.keys():
+            raise ValueError("Public download list differs from the qualified packages")
         notes = temporary / "notes.md"
         notes.write_text(release_notes(directory, repository, tag), encoding="utf-8", newline="\n")
         if current is not None:
@@ -142,13 +104,14 @@ def publish(directory: Path, revision: str, repository: str):
         if current is None or current.get("tag_name") != tag or not current.get("draft"):
             raise ValueError("GitHub did not return the expected draft release")
         release_id = current["id"]
-        missing = [str(path) for name, path in sorted(files.items()) if name not in present]
+        missing = [str(path) + "#" + descriptions[name] for name, path in sorted(files.items()) if name not in present]
         if missing:
             subprocess.run(["gh", "release", "upload", tag, "--repo", repository, *missing], check=True)
         staged = api(f"repos/{repository}/releases/{release_id}")
         if check_remote_assets(staged, files) != set(files):
             raise ValueError("Not every qualified asset reached the draft release")
-        api(f"repos/{repository}/releases/{release_id}", "-X", "PATCH", "-F", "draft=false", "-f", "make_latest=true")
+        api(f"repos/{repository}/releases/{release_id}", "-X", "PATCH", "-F", "draft=false", "-f", "make_latest=true",
+            "-F", "body=@" + str(notes))
         published = api(f"repos/{repository}/releases/{release_id}")
         if published.get("draft") or not published.get("published_at") or check_remote_assets(published, files) != set(files):
             raise ValueError("GitHub did not confirm the complete published release")

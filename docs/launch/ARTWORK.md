@@ -1,4 +1,16 @@
-# Campaign artwork
+# Illustrations and screenshots
+
+The animated diagram in `site/assets/share.svg` is original SVG and CSS
+under Apache-2.0. The two screens illustrate the flow of a web app. The
+animation stops when the reader requests reduced motion.
+
+`site/assets/open-game.png` is an unmodified screenshot of the Apps tab
+served by the released Windows x64 CLI. Two isolated profiles paired over
+loopback. Opening the game in the guest dashboard loaded Local Rally in
+the browser. The capture uses a 615 by 314 viewport at two device pixels
+per CSS pixel. It contains no invitation or dashboard URL.
+
+## Earlier concept art
 
 Both assets are original conceptual illustrations generated with the built-in
 image-generation tool in text-to-image mode for this project. They are not app

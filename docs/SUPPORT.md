@@ -1,4 +1,4 @@
-# Support and claim boundaries
+# Which devices can I use?
 
 AutoYou Connect shares selected local services over encrypted connections. It is
 not a universal hardware layer or a guarantee that every network will connect.
@@ -36,8 +36,8 @@ paths. A protocol test does not validate physical microphones or cameras.
 
 Invite-based peer connections do not require an AutoYou account or Connect
 subscription. Public GitHub source and release downloads need no AutoYou account.
-Website package downloads currently require sign-in. Optional Cloud Pair uses an account and service-specific
-eligibility. AI providers, internet access and relay hosting have separate costs.
+The Connect download page links directly to these GitHub packages.
+Optional Cloud Pair uses an account and service-specific eligibility. AI providers, internet access and relay hosting have separate costs.
 Original Connect software is Apache-2.0, including commercial use under its
 terms. Third-party components, hosted services and trademarks remain separate.
 
