@@ -205,14 +205,17 @@ impl DesktopEvent {
         Ok(event)
     }
 
-    /// Metadata matches the existing iOS/Android call-control discriminator.
+    /// Metadata matches the existing mobile and native desktop call-control
+    /// discriminators. This metadata is routing information, not authority.
     pub fn payload(&self, platform: &str) -> Result<Value, crate::ProtocolError> {
         self.validate()?;
-        if platform.is_empty() || platform.len() > 32 || !platform.is_ascii() || platform.chars().any(char::is_control) {
-            return Err(crate::ProtocolError::InvalidFrame);
-        }
+        let source = match platform {
+            "ios" | "android" | "chrome" => "autoyou_lite",
+            "windows" | "macos" | "linux" => "autoyou_desktop",
+            _ => return Err(crate::ProtocolError::InvalidFrame),
+        };
         let mut payload = serde_json::to_value(self).map_err(|_| crate::ProtocolError::InvalidFrame)?;
-        payload["source"] = Value::String("autoyou_lite".into());
+        payload["source"] = Value::String(source.into());
         payload["platform"] = Value::String(platform.into());
         Ok(payload)
     }
@@ -252,5 +255,19 @@ mod tests {
             assert!(DesktopEvent::decode(&serde_json::to_vec(&payload).unwrap()).is_err());
         }
         assert!(DesktopEvent::decode(&vec![b' '; MAX_DESKTOP_INPUT_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn native_and_mobile_routing_matches_the_current_server_discriminator() {
+        let event = DesktopEvent::Control { control_id: "synthetic-control".into(), request: ControlRequest::Stop };
+        for platform in ["windows", "macos", "linux", "ios", "android", "chrome"] {
+            let payload = event.payload(platform).unwrap();
+            let source = payload["source"].as_str().unwrap();
+            assert!(
+                (source == "autoyou_lite" && ["ios", "android", "chrome"].contains(&platform))
+                    || (source == "autoyou_desktop" && ["macos", "windows", "linux"].contains(&platform))
+            );
+        }
+        assert!(event.payload("unknown-platform").is_err());
     }
 }

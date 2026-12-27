@@ -4,8 +4,9 @@ permissions:
   contents: read
 env:
   CARGO_BUILD_JOBS: '2'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
+  # The current windows-latest MSVC linker requires this for Rust 1.91's
+  # extremely long generic debug symbols. Other target toolchains ignore it.
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C link-arg=/DEBUG:LongSymbolTruncate'
 jobs:
   validate:
     strategy:
