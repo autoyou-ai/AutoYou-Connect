@@ -125,10 +125,19 @@ pub fn record(cancel: Arc<AtomicBool>) -> Result<(Stream, Receiver<Packet>), Str
     Ok((stream, rx))
 }
 
+#[cfg(target_os = "linux")]
+fn playback_config(config: StreamConfig) -> StreamConfig {
+    // PulseAudio may prefill two seconds with its defaults. Request one
+    // 20 ms period at the device rate. CPAL double-buffers that period.
+    StreamConfig { buffer_size: cpal::BufferSize::Fixed(config.sample_rate / 50), ..config }
+}
+
 pub fn play(cancel: Arc<AtomicBool>) -> Result<(Stream, SyncSender<Packet>), String> {
     let device = host()?.default_output_device().ok_or("No default output device")?;
     let config = device.default_output_config().map_err(|_| "Cannot configure audio output")?.config();
     check(&config)?;
+    #[cfg(target_os = "linux")]
+    let config = playback_config(config);
     let (tx, rx) = sync_channel(QUEUE);
     let mut current: Packet = [0; SAMPLES];
     let (mut index, mut phase) = (SAMPLES, 0);
@@ -181,6 +190,17 @@ mod tests {
         assert!(cancel.load(Ordering::Acquire));
         stream_error(&cancel, cpal::ErrorKind::Xrun.into());
         assert!(cancel.load(Ordering::Acquire));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pulse_playback_uses_one_packet_period_at_the_device_rate() {
+        for (rate, frames) in [(44_100, 882), (48_000, 960), (96_000, 1920)] {
+            let device = StreamConfig { channels: 2, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
+            let stream = playback_config(device);
+            assert_eq!(stream.buffer_size, cpal::BufferSize::Fixed(frames));
+            assert_eq!((stream.channels, stream.sample_rate), (2, rate));
+        }
     }
 
     #[cfg(target_os = "linux")]
