@@ -119,9 +119,16 @@ if $has_desktop_deps && [[ -x "$desktop_bin" ]]; then
     exec_bin="/usr/bin/autoyou-connect-desktop %u"
 fi
 
-if [[ -f "$root/apps/autoyou-connect-desktop/icons/128x128.png" ]]; then
-    cp "$root/apps/autoyou-connect-desktop/icons/128x128.png" "$deb_root/usr/share/icons/hicolor/128x128/apps/autoyou-connect.png"
-fi
+# Match the desktop entry on low and high DPI panels, including Cinnamon.
+for size in 32 64 128 256 512; do
+    icon="${size}x${size}.png"
+    case "$size" in
+        256) icon=128x128@2x.png ;;
+        512) icon=icon.png ;;
+    esac
+    install -Dm644 "$root/apps/autoyou-connect-desktop/icons/$icon" \
+        "$deb_root/usr/share/icons/hicolor/${size}x${size}/apps/autoyou-connect.png"
+done
 for legal_file in LICENSE NOTICE THIRD-PARTY-NOTICES.md; do
     cp "$root/$legal_file" "$deb_root/usr/share/doc/autoyou-connect/$legal_file"
 done
@@ -159,6 +166,7 @@ Name=AutoYou Connect
 Comment=Private connections between your devices
 Exec=$exec_bin
 Icon=autoyou-connect
+StartupWMClass=Autoyou-connect-desktop
 Terminal=false
 Type=Application
 Categories=Network;Utility;

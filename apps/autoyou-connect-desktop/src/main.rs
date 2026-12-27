@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 #[cfg(target_os = "macos")]
 use tauri::menu::Submenu;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, IconMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
@@ -429,6 +429,12 @@ fn notify(app: &AppHandle, event: &Value) {
     let _ = app.notification().builder().title(title).body(body).show();
 }
 
+// Use the same artwork in the system menu and in the app. The menu
+// glyphs are small PNG renders of i-link and i-join from ui/icons.svg.
+fn menu_icon(bytes: &'static [u8]) -> tauri::Result<Option<tauri::image::Image<'static>>> {
+    tauri::image::Image::from_bytes(bytes).map(Some)
+}
+
 #[cfg(target_os = "macos")]
 fn build_macos_menu(app: &AppHandle) -> tauri::Result<()> {
     let about = PredefinedMenuItem::about(app, Some("About AutoYou Connect"), None)?;
@@ -448,8 +454,22 @@ fn build_macos_menu(app: &AppHandle) -> tauri::Result<()> {
         &[&about, &sep1, &settings, &sep2, &services, &hide, &hide_others, &show_all, &sep3, &quit],
     )?;
 
-    let invite = MenuItem::with_id(app, "menu-invite", "Invite someone…", true, Some("CmdOrCtrl+I"))?;
-    let join = MenuItem::with_id(app, "menu-join", "Join a device or server…", true, Some("CmdOrCtrl+J"))?;
+    let invite = IconMenuItem::with_id(
+        app,
+        "menu-invite",
+        "Invite someone…",
+        true,
+        menu_icon(include_bytes!("../icons/menu-invite.png"))?,
+        Some("CmdOrCtrl+I"),
+    )?;
+    let join = IconMenuItem::with_id(
+        app,
+        "menu-join",
+        "Join a device or server…",
+        true,
+        menu_icon(include_bytes!("../icons/menu-join.png"))?,
+        Some("CmdOrCtrl+J"),
+    )?;
     let palette = MenuItem::with_id(app, "menu-palette", "Search…", true, Some("CmdOrCtrl+K"))?;
     let sep_f = PredefinedMenuItem::separator(app)?;
     let close_win = MenuItem::with_id(app, "menu-hide-window", "Close to menu bar", true, Some("CmdOrCtrl+W"))?;
@@ -467,7 +487,14 @@ fn build_macos_menu(app: &AppHandle) -> tauri::Result<()> {
     let minimize = PredefinedMenuItem::minimize(app, None)?;
     let maximize = PredefinedMenuItem::maximize(app, None)?;
     let sep_w = PredefinedMenuItem::separator(app)?;
-    let show_main = MenuItem::with_id(app, "menu-open", "AutoYou Connect", true, Some("CmdOrCtrl+0"))?;
+    let show_main = IconMenuItem::with_id(
+        app,
+        "menu-open",
+        "AutoYou Connect",
+        true,
+        menu_icon(include_bytes!("../icons/32x32.png"))?,
+        Some("CmdOrCtrl+0"),
+    )?;
     let win_sub = Submenu::with_items(app, "Window", true, &[&minimize, &maximize, &sep_w, &show_main])?;
 
     let menu = Menu::with_items(app, &[&app_sub, &file_sub, &edit_sub, &win_sub])?;
@@ -529,9 +556,30 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         tracing::info!("No desktop tray host; using the main window");
         return Ok(());
     }
-    let open = MenuItem::with_id(app, "open", "Open AutoYou Connect", true, None::<&str>)?;
-    let invite = MenuItem::with_id(app, "invite", "Invite someone…", true, None::<&str>)?;
-    let join = MenuItem::with_id(app, "join", "Join a device or server…", true, None::<&str>)?;
+    let open = IconMenuItem::with_id(
+        app,
+        "open",
+        "Open AutoYou Connect",
+        true,
+        menu_icon(include_bytes!("../icons/32x32.png"))?,
+        None::<&str>,
+    )?;
+    let invite = IconMenuItem::with_id(
+        app,
+        "invite",
+        "Invite someone…",
+        true,
+        menu_icon(include_bytes!("../icons/menu-invite.png"))?,
+        None::<&str>,
+    )?;
+    let join = IconMenuItem::with_id(
+        app,
+        "join",
+        "Join a device or server…",
+        true,
+        menu_icon(include_bytes!("../icons/menu-join.png"))?,
+        None::<&str>,
+    )?;
     let status = MenuItem::with_id(app, "status", "Starting…", false, None::<&str>)?;
     let autostart = if app_store_build() {
         None
@@ -652,6 +700,14 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            // Set a larger runtime icon for Alt-Tab and high-DPI taskbars.
+            // The Mac Dock uses CFBundleIconFile from the application bundle.
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            if let Some(window) = app.get_webview_window("main")
+                && let Err(error) = window.set_icon(tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png"))?)
+            {
+                tracing::warn!(%error, "Using the default window icon");
+            }
             let platform = Platform {
                 shell: "desktop",
                 calls_in_browser: cfg!(any(target_os = "linux", target_os = "macos")),

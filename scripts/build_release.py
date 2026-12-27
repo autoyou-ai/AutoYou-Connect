@@ -14,6 +14,7 @@ import tempfile
 import release
 import smoke_binary
 import smoke_desktop
+import check_icons
 import generate_sbom
 
 
@@ -56,6 +57,7 @@ def build(target: str, output: Path):
         desktop = target_dir / "release/autoyou-connect-desktop"
     cli_proof = smoke_binary.smoke(cli.resolve(strict=True))
     desktop_proof = smoke_desktop.smoke(desktop.resolve(strict=True))
+    desktop_proof["packaged_icons"] = check_icons.verify(system, desktop, output)
     for artifact in list(output.iterdir()):
         if not artifact.name.endswith(".sha256"):
             document = generate_sbom.inventory(artifact, ROOT)
