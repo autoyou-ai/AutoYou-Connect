@@ -204,6 +204,7 @@ pub struct Engine {
     pub state_dir: PathBuf,
     pub platform: Platform,
     pub events: broadcast::Sender<Value>,
+    pub desktop: std::sync::OnceLock<Arc<dyn crate::desktop::DesktopReceiver>>,
     pub transfers: Arc<TransferStore>,
     pub pairing: Arc<PairingManager>,
     pub pap: Arc<PapManager>,
@@ -263,6 +264,7 @@ impl Engine {
             state_dir,
             platform,
             events: broadcast::channel(2048).0,
+            desktop: std::sync::OnceLock::new(),
             transfers,
             pairing,
             pap,
@@ -663,12 +665,30 @@ impl Engine {
                 SessionEvent::Message(envelope) if envelope.message_type() == MessageType::PeerControl => {
                     self.on_peer_control(role, &remote, &envelope);
                 }
+                SessionEvent::Message(envelope)
+                    if envelope.message_type() == MessageType::VoiceCallControl
+                        && envelope
+                            .str_field("event")
+                            .is_some_and(|name| name.starts_with("remote_desktop_") || name == "connect_desktop") =>
+                {
+                    if let Some(receiver) = self.desktop.get() {
+                        receiver.message(id, &peer, &envelope);
+                    }
+                }
                 SessionEvent::Message(envelope) => {
                     self.emit(json!({"type": "message", "session": id, "message_type": envelope.message_type(), "payload": envelope.payload}));
                 }
                 SessionEvent::Call(call) => self.on_call(id, role, &remote, call),
                 SessionEvent::Rtt(ms) => self.emit(json!({"type": "rtt", "session": id, "remote": remote, "rtt_ms": ms})),
                 SessionEvent::Media(frame) => {
+                    if matches!(
+                        frame.header.kind,
+                        autoyou_connect::wire::media::MediaKind::Screen | autoyou_connect::wire::media::MediaKind::SystemAudio
+                    ) && let Some(receiver) = self.desktop.get()
+                    {
+                        receiver.media(id, frame);
+                        continue;
+                    }
                     self.emit(json!({
                         "type": "media",
                         "session": id,
@@ -682,6 +702,9 @@ impl Engine {
                 }
                 SessionEvent::Input(_) => {}
                 SessionEvent::Closed(reason) => {
+                    if let Some(receiver) = self.desktop.get() {
+                        receiver.closed(id);
+                    }
                     lock(&self.sessions).remove(&id);
                     lock(&self.pending_calls).remove(&id);
                     if self.session_for(&remote).is_none() {

@@ -3,6 +3,7 @@
 'use strict';
 (() => {
   const TAURI = window.__TAURI__;
+  let desktopSharing;
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const hashParams = new URLSearchParams(location.hash.includes('token=') ? location.hash.slice(1) : '');
   let token = hashParams.get('token') || safeSession('get', 'ayc-token') || '';
@@ -411,7 +412,7 @@
     password_totp: { title: 'Link, password and code', desc: 'Adds a 6-digit code from an authenticator app. The strongest option.', status: 'People join with your link, password and a code' },
   };
   const PERMISSIONS = [
-    ['chat', 'Chat'], ['browser', 'Web apps'], ['files', 'Files and media'], ['media', 'Voice and video'], ['proxy', 'Internet'], ['pap', 'Personal Agents'], ['control', 'Remote control (not used yet)'],
+    ['chat', 'Chat'], ['browser', 'Web apps'], ['files', 'Files and media'], ['media', 'Voice, video and desktop'], ['proxy', 'Internet'], ['pap', 'Personal Agents'], ['control', 'Remote control (also requires approval when sharing)'],
   ];
   const TRANSFER_TEXT = { sending: 'Sending', receiving: 'Receiving', completed: 'Done', failed: 'Failed', cancelled: 'Cancelled' };
   const OS_TEXT = { macos: 'macOS', windows: 'Windows', linux: 'Linux', ios: 'iOS', android: 'Android' };
@@ -946,6 +947,8 @@
             try { const { url } = await api('open-app', { conversation: c.id, app: 'web-workspace' }); await openUrl(url); }
             catch (e) { toast(e.message, { error: true }); }
           } }) : null,
+          desktopSharing && c.session && c.status === 'online' && !c.space && !c.server && !c.peer_link && !isPeerLink(c)
+            ? button('', { iconName: 'screen', title: 'Share desktop', onclick: () => desktopSharing.offer(c) }) : null,
           c.kind === 'my-space' ? null : button('', { iconName: 'phone', title: canCall ? 'Voice call' : 'Connect to call', disabled: !canCall, onclick: () => startCall(c, false) }),
           c.kind === 'my-space' ? null : button('', { iconName: 'video', title: canCall ? 'Video call' : 'Connect to call', disabled: !canCall, onclick: () => startCall(c, true) }),
           moreMenu(c))),
@@ -3973,6 +3976,12 @@
     window.addEventListener('focus', refreshCloudSignIn);
     parseRoute();
     listen(onEvent);
+    if (TAURI && platform.desktop && !platform.store) {
+      try {
+        const { mountDesktop } = await import('./desktop.js');
+        desktopSharing = mountDesktop({ native, h, button, busy, dialog, dialogHead, toast, findConnection });
+      } catch { toast('Desktop sharing could not load.', { error: true }); }
+    }
     await refresh(true);
     if (S) handleLaunch();
     if (TAURI) { try { const pending = await native('take_pending_link'); if (pending) openJoin(pending); } catch { /* none */ } }

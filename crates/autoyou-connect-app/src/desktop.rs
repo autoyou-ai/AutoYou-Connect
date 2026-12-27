@@ -15,6 +15,14 @@ use std::time::{Duration, Instant};
 const LEASE_LIFETIME: Duration = Duration::from_secs(10 * 60);
 const MAX_INPUT_AGE: Duration = Duration::from_millis(200);
 
+/// Installed only by the native application. Never forward control payloads
+/// or captured pixels to the browser dashboard or the generic event log.
+pub trait DesktopReceiver: Send + Sync {
+    fn message(&self, session: u64, peer: &autoyou_connect::PeerSession, envelope: &autoyou_connect::wire::envelope::Envelope);
+    fn media(&self, session: u64, frame: autoyou_connect::wire::media::MediaFrame);
+    fn closed(&self, session: u64);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallIdentity {
     pub endpoint: [u8; 32],

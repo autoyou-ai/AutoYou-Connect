@@ -324,6 +324,31 @@ async fn scopes_limit_what_a_peer_may_do_and_revocation_disconnects() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn changing_permissions_reconnects_with_the_same_pairing() {
+    let mut world = world("updated-grant");
+    let (registry, connector) = client(&mut world, "updated-guest");
+    let ticket = world.host.ticket(world.route.clone(), None).unwrap();
+    let host_id = ticket.endpoint_id().unwrap();
+    let session = joined(registry.join(&connector, &ticket, &Credentials::none()).await.unwrap());
+    let host_side = host_session(&mut world).await;
+    let peer_id = host_side.remote_id().to_string();
+    assert!(!host_side.permits("control"));
+    world.host.set_peer_scopes(&peer_id, &["media".into(), "control".into()]).unwrap();
+    let reason = tokio::time::timeout(Duration::from_secs(10), session.closed()).await.unwrap();
+    assert!(!reason.contains("revoked"), "{reason}");
+    let (updated, _) = registry.reconnect(&connector, &host_id, &Credentials::none()).await.unwrap();
+    let new_host = host_session(&mut world).await;
+    assert!(new_host.permits("control"));
+    assert!(!new_host.permits("chat"));
+    world.host.set_peer_scopes(&peer_id, &["media".into()]).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), updated.closed()).await.unwrap();
+    let (_again, _) = registry.reconnect(&connector, &host_id, &Credentials::none()).await.unwrap();
+    let final_host = host_session(&mut world).await;
+    assert!(!final_host.permits("control"));
+    assert!(final_host.permits("media"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn ping_measures_round_trip_time() {
     let mut world = world("ping");
     let (registry, connector) = client(&mut world, "ping");

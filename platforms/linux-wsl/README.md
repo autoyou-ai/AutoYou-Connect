@@ -11,7 +11,7 @@ build inside the included [`Dockerfile.ubuntu-build`](./Dockerfile.ubuntu-build)
 An Ubuntu 26.04 build does not establish Ubuntu 24.04 compatibility.
 
 ```bash
-# Native Ubuntu / WSL2 Ubuntu (install libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev dpkg-dev build-essential)
+# Native Ubuntu / WSL2 Ubuntu (install libwebkit2gtk-4.1-dev libasound2-dev libxkbcommon-dev libgtk-3-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev dpkg-dev build-essential)
 bash platforms/linux-wsl/package-ubuntu.sh --check
 bash platforms/linux-wsl/package-ubuntu.sh
 
@@ -30,6 +30,10 @@ using `dpkg-shlibdeps`; the archive includes them in `RUNTIME-DEPENDENCIES.txt`.
 ARM64 builds use `Ubuntu-arm64` filenames. The
 [GitHub release workflow](../../docs/NATIVE_RELEASES.md) builds each architecture
 on a native Ubuntu 24.04 runner and verifies the packaged executable hashes.
+
+For a headless package use `--cli-only`. The default package requires all desktop headers.
+
+The [desktop sharing preview](../../docs/NATIVE_DESKTOP.md) can host from a native X11 session. WSLg cannot capture the Windows desktop.
 
 ## Notes
 

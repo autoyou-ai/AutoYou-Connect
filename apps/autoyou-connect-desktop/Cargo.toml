@@ -23,11 +23,22 @@ tauri-plugin-opener = "=2.7.3"
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+ring.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
+enigo = { version = "=0.6.1", default-features = false, features = ["x11rb"] }
+jpeg-encoder = "=0.7.1"
+cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9.12"
+x11rb = { version = "=0.13.2", features = ["randr", "xtest"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+xcap = { version = "=0.11.0", default-features = false }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winsafe = { version = "=0.0.29", features = ["user"] }
 
 [lints]
 workspace = true

@@ -1,4 +1,4 @@
-/* AutoYou Connect design system — elevated for macOS native overlay chrome,
+/* AutoYou Connect design system â€” elevated for macOS native overlay chrome,
    interactive topology, bidirectional media studio, and command palette. */
 
 :root {
@@ -733,3 +733,24 @@ textarea.input { min-height: 84px; resize: vertical; font-family: var(--font-mon
   border-radius: var(--r-md);
   background: var(--surface);
 }
+
+/* Consent and viewing surfaces in the packaged desktop app. */
+.desk-choice, .desk-picker { display: flex; align-items: center; gap: 10px; margin: 14px 0; }
+.desk-picker select { flex: 1; min-width: 0; }
+.desk-id { display: block; font-size: var(--t-12); color: var(--ink-2); overflow-wrap: anywhere; }
+.desk-notice {
+  position: fixed; inset: auto 16px 16px auto; z-index: 95; width: min(380px, calc(100vw - 32px));
+  display: grid; gap: 10px; padding: 18px; overflow-wrap: anywhere; max-height: calc(100vh - 40px); overflow: auto;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-top: 4px solid var(--danger);
+  border-radius: var(--r-md); box-shadow: var(--shadow-pop);
+}
+.desk-notice .desk-choice { margin: 0; }
+.desk-viewer { position: fixed; inset: 0; z-index: 45; display: grid; grid-template-rows: auto minmax(0,1fr); background: #111225; }
+.desk-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; background: var(--surface); min-width: 0; }
+.desk-tools strong { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-os="macos"] .desk-tools { padding-left: 84px; padding-top: 30px; }
+.desk-tools output { min-width: 5ch; font-size: var(--t-13); text-align: center; }
+.desk-viewport { display: flex; overflow: auto; min-width: 0; background: #111225; }
+.desk-viewport img { display: block; margin: auto; flex: none; max-width: none; height: auto; width: 0; user-select: none; }
+.desk-viewport img.controlling { touch-action: none; outline: 3px solid var(--signal); outline-offset: -3px; }
+.desk-wait { margin: auto; color: #eeeef9; }

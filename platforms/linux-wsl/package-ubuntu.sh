@@ -49,13 +49,16 @@ file_arch=$(uname -m)
 
 has_desktop_deps=false
 if ! $cli_only && command -v pkg-config >/dev/null 2>&1; then
-    if pkg-config --exists webkit2gtk-4.1 gtk+-3.0 dbus-1 2>/dev/null; then
+    if pkg-config --exists webkit2gtk-4.1 gtk+-3.0 dbus-1 alsa xkbcommon 2>/dev/null; then
         has_desktop_deps=true
     fi
 fi
 
+if ! $cli_only && ! $has_desktop_deps; then
+    fail "Desktop build needs WebKitGTK 4.1, GTK 3, D-Bus, ALSA and xkbcommon development packages. For a headless package use --cli-only."
+fi
 if $check; then
-    echo "Ubuntu x86_64 preflight passed (version=$version, arch=$arch, desktop_gui=$has_desktop_deps)."
+    echo "Ubuntu preflight passed (version=$version, arch=$arch, desktop_gui=$has_desktop_deps)."
     exit 0
 fi
 
@@ -71,7 +74,7 @@ if $has_desktop_deps; then
     echo "[ubuntu-pkg] Building autoyou-connect-desktop GUI v$version..."
     cargo build --manifest-path "$root/Cargo.toml" --release --locked -p autoyou-connect-desktop --features tauri/custom-protocol
 else
-    echo "[ubuntu-pkg] Note: GTK/WebKit2GTK dev headers not present (or --cli-only); packaging CLI + built-in web dashboard."
+    echo "[ubuntu-pkg] Packaging CLI + built-in web dashboard."
 fi
 
 target_dir=$(cargo metadata --manifest-path "$root/Cargo.toml" --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')

@@ -149,4 +149,4 @@ the shipped Windows CLI and desktop startup smoke, and installed the Ubuntu
 desktop startup smoke passed. These use disposable profiles and synthetic
 identities. They do not prove physical audio/capture/input or mobile/WAN
 interoperability. See [native desktop status](../NATIVE_DESKTOP.md) for the
-implemented Rust transport/control layer and remaining product integration.
+Connect desktop preview and checks still needed on real devices.

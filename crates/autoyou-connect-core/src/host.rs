@@ -350,18 +350,31 @@ impl HostAuthority {
 
     /// Admit one link and start its session (host role).
     pub async fn admit_session(self: &Arc<Self>, link: crate::SharedLink) -> Option<crate::Session> {
+        // Subscribe before admission so a change between confirmation and
+        // starting the reader cannot leave an obsolete grant active.
+        let mut revocations = self.subscribe_revocations();
         match self.admit(&*link).await {
             Ok(AdmitOutcome::Session(admitted)) => {
                 let remote = admitted.principal.endpoint_id.clone();
+                let authority = Arc::downgrade(self);
                 let session = crate::Session::start(link, crate::SessionRole::Host, admitted.principal, admitted.peer_name);
-                let mut revocations = self.subscribe_revocations();
                 let watched = session.clone();
                 tokio::spawn(async move {
                     loop {
                         tokio::select! {
                             revoked = revocations.recv() => match revoked {
-                                Ok(id) if id == remote => { watched.close("access revoked by the host"); return; }
-                                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                                Ok(id) if id == remote => {
+                                    // A replacement grant closes the old session too. Tell
+                                    // the client to reconnect using the existing pairing.
+                                    let paired = authority.upgrade().is_some_and(|host| lock(&host.state).peers.contains_key(&remote));
+                                    watched.close(if paired { "permissions changed by the host" } else { "access revoked by the host" });
+                                    return;
+                                }
+                                Ok(_) => {}
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                    watched.close("permissions need to be refreshed");
+                                    return;
+                                }
                                 Err(_) => return,
                             },
                             _ = watched.closed() => return,
@@ -644,6 +657,9 @@ impl HostAuthority {
         let now = now_ms();
         let name = self.update(|state| {
             let peer = state.peers.get_mut(remote).ok_or(ConnectError::NeedsPairing)?;
+            if peer.grant != grant {
+                return Err(ConnectError::Denied("permissions changed during admission".into()));
+            }
             peer.last_seen_ms = now;
             Ok(peer.name.clone())
         })?;

@@ -12,6 +12,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod remote;
+
 use autoyou_connect_app::{
     ApiError, Engine, Platform,
     api::dispatch,
@@ -34,6 +36,7 @@ use tauri_plugin_opener::OpenerExt;
 
 struct Shared {
     engine: Arc<Engine>,
+    remote: Arc<remote::Remote>,
     pending_link: Mutex<Option<String>>,
     ui_ready: AtomicBool,
     dashboard: tokio::sync::Mutex<Option<Dashboard>>,
@@ -472,6 +475,9 @@ fn build_macos_menu(app: &AppHandle) -> tauri::Result<()> {
     app.on_menu_event(|app, event| match event.id().as_ref() {
         "menu-open" => show_window(app),
         "menu-hide-window" => {
+            if let Some(state) = app.try_state::<Shared>() {
+                state.remote.stop();
+            }
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.hide();
             }
@@ -634,6 +640,8 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .invoke_handler(tauri::generate_handler![
             api,
+            remote::desktop_action,
+            remote::desktop_frame,
             platform,
             open_url,
             reveal_file,
@@ -655,6 +663,7 @@ fn main() {
                 if let Ok(addr) = "127.0.0.1:0".parse() { dashboard::serve(engine.clone(), addr).await.ok() } else { None }
             });
             app.manage(Shared {
+                remote: remote::Remote::install(&engine),
                 engine: engine.clone(),
                 pending_link: Mutex::new(None),
                 ui_ready: AtomicBool::new(false),
@@ -684,9 +693,14 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            WindowEvent::CloseRequested { api, .. } if window.label() == "main" && tray_available(window.app_handle()) => {
-                api.prevent_close();
-                let _ = window.hide();
+            WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                if let Some(state) = window.try_state::<Shared>() {
+                    state.remote.stop();
+                }
+                if tray_available(window.app_handle()) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
             WindowEvent::DragDrop(drop_event) if window.label() == "main" => match drop_event {
                 DragDropEvent::Enter { paths, .. } => {
@@ -707,6 +721,11 @@ fn main() {
         .build(context);
     match app {
         Ok(app) => app.run(|app, event| {
+            if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit)
+                && let Some(state) = app.try_state::<Shared>()
+            {
+                state.remote.stop();
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
                 show_window(app);

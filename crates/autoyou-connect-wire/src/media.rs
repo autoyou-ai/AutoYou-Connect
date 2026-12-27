@@ -30,6 +30,8 @@ pub enum Codec {
     H264 = 2,
     Vp8 = 3,
     Pcm16 = 4,
+    /// Private Connect extension. Only after explicit desktop negotiation.
+    ScreenJpeg = 128,
 }
 
 impl MediaKind {
@@ -54,6 +56,7 @@ impl Codec {
             2 => Self::H264,
             3 => Self::Vp8,
             4 => Self::Pcm16,
+            128 => Self::ScreenJpeg,
             _ => return None,
         })
     }
@@ -98,7 +101,8 @@ impl MediaHeader {
                     return Err(ProtocolError::InvalidFrame);
                 }
             }
-        } else if !matches!(self.codec, Codec::H264 | Codec::Vp8)
+        } else if !(matches!(self.codec, Codec::H264 | Codec::Vp8)
+            || (self.codec == Codec::ScreenJpeg && self.kind == MediaKind::Screen && self.keyframe))
             || self.channels != 0
             || self.width == 0
             || self.height == 0

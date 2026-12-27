@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Share the sound playing on this Mac with the device you select during desktop sharing.</string>
   <key>NSCameraUsageDescription</key>
   <string>AutoYou Connect uses the camera for video calls with the devices you connect to.</string>
   <key>NSMicrophoneUsageDescription</key>

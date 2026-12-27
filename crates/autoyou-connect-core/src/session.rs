@@ -212,6 +212,12 @@ impl Session {
     pub fn remote_scopes(&self) -> &[String] {
         &self.inner.principal.scopes
     }
+
+    /// Long-lived transmitters must also stop when no new frames arrive
+    /// after the admitted grant expires.
+    pub fn permits(&self, scope: &str) -> bool {
+        !self.is_closed() && self.inner.principal.expires_at_ms > now_ms() && self.inner.principal.has_scope(scope)
+    }
     pub fn rtt_ms(&self) -> Option<f64> {
         *lock(&self.inner.rtt_ms)
     }
@@ -356,7 +362,14 @@ impl Inner {
     }
 
     fn emit(&self, event: SessionEvent) {
-        if self.events_tx.try_send(event).is_err() {
+        if let Err(error) = self.events_tx.try_send(event) {
+            // A dropped release after a key-down could leave a physical key
+            // held. Shut down the authenticated session in that case.
+            if let SessionEvent::Message(envelope) = error.into_inner()
+                && envelope.additional_required_scope() == Some(autoyou_connect_wire::scope::CONTROL)
+            {
+                self.shutdown("desktop input queue overflow".into());
+            }
             tracing::warn!(remote = %self.remote_id, "session event queue full; event dropped");
         }
     }

@@ -1,67 +1,99 @@
-# Native desktop implementation status
+# Share one display with another computer
 
-The Rust workspace contains the desktop control contract and an encoded WebRTC
-media transport. These are building blocks. The application does not yet offer
-a native Rust remote desktop host or viewer, and does not advertise that
-capability to mobile clients.
+This is a source preview for two desktop builds of Connect. The current
+downloaded release does not include this preview. The CLI, browser dashboard
+and phone apps cannot start or accept these invitations.
 
-## Implemented and tested
+## Try it with someone you trust
 
-- `autoyou-connect-wire::desktop` parses the existing
-  `remote_desktop_control`, `remote_desktop_input` and
-  `remote_desktop_keyboard` event shapes used by the current mobile clients.
-  Invalid identifiers, incomplete coordinates, nonfinite values, oversized
-  text and control characters are rejected before native dispatch.
-- `autoyou-connect-app::desktop` binds control to an authenticated endpoint,
-  call session and generation, a local consent decision and a current captured
-  source. A second controller cannot take over an active lease. Capture/source
-  changes, disconnect, expiry, stale queued input and backend failures release
-  held input. Physical monitor coordinates can have negative origins. Padding
-  outside the captured source is rejected. Viewer pan/zoom mapping is separate
-  from host monitor mapping. Keyboard hide releases keys and modifiers while
-  preserving pointer control and held pointer buttons, matching the current
-  Server/mobile behavior. The inactivity lease is ten minutes, matching the
-  Server; the desktop clients do not require a new heartbeat message.
-- `RtcPeer::create_offer_with_media` negotiates native media with existing
-  WebRTC SDP. Encoded H.264/VP8 and Opus use RTP/SRTP. Audio and video have
-  separate bounded receive queues. A slow video consumer requests a new
-  keyframe without blocking call control or audio. Send admission is bounded;
-  keyframe requests and bandwidth estimates are observable by a future native
-  encoder and capture scheduler.
-- Real loopback peers exchange fragmented H.264 transport fixtures, Opus
-  silence packets and data-channel control. Tests also exercise video
-  backpressure and RTCP feedback. These fixtures test packet transport, not
-  video decoder conformance or physical audio capture.
+1. Pair two computers using **Invite someone** and **Join**. Keep both copies
+   of Connect open. On the computer you want to share, close private windows
+   and turn off notifications.
+2. Open the other device in the sidebar and choose **Share desktop** beside
+   the call buttons. Select the display. Leave both boxes clear to share
+   a picture only.
+3. Choose **Invite to view**. The other person selects **View desktop**.
+   The picture fits their window. **Zoom in**, **Zoom out** and **Fit** change
+   the view without changing your display resolution.
+4. Choose **Stop sharing** on the host or **Leave** on the viewer. To show
+   another display, stop and invite them again with that display selected.
 
-This work adds no Cargo dependencies and retains workspace `unsafe_code =
-"forbid"`. Existing dependencies and operating-system runtimes retain their
-own implementations and license terms.
+**Sound** requires both people to opt in. The host chooses **Include computer
+sound** and the guest chooses **Listen to computer sound**. This shares sound
+from applications across the host computer. There is no microphone fallback.
 
-## Required before enabling the product feature
+**Control** gives the other person the ability to type, open files, run
+programs and make changes on the host. Choosing a display limits the picture
+and pointer coordinates. Keyboard input goes to the focused application,
+including applications on other displays.
 
-The application still needs permission-aware native capture, monitor/window
-enumeration, H.264 encode/decode, system-audio loopback and Opus encode/decode,
-native input backends, a host consent/revoke flow, a rendered viewer with
-monitor/resize/zoom controls, and integration with the authenticated engine and
-the current server/mobile call signaling. The `NativeInput` trait is a contract,
-not an installed input backend. Caller-supplied admission data must come from
-the trusted engine, never from JSON source/platform fields.
+To allow control, the host opens **Devices**, selects **Permissions** for that
+guest, enables **Remote control**, and saves. Wait for the device to reconnect.
+Keep **Voice, video and desktop** enabled. The host must also allow control
+on this specific invitation. The guest clicks **Take control** and can then
+type, click, drag, scroll or use one finger as a pointer. **Esc** or leaving
+the viewer's input area by moving keyboard focus releases control. The guest
+can take control again while this share remains active. Stop sharing on the
+host to end that authorization. Remove the device permission to prevent a
+future grant without another permissions change.
 
-Windows, macOS, Linux X11, Linux Wayland and WSLg need separate native acceptance
-evidence. A WSLg window is not the Windows desktop; Linux capture/input access
-does not grant control of arbitrary Windows applications. macOS requires user
-screen/audio and Accessibility permission. Wayland capture/input is controlled
-by the compositor's portal policy. Secure desktops and locked sessions have
-additional OS restrictions.
+## Platform limits
 
-Qualification must cover both host and viewer, real monitor geometry and DPI,
-sound playback/capture, keyboard/button release after interruption, peer
-revocation, resize/zoom mapping, graphics-device loss and CPU fallback, slow
-links, sustained memory/CPU use, and current iOS/Android and AutoYou Server
-interoperability. Report executable and package sizes separately. A successful
-build or startup smoke does not prove those features.
+| Computer | Host | Viewer |
+| --- | --- | --- |
+| Linux on X11 | RandR, 24/32-bit TrueColor, XTest. Sound needs a PulseAudio-compatible output monitor. | WebKitGTK, with a PulseAudio-compatible output for sound. |
+| Wayland and WSLg | Hosting disabled. To show the Windows desktop, run the Windows app on Windows. | Uses the Linux viewer. |
+| Windows | Screen capture and input in the interactive user session. Sound uses output loopback. | WebView2 and the default audio output. |
+| Mac | Allow Screen Recording and, for input, Accessibility. System audio needs macOS 14.2 or newer and permission. | Uses the system web view and audio output. |
 
-The reference Iroh branch's source-available implementation is not copied into
-this Apache-2.0 product. Protocol compatibility is based on the current public
-message contract. Platform wrappers and codecs require their own license and
-binary-size review before inclusion.
+The table describes the code paths. Hardware qualification is still in
+progress. A locked device, protected content or an operating system prompt can
+prevent access. A sound device that also acts as a microphone may be refused.
+If a share closes when sound is enabled, try again without sound.
+
+## How it works
+
+The native app uses the existing authenticated Connect session. It installs
+no additional remote desktop service. Rust handles session authorization,
+capture, JPEG encoding, sound, transport and input. The packaged web view
+decodes the latest frame, sizes it to the window and forwards input events.
+The host fits each frame inside 1600 x 1000 at up to 10 frames per second.
+An unchanged screen is refreshed every two seconds. Sound uses 48 kHz mono
+16-bit PCM. The current capture and encode path runs on the CPU. The system
+web view determines how the image is composited.
+
+A share belongs to one peer, session, connection generation and screen source.
+The host starts capture after acceptance. A changed display, disconnected
+peer, expired grant or stalled participant ends sharing. Invitations expire
+after 45 seconds. During sharing the app checks both ends every two seconds
+and times out after eight seconds without a response. Input also has a
+ten-minute inactivity limit. Held keys and buttons are released on teardown.
+
+The Connect desktop channel uses JPEG and PCM over the existing media lane.
+It does not negotiate desktop sharing with AutoYou Server, iOS or Android.
+The wire tests cover their control message shapes and separate WebRTC tests
+exercise H.264, VP8 and Opus transport. Those tests do not establish end-to-end
+mobile compatibility. Simultaneous multi-monitor viewing, native multi-touch,
+GPU encoding and Wayland portal capture remain unimplemented.
+
+## Reproduce the checks on Linux
+
+Install the desktop build dependencies plus Xvfb, xauth, PulseAudio and
+pactl. Run from the source root as a regular user.
+
+```sh
+python3 scripts/validate.py
+bash scripts/test_desktop_x11.sh
+bash scripts/test_desktop_audio.sh
+```
+
+The first opt-in test uses two loopback profiles and a private X server.
+It checks a real received JPEG, pointer coordinates, a held button, keyboard
+input and cleanup on disconnect. The second starts a private PulseAudio
+instance with a null output and checks a known signal on its monitor. Neither
+test requires the operator's normal desktop or sound hardware.
+
+Before shipping, test real displays with mixed scaling, sound in both
+directions, permission denial, revocation, display removal, long sessions and
+slow links on each operating system. Measure the executable and package sizes
+separately. Keep the public release description limited to verified builds.

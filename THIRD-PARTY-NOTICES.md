@@ -1,5 +1,9 @@
 # AutoYou Connect third-party notices
 
+This software is based in part on the work of the Independent JPEG Group.
+The desktop build uses jpeg-encoder. Its MIT, Apache and IJG terms are
+included in the bundled Cargo notices.
+
 Original Connect software is licensed under [Apache-2.0](LICENSE). Separately
 licensed dependencies, assets, runtimes and services retain their terms. This
 file is not a substitute for the applicable license texts or source obligations.

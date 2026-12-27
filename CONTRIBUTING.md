@@ -70,6 +70,7 @@ real application captures and retain provenance.
 | Area | Start here |
 | --- | --- |
 | Windows, menus and tray | `apps/autoyou-connect-desktop` |
+| [Desktop sharing preview and test steps](docs/NATIVE_DESKTOP.md) | `apps/autoyou-connect-desktop/src/remote`, `crates/autoyou-connect-app/ui/desktop.js` |
 | Shared dashboard | `crates/autoyou-connect-app/ui` |
 | Commands and MCP | `apps/autoyou-connect-cli` |
 | Enrollment and messages | `crates/autoyou-connect-auth`, `-core` and `-wire` |
@@ -160,7 +161,7 @@ Ubuntu x64 and ARM64 have native packaging lanes. On Ubuntu 24.04, install the b
 ```sh
 sudo apt-get update
 sudo apt-get install build-essential pkg-config libdbus-1-dev libssl-dev \
-  libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+  libasound2-dev libxkbcommon-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
   librsvg2-dev dpkg-dev python3
 cargo build --release --locked -p autoyou-connect-cli
 bash platforms/linux-wsl/package-ubuntu.sh --check
@@ -168,8 +169,8 @@ bash platforms/linux-wsl/package-ubuntu.sh
 ```
 
 Outputs are `.deb`, `.tar.gz` and checksums in `platforms/linux-wsl/dist/`.
-Without GUI headers, or with `--cli-only`, the package contains the CLI/dashboard
-instead of a desktop GUI. Install a selected `.deb` with `sudo apt install
+The default build checks the desktop headers before compiling. Use
+`--cli-only` to package just the CLI and dashboard. Install a selected `.deb` with `sudo apt install
 ./path/to/package.deb`, or unpack the portable archive. Calls use Firefox/Chrome.
 
 Mint depends on its Ubuntu base and libraries; it has not been physically

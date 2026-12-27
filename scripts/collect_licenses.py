@@ -57,6 +57,14 @@ def upstream(package):
     output = {}
     for entry in tree["tree"]:
         name = entry["path"]
+        if entry["type"] == "tree" and name.upper() in {"LICENSES", "LICENCES"}:
+            nested = json.loads(subprocess.check_output(
+                ["gh", "api", f"repos/{repository}/git/trees/{entry['sha']}"], text=True, encoding="utf-8"))
+            for child in nested["tree"]:
+                if child["type"] == "blob" and re.fullmatch(r"[A-Za-z0-9._-]+\.txt", child["path"]):
+                    path = name + "/" + child["path"]
+                    url = f"https://raw.githubusercontent.com/{repository}/{revision}/{path}"
+                    output[path] = (get(url), url)
         if entry["type"] == "blob" and name.upper().startswith(NAMES):
             url = f"https://raw.githubusercontent.com/{repository}/{revision}/{name}"
             output[name] = (get(url), url)
