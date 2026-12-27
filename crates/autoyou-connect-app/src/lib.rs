@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod dashboard;
+pub mod desktop;
 pub mod discover;
 pub mod engine;
 pub mod files;

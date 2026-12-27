@@ -59,8 +59,7 @@ pub fn is_public(ip: IpAddr) -> bool {
                 return is_public(IpAddr::V4(v4));
             }
             // NAT64 well-known (`64:ff9b::/96`) and local-use (`64:ff9b:1::/48`) prefixes
-            if (seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2..6] == [0; 4])
-                || (seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 1)
+            if seg[0] == 0x0064 && seg[1] == 0xff9b && (seg[2..6] == [0; 4] || seg[2] == 1)
             {
                 let v4 = std::net::Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8);
                 return is_public(IpAddr::V4(v4));

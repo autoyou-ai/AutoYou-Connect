@@ -20,6 +20,7 @@ use std::{ops::Deref, sync::Arc};
 
 pub mod auth;
 pub mod call;
+pub mod desktop;
 pub mod enrollment;
 pub mod envelope;
 pub mod grant;

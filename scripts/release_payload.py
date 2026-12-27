@@ -15,6 +15,7 @@ LEGAL = {"LICENSE": "LICENSE", "NOTICE": "NOTICE", "THIRD-PARTY-NOTICES.md": "TH
          "licenses/dimpl/LICENSE-MIT.txt": "vendor/dimpl/LICENSE-MIT.txt",
          "licenses/dimpl/LICENSE-APACHE.txt": "vendor/dimpl/LICENSE-APACHE.txt",
          "licenses/dependencies.json": "docs/launch/dependencies.json"}
+LEGAL["licenses/cargo-notices.zip"] = "licenses/cargo-notices.zip"
 
 
 def member_name(name: str) -> str:

@@ -31,6 +31,7 @@
 
 pub mod crypto;
 pub mod ice;
+pub mod media;
 pub mod rtc_peer;
 
 pub use crypto::{DtlsKeyExchange, DtlsNegotiated, DtlsPolicy};

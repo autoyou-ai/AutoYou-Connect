@@ -158,6 +158,7 @@ assemble_macos_app() {
     mkdir -p "$app_bundle/Contents/Resources/licenses/dimpl"
     cp "$root/vendor/dimpl/LICENSE-MIT.txt" "$root/vendor/dimpl/LICENSE-APACHE.txt" "$app_bundle/Contents/Resources/licenses/dimpl/"
     cp "$root/docs/launch/dependencies.json" "$app_bundle/Contents/Resources/licenses/dependencies.json"
+    cp "$root/licenses/cargo-notices.zip" "$app_bundle/Contents/Resources/licenses/cargo-notices.zip"
     printf 'APPL????' > "$app_bundle/Contents/PkgInfo"
 
     if [[ $target == universal-apple-darwin ]]; then

@@ -24,6 +24,21 @@ packages retain their own license files and notices. Redistributions must carry
 the notices, license texts and any other materials required by the components
 actually included. An inventory alone does not satisfy every obligation.
 
+Binary packages also carry `licenses/cargo-notices.zip`. It contains preserved
+crate/upstream redistribution texts, author metadata and `CARGO-LICENSES.json`
+with source access URLs and notice hashes for the resolved Cargo graph. Missing
+crate license files are collected from the upstream commit recorded by Cargo;
+declared Apache-2.0 alternatives, MPL-2.0 and Unlicense texts can use the pinned
+SPDX license text. Unchanged MPL-covered source remains available under MPL-2.0
+at the versioned source URLs in that inventory. The validation gate rejects a
+stale lockfile, altered notices or a mismatched dependency inventory.
+
+Maintainers regenerate this bundle with `python scripts/collect_licenses.py`
+and the declarations with `python scripts/export_dependency_inventory.py
+--output docs/launch/dependencies.json`, then review the result. Collection
+uses Cargo's registry and the GitHub CLI; normal builds use the checked-in
+bundle and do not need to contact upstream license repositories.
+
 ## Sign-in artwork
 
 The bundled `oauth-google.svg`, `oauth-apple.png` and `oauth-github.svg` are

@@ -39,6 +39,13 @@ def publish(directory: Path, revision: str, repository: str):
         raise ValueError("This publisher is scoped to the AutoYou-Connect repository")
     source_version = release.version()
     qualification = release.verify_set(directory, revision, set(release.TARGETS), source_version)
+    for receipt in sorted(directory.glob("*.receipt.json")):
+        # The attested receipt identifies every packaged byte, both tested
+        # executables and their source revision. Verify its CI origin as well
+        # as the local content hashes before creating a tag or release.
+        subprocess.run(["gh", "attestation", "verify", str(receipt), "--repo", repository,
+                        "--signer-workflow", repository + "/.github/workflows/release.yml",
+                        "--source-digest", revision, "--deny-self-hosted-runners"], check=True)
     tag = "v" + source_version
     ref = api(f"repos/{repository}/git/ref/tags/{tag}", missing_ok=True)
     if ref is not None:

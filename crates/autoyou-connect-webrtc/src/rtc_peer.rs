@@ -9,8 +9,10 @@ use crate::crypto::{
     DtlsKeyExchange, DtlsNegotiated, DtlsPolicy, DtlsSlot, DtlsVersionTracker, crypto_provider, generate_dtls_certificate,
 };
 use crate::ice::{IceServerSpec, TurnAllocation, local_host_ips, stun_discover_srflx};
+use crate::media::{BweKind, Codec, KeyframeRequestKind, MediaData, MediaTrack, MediaTrackSpec, Mid, PayloadParams, Pt};
+use autoyou_connect_wire::media::{MAX_AUDIO_FRAME_BYTES, MAX_VIDEO_FRAME_BYTES};
 use bytes::Bytes;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +22,7 @@ use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 use tokio::net::UdpSocket;
-use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
+use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 const STUN_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 const TURN_ALLOC_TIMEOUT: Duration = Duration::from_millis(2000);
@@ -103,9 +105,35 @@ pub struct RtcMessage {
 }
 
 enum DriverCmd {
-    AcceptAnswer { answer_sdp: String, reply: oneshot::Sender<Result<(), String>> },
-    AddRemoteCandidate { candidate: String },
-    Send { id: ChannelId, binary: bool, data: Vec<u8>, reply: oneshot::Sender<Result<(), String>> },
+    AcceptAnswer {
+        answer_sdp: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    AddRemoteCandidate {
+        candidate: String,
+    },
+    Send {
+        id: ChannelId,
+        binary: bool,
+        data: Vec<u8>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    MediaParameters {
+        mid: Mid,
+        reply: oneshot::Sender<Result<Vec<PayloadParams>, String>>,
+    },
+    SendMedia {
+        mid: Mid,
+        pt: Pt,
+        timestamp: Duration,
+        data: Vec<u8>,
+        _permit: OwnedSemaphorePermit,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    RequestKeyframe {
+        mid: Mid,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     Close,
 }
 
@@ -212,30 +240,69 @@ pub struct RtcPeer {
     dtls_slot: Arc<DtlsSlot>,
     closed_flag: Arc<AtomicBool>,
     closed_notify: Arc<Notify>,
+    media: MediaChannels,
+}
+
+struct MediaChannels {
+    tracks: watch::Receiver<Vec<MediaTrack>>,
+    keyframes: watch::Receiver<HashMap<Mid, u64>>,
+    video_rx: Mutex<mpsc::Receiver<MediaData>>,
+    audio_rx: Mutex<mpsc::Receiver<MediaData>>,
+    send_slots: Arc<Semaphore>,
+    bandwidth: watch::Receiver<Option<BweKind>>,
+}
+
+struct MediaSenders {
+    tracks: watch::Sender<Vec<MediaTrack>>,
+    keyframes: watch::Sender<HashMap<Mid, u64>>,
+    video_tx: mpsc::Sender<MediaData>,
+    audio_tx: mpsc::Sender<MediaData>,
+    bandwidth: watch::Sender<Option<BweKind>>,
 }
 
 impl RtcPeer {
     /// Create an SDP Offer (declaring `channels`), gather local + STUN/TURN candidates,
     /// and start the background `str0m` DTLS 1.3 driver task.
     pub async fn create_offer(config: &RtcPeerConfig, channels: &[DataChannelSpec]) -> Result<(Self, String), String> {
-        let (mut rtc, socket, turn, local_candidates, tracker) = init_rtc(config).await?;
+        let (peer, sdp, _) = Self::create_offer_with_media(config, channels, &[]).await?;
+        Ok((peer, sdp))
+    }
+
+    /// Declare native RTP tracks alongside optional data channels. The codec
+    /// parameters are negotiated with the existing WebRTC SDP, not a new wire protocol.
+    pub async fn create_offer_with_media(
+        config: &RtcPeerConfig,
+        channels: &[DataChannelSpec],
+        tracks: &[MediaTrackSpec],
+    ) -> Result<(Self, String, Vec<Mid>), String> {
+        if tracks.len() > 8 {
+            return Err("Too many native media tracks".into());
+        }
+        let (mut rtc, socket, turn, local_candidates, tracker) = init_rtc(config, !tracks.is_empty()).await?;
         let mut sdp_api = rtc.sdp_api();
+        let mids: Vec<Mid> = tracks.iter().map(|track| sdp_api.add_media(track.kind, track.direction, None, None, None)).collect();
         let mut predeclared: Vec<(ChannelId, String)> = Vec::with_capacity(channels.len());
         for spec in channels {
             let cid = sdp_api.add_channel_with_config(spec.to_str0m());
             predeclared.push((cid, spec.label.clone()));
         }
-        let (offer, pending) = sdp_api.apply().ok_or_else(|| "no data channels added to offer".to_string())?;
+        let (offer, pending) = sdp_api.apply().ok_or_else(|| "no channels or media added to offer".to_string())?;
         let sdp = offer.to_sdp_string();
-        let peer = spawn_driver(rtc, socket, turn, local_candidates, tracker, Some(pending), predeclared);
-        Ok((peer, sdp))
+        let peer = spawn_driver(rtc, socket, turn, local_candidates, tracker, Some((pending, mids.clone())), predeclared);
+        Ok((peer, sdp, mids))
     }
 
     /// Accept a remote SDP Offer, generate the SDP Answer with local + STUN/TURN candidates,
     /// and start the background `str0m` DTLS 1.3 driver task.
     pub async fn accept_offer(config: &RtcPeerConfig, offer_sdp: &str) -> Result<(Self, String), String> {
+        if offer_sdp.len() > 256 * 1024
+            || offer_sdp.lines().filter(|line| line.starts_with("m=audio ") || line.starts_with("m=video ")).count() > 8
+        {
+            return Err("Remote media offer exceeds negotiation bounds".into());
+        }
         let offer = SdpOffer::from_sdp_string(offer_sdp).map_err(|e| format!("invalid offer SDP: {e}"))?;
-        let (mut rtc, socket, turn, local_candidates, tracker) = init_rtc(config).await?;
+        let has_media = offer_sdp.lines().any(|line| line.starts_with("m=audio ") || line.starts_with("m=video "));
+        let (mut rtc, socket, turn, local_candidates, tracker) = init_rtc(config, has_media).await?;
         let answer = rtc.sdp_api().accept_offer(offer).map_err(|e| format!("accept_offer failed: {e}"))?;
         let sdp = answer.to_sdp_string();
         let peer = spawn_driver(rtc, socket, turn, local_candidates, tracker, None, Vec::new());
@@ -244,6 +311,9 @@ impl RtcPeer {
 
     /// Apply the remote SDP Answer to an offering peer.
     pub async fn accept_answer(&self, answer_sdp: &str) -> Result<(), String> {
+        if answer_sdp.len() > 256 * 1024 {
+            return Err("Remote media answer exceeds negotiation bounds".into());
+        }
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(DriverCmd::AcceptAnswer { answer_sdp: answer_sdp.to_string(), reply: tx })
@@ -328,10 +398,62 @@ impl RtcPeer {
     pub fn close(&self) {
         let _ = self.cmd_tx.try_send(DriverCmd::Close);
     }
+
+    pub fn media_tracks(&self) -> watch::Receiver<Vec<MediaTrack>> {
+        self.media.tracks.clone()
+    }
+
+    /// A per-track counter keeps keyframe requests observable even when media
+    /// consumers are slow. It does not share a queue with screen frames.
+    pub fn keyframe_requests(&self) -> watch::Receiver<HashMap<Mid, u64>> {
+        self.media.keyframes.clone()
+    }
+
+    /// Feed the current network estimate to the platform encoder's bitrate and
+    /// capture scheduler. CPU/GPU work can be reduced before queues accumulate.
+    pub fn bandwidth_estimates(&self) -> watch::Receiver<Option<BweKind>> {
+        self.media.bandwidth.clone()
+    }
+
+    pub async fn next_video(&self) -> Option<MediaData> {
+        self.media.video_rx.lock().await.recv().await
+    }
+    pub async fn next_audio(&self) -> Option<MediaData> {
+        self.media.audio_rx.lock().await.recv().await
+    }
+
+    pub async fn media_parameters(&self, mid: Mid) -> Result<Vec<PayloadParams>, String> {
+        let (reply, receive) = oneshot::channel();
+        self.cmd_tx.send(DriverCmd::MediaParameters { mid, reply }).await.map_err(|_| "Media driver stopped".to_string())?;
+        receive.await.map_err(|_| "Media driver closed".to_string())?
+    }
+
+    /// Send one encoded frame. At most two frames can wait in the native
+    /// driver; a busy caller must drop/defer capture rather than grow memory.
+    pub async fn send_encoded(&self, mid: Mid, pt: Pt, timestamp: Duration, data: Vec<u8>) -> Result<(), String> {
+        if data.is_empty() || data.len() > MAX_VIDEO_FRAME_BYTES {
+            return Err("Encoded media frame exceeds bounds".into());
+        }
+        let permit = self.media.send_slots.clone().try_acquire_owned().map_err(|_| "Native media sender is busy".to_string())?;
+        let (reply, receive) = oneshot::channel();
+        self.cmd_tx
+            .try_send(DriverCmd::SendMedia { mid, pt, timestamp, data, _permit: permit, reply })
+            .map_err(|_| "Native media sender is busy or closed".to_string())?;
+        receive.await.map_err(|_| "Media driver closed".to_string())?
+    }
+
+    pub async fn request_keyframe(&self, mid: Mid) -> Result<(), String> {
+        let (reply, receive) = oneshot::channel();
+        self.cmd_tx
+            .try_send(DriverCmd::RequestKeyframe { mid, reply })
+            .map_err(|_| "Media driver is busy or closed".to_string())?;
+        receive.await.map_err(|_| "Media driver closed".to_string())?
+    }
 }
 
 async fn init_rtc(
     config: &RtcPeerConfig,
+    media: bool,
 ) -> Result<(Rtc, UdpSocket, Option<TurnAllocation>, Vec<String>, DtlsVersionTracker), String> {
     let loopback_only = config.is_loopback_only();
     let bind_addr = if loopback_only {
@@ -351,6 +473,9 @@ async fn init_rtc(
         .set_dtls_version(config.dtls_policy.to_str0m())
         .set_fingerprint_verification(true)
         .set_sctp_max_message_size(256 * 1024);
+    if media {
+        rtc_cfg = rtc_cfg.enable_bwe(Some(str0m::bwe::Bitrate::mbps(4))).set_send_buffer_audio(16).set_send_buffer_video(4096);
+    }
     rtc_cfg.set_max_stun_rto(Duration::from_secs(3));
     rtc_cfg.set_max_stun_retransmits(120);
     let mut rtc = rtc_cfg.build(now);
@@ -428,13 +553,19 @@ fn spawn_driver(
     turn: Option<TurnAllocation>,
     local_candidates: Vec<String>,
     tracker: DtlsVersionTracker,
-    pending_offer: Option<SdpPendingOffer>,
+    pending_offer: Option<(SdpPendingOffer, Vec<Mid>)>,
     predeclared: Vec<(ChannelId, String)>,
 ) -> RtcPeer {
     let (cmd_tx, cmd_rx) = mpsc::channel::<DriverCmd>(256);
     let (incoming_tx, incoming_rx) = mpsc::channel::<RtcChannel>(16);
     let (connected_tx, connected_rx) = watch::channel(false);
     let (closed_tx, closed_rx) = watch::channel(None);
+    let (tracks_tx, tracks_rx) = watch::channel(Vec::new());
+    let (keyframes_tx, keyframes_rx) = watch::channel(HashMap::new());
+    let (video_tx, video_rx) = mpsc::channel(2);
+    let (audio_tx, audio_rx) = mpsc::channel(8);
+    let (bandwidth_tx, bandwidth_rx) = watch::channel(None);
+    let media_senders = MediaSenders { tracks: tracks_tx, keyframes: keyframes_tx, video_tx, audio_tx, bandwidth: bandwidth_tx };
     let dtls_slot = tracker.handle();
     let closed_flag = Arc::new(AtomicBool::new(false));
     let closed_notify = Arc::new(Notify::new());
@@ -477,6 +608,7 @@ fn spawn_driver(
             closed_tx,
             driver_closed_flag,
             driver_closed_notify,
+            media_senders,
         )
         .await;
     });
@@ -491,6 +623,14 @@ fn spawn_driver(
         dtls_slot,
         closed_flag,
         closed_notify,
+        media: MediaChannels {
+            tracks: tracks_rx,
+            keyframes: keyframes_rx,
+            video_rx: Mutex::new(video_rx),
+            audio_rx: Mutex::new(audio_rx),
+            send_slots: Arc::new(Semaphore::new(2)),
+            bandwidth: bandwidth_rx,
+        },
     }
 }
 
@@ -499,7 +639,7 @@ async fn run_driver(
     mut rtc: Rtc,
     socket: UdpSocket,
     mut turn: Option<TurnAllocation>,
-    mut pending_offer: Option<SdpPendingOffer>,
+    mut pending_offer: Option<(SdpPendingOffer, Vec<Mid>)>,
     mut cmd_rx: mpsc::Receiver<DriverCmd>,
     cmd_tx: mpsc::Sender<DriverCmd>,
     channels_map: Arc<Mutex<HashMap<ChannelId, RtcChannel>>>,
@@ -509,6 +649,7 @@ async fn run_driver(
     closed_tx: watch::Sender<Option<String>>,
     closed_flag: Arc<AtomicBool>,
     closed_notify: Arc<Notify>,
+    media: MediaSenders,
 ) {
     let local_bound = socket.local_addr().unwrap_or_else(|_| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
     let local_receive_ip = if local_bound.ip().is_unspecified() {
@@ -526,6 +667,8 @@ async fn run_driver(
     let mut recv_buf = vec![0u8; 65_536];
     let mut next_turn_refresh = Instant::now() + TURN_REFRESH_INTERVAL;
     let mut close_reason: Option<String> = None;
+    let mut video_gaps = HashSet::new();
+    let mut last_pli: HashMap<Mid, Instant> = HashMap::new();
 
     'outer: loop {
         // 1. Drain all str0m outputs until Output::Timeout (maintains single-mutation invariant).
@@ -559,6 +702,60 @@ async fn run_driver(
                     }
                 }
                 Ok(Output::Event(event)) => match event {
+                    Event::EgressBitrateEstimate(estimate) => {
+                        let _ = media.bandwidth.send(Some(estimate));
+                    }
+                    Event::MediaAdded(track) => {
+                        media.tracks.send_modify(|tracks| {
+                            if tracks.len() < 8 && !tracks.iter().any(|item| item.mid == track.mid) {
+                                tracks.push(MediaTrack { mid: track.mid, kind: track.kind, direction: track.direction });
+                            }
+                        });
+                    }
+                    Event::MediaChanged(track) => {
+                        media.tracks.send_modify(|tracks| {
+                            if let Some(item) = tracks.iter_mut().find(|item| item.mid == track.mid) {
+                                item.direction = track.direction;
+                            }
+                        });
+                    }
+                    Event::KeyframeRequest(request) => {
+                        if media.tracks.borrow().iter().any(|track| track.mid == request.mid) {
+                            media.keyframes.send_modify(|counts| {
+                                let value = counts.entry(request.mid).or_insert(0);
+                                *value = value.wrapping_add(1);
+                            });
+                        }
+                    }
+                    Event::MediaData(frame) => {
+                        if !media.tracks.borrow().iter().any(|track| track.mid == frame.mid) {
+                            continue;
+                        }
+                        let codec = frame.params.spec().codec;
+                        if codec == Codec::Opus && frame.data.len() <= MAX_AUDIO_FRAME_BYTES {
+                            // Audio is independent of video backpressure. Late audio is dropped.
+                            let _ = media.audio_tx.try_send(frame);
+                        } else if matches!(codec, Codec::H264 | Codec::Vp8) && frame.data.len() <= MAX_VIDEO_FRAME_BYTES {
+                            let mid = frame.mid;
+                            let keyframe = frame.is_keyframe();
+                            if !frame.contiguous && !keyframe {
+                                video_gaps.insert(mid);
+                            }
+                            if keyframe {
+                                video_gaps.remove(&mid);
+                            }
+                            if video_gaps.contains(&mid) || media.video_tx.try_send(frame).is_err() {
+                                video_gaps.insert(mid);
+                                let now = Instant::now();
+                                if last_pli.get(&mid).is_none_or(|last| now.duration_since(*last) >= Duration::from_millis(500)) {
+                                    if let Some(mut writer) = rtc.writer(mid) {
+                                        let _ = writer.request_keyframe(None, KeyframeRequestKind::Pli);
+                                    }
+                                    last_pli.insert(mid, now);
+                                }
+                            }
+                        }
+                    }
                     Event::Connected => {
                         ever_connected = true;
                         disconnected_since = None;
@@ -730,14 +927,38 @@ async fn run_driver(
                     break 'outer;
                 };
                 match cmd {
+                    DriverCmd::MediaParameters { mid, reply } => {
+                        let params = rtc.writer(mid).map(|writer| writer.payload_params().cloned().collect()).ok_or_else(|| "Unknown native media track".to_string());
+                        let _ = reply.send(params);
+                    }
+                    DriverCmd::SendMedia { mid, pt, timestamp, data, _permit, reply } => {
+                        let result = if let Some(writer) = rtc.writer(mid) {
+                            let codec = writer.payload_params().find(|params| params.pt() == pt).map(|params| params.spec().codec);
+                            match codec {
+                                Some(Codec::Opus) if data.len() <= MAX_AUDIO_FRAME_BYTES => writer.write(pt, Instant::now(), timestamp.into(), data).map_err(|error| error.to_string()),
+                                Some(Codec::H264 | Codec::Vp8) => writer.write(pt, Instant::now(), timestamp.into(), data).map_err(|error| error.to_string()),
+                                _ => Err("Media codec or frame size was not negotiated".into()),
+                            }
+                        } else { Err("Unknown native media track".into()) };
+                        let _ = reply.send(result);
+                    }
+                    DriverCmd::RequestKeyframe { mid, reply } => {
+                        let result = rtc.writer(mid).ok_or_else(|| "Unknown native media track".to_string())
+                            .and_then(|mut writer| writer.request_keyframe(None, KeyframeRequestKind::Pli).map_err(|error| error.to_string()));
+                        let _ = reply.send(result);
+                    }
                     DriverCmd::AcceptAnswer { answer_sdp, reply } => {
                         let res = match pending_offer.take() {
                             None => Err("no pending SDP offer".into()),
-                            Some(pending) => match SdpAnswer::from_sdp_string(&answer_sdp) {
-                                Ok(answer) => rtc
-                                    .sdp_api()
-                                    .accept_answer(pending, answer)
-                                    .map_err(|e| format!("accept_answer failed: {e}")),
+                            Some((pending, mids)) => match SdpAnswer::from_sdp_string(&answer_sdp) {
+                                Ok(answer) => {
+                                    let result = rtc.sdp_api().accept_answer(pending, answer).map_err(|e| format!("accept_answer failed: {e}"));
+                                    if result.is_ok() {
+                                        let tracks = mids.into_iter().filter_map(|mid| rtc.media(mid).map(|track| MediaTrack { mid, kind: track.kind(), direction: track.direction() })).collect();
+                                        let _ = media.tracks.send(tracks);
+                                    }
+                                    result
+                                },
                                 Err(e) => Err(format!("invalid answer SDP: {e}")),
                             },
                         };

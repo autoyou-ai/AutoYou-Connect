@@ -13,8 +13,10 @@ runtimes. Use the CLI or local MCP adapter from a compatible coding harness;
 local AI or API inference stays in that harness or your connected AutoYou Server.
 
 Original Connect software is **Apache-2.0**, including commercial use under its
-terms. This is a prepared source and local release candidate. This README does
-not announce a public repository, signed download or store release. The source
+terms. [Public source](https://github.com/autoyou-ai/AutoYou-Connect) and
+[GitHub releases](https://github.com/autoyou-ai/AutoYou-Connect/releases) are the
+open-source distribution channels. Native candidates must pass qualification
+before publication; signature labels describe their signing status. The source
 version is in [Cargo.toml](Cargo.toml); [validation](scripts/validate.py) checks
 the desktop, browser companion and lockfile against it.
 

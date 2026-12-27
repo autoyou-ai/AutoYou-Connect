@@ -96,6 +96,7 @@ done
 mkdir -p "$tar_stage/licenses/dimpl"
 cp "$root/vendor/dimpl/LICENSE-MIT.txt" "$root/vendor/dimpl/LICENSE-APACHE.txt" "$tar_stage/licenses/dimpl/"
 cp "$root/docs/launch/dependencies.json" "$tar_stage/licenses/dependencies.json"
+cp "$root/licenses/cargo-notices.zip" "$tar_stage/licenses/cargo-notices.zip"
 # ---------- Installable Ubuntu .deb ----------
 deb_name="AutoYou-Connect-$version-Ubuntu-$file_arch.deb"
 deb_root="$work/debian/autoyou-connect"
@@ -125,6 +126,7 @@ cp "$root/LICENSE" "$deb_root/usr/share/doc/autoyou-connect/copyright"
 mkdir -p "$deb_root/usr/share/doc/autoyou-connect/licenses/dimpl"
 cp "$root/vendor/dimpl/LICENSE-MIT.txt" "$root/vendor/dimpl/LICENSE-APACHE.txt" "$deb_root/usr/share/doc/autoyou-connect/licenses/dimpl/"
 cp "$root/docs/launch/dependencies.json" "$deb_root/usr/share/doc/autoyou-connect/licenses/dependencies.json"
+cp "$root/licenses/cargo-notices.zip" "$deb_root/usr/share/doc/autoyou-connect/licenses/cargo-notices.zip"
 
 # Derive ABI requirements from the actual staged ELF files. Unversioned libc
 # dependencies can let an incompatible binary install on an older Ubuntu.

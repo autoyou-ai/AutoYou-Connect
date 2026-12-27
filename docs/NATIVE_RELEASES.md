@@ -16,6 +16,10 @@ The publish job requires all six targets, rejects mixed commits and versions,
 verifies the actual asset bytes, and checks GitHub's remote asset digests before
 and after publishing. A failed target blocks the release. Existing public
 releases are not overwritten. GitHub provenance is attached to public builds.
+Before any publication, the publisher also verifies each receipt's GitHub
+attestation against this repository, the native release workflow and the exact
+source commit. It rejects self-hosted provenance. Archive payload checks bind
+the packaged executables and license resources to their tested hashes.
 
 Windows source candidates retain `UNOFFICIAL-UNSIGNED` labels when no
 Authenticode identity is configured. Ad-hoc Apple candidates retain
@@ -53,6 +57,8 @@ computer-audio loopback, multi-monitor geometry, input injection or mobile
 interoperability. Those require feature-specific integration tests and the
 intended OS permissions and hardware. Release notes and the support matrix must
 describe the evidence that actually passed.
+See [native desktop implementation status](NATIVE_DESKTOP.md) for the Rust
+media/control foundations and the remaining native product integration.
 
 The public product publisher is AutoYou Connect contributors. Existing
 copyright/attribution and third-party notices remain in the legal resources;

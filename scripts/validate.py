@@ -14,11 +14,14 @@ import tempfile
 import tomllib
 from urllib.parse import unquote, urlsplit
 
+import collect_licenses
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def check_source(root: Path = ROOT) -> str:
+    collect_licenses.verify(root)
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
     version = workspace["package"]["version"]
     assert workspace["package"]["license"] == "Apache-2.0"

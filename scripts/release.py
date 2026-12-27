@@ -131,6 +131,7 @@ def cli_archive(binary: Path, target: str, output: Path, root: Path = ROOT) -> P
         for name in ["LICENSE-MIT.txt", "LICENSE-APACHE.txt"]:
             shutil.copyfile(root / "vendor/dimpl" / name, legal / name)
         shutil.copyfile(root / "docs/launch/dependencies.json", temporary / "licenses/dependencies.json")
+        shutil.copyfile(root / "licenses/cargo-notices.zip", temporary / "licenses/cargo-notices.zip")
         def owner(info):
             info.uid = info.gid = 0
             info.uname = info.gname = "root"

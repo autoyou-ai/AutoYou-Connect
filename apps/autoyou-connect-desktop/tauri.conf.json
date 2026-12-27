@@ -38,7 +38,8 @@
       "../../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
       "../../vendor/dimpl/LICENSE-MIT.txt": "licenses/dimpl/LICENSE-MIT.txt",
       "../../vendor/dimpl/LICENSE-APACHE.txt": "licenses/dimpl/LICENSE-APACHE.txt",
-      "../../docs/launch/dependencies.json": "licenses/dependencies.json"
+      "../../docs/launch/dependencies.json": "licenses/dependencies.json",
+      "../../licenses/cargo-notices.zip": "licenses/cargo-notices.zip"
     },
     "category": "Utility",
     "shortDescription": "Private connections between your devices",
