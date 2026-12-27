@@ -1,8 +1,11 @@
 # AutoYou Connect
 
-**Let a friend try the web app running on your computer.** You both open Connect.
-You send a private invite. They use the app in their browser while you keep it
-running locally. Neither of you needs an AutoYou account for this.
+**Let a friend try the app running on your computer.** Send a private invite.
+They open your app in a browser while you keep coding. Both of you need
+Connect. Neither of you needs an account for an invite.
+
+Want to fix a bug together? You can also show one screen, hand over control
+or let a friend ask your local AI model a question. You choose each separately.
 
 ![A game running on localhost reaches a friend's browser through Connect](site/assets/share.svg)
 
@@ -12,9 +15,9 @@ Pick **one installer** on each computer. Different systems can connect to each o
 
 | Computer | Download |
 | --- | --- |
-| Windows | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.2/AutoYou-Connect-81.9.2-Windows-x64-UNOFFICIAL-UNSIGNED-setup.exe) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.2/AutoYou-Connect-81.9.2-Windows-arm64-UNOFFICIAL-UNSIGNED-setup.exe) |
-| Mac | [Apple silicon](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.2/AutoYou-Connect-81.9.2-macOS-arm64-UNOFFICIAL-ADHOC.dmg) / [Intel](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.2/AutoYou-Connect-81.9.2-macOS-x86_64-UNOFFICIAL-ADHOC.dmg) |
-| Ubuntu or WSL2 | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.2/AutoYou-Connect-81.9.2-Ubuntu-x86_64.deb) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.2/AutoYou-Connect-81.9.2-Ubuntu-arm64.deb) |
+| Windows | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-Windows-x64-UNOFFICIAL-UNSIGNED-setup.exe) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-Windows-arm64-UNOFFICIAL-UNSIGNED-setup.exe) |
+| Mac | [Apple silicon](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-macOS-arm64-UNOFFICIAL-ADHOC.dmg) / [Intel](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-macOS-x86_64-UNOFFICIAL-ADHOC.dmg) |
+| Ubuntu or WSL2 | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-Ubuntu-x86_64.deb) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-Ubuntu-arm64.deb) |
 
 Windows builds are unsigned. Mac builds are ad-hoc signed and have no Apple
 notarization. Your computer may warn you or block installation.
@@ -33,7 +36,7 @@ notarization. Your computer may warn you or block installation.
 - **WSL2** - Use the Ubuntu package inside Ubuntu. WSLg displays the app.
   To run it on the Windows side, choose the Windows installer instead.
 
-[Portable versions, command-line downloads and checksums](https://github.com/autoyou-ai/AutoYou-Connect/releases/latest)
+[Release notes and SHA-256 checksums](https://github.com/autoyou-ai/AutoYou-Connect/releases/tag/v81.9.3)
 
 </details>
 
@@ -43,7 +46,7 @@ Suppose you're making a browser game. You can already play it at
 `http://127.0.0.1:3000`. [Watch the one-minute walkthrough](https://autoyou-ai.github.io/AutoYou-Connect/story/)
 or follow along with a friend.
 
-1. **On your computer**, choose **Share an app**. Enter `game` and the address
+1. **On your computer**, choose **Share an app**. Enter `local-rally` and the address
    above, then click **Share**. Use your own app's address if it differs.
 2. Choose **Invite someone**. Send the link privately to your friend.
    The default link works once and expires in ten minutes.
@@ -51,7 +54,7 @@ or follow along with a friend.
    selects **Connect**. They choose your computer, open **Apps** and click
    **Open** next to the game. They can play without installing your project.
 
-<img src="site/assets/open-game.png" alt="The guest's Apps tab shows game with its Open button" width="615">
+<img src="site/assets/open-game.jpg" alt="The guest opens local-rally from the Apps tab under Captain Cache" width="800">
 
 **When you're done**, choose **Stop sharing** under **Sharing**. To prevent a
 paired device from reconnecting, open **Devices**, choose **Permissions** next
@@ -75,18 +78,67 @@ Open `http://127.0.0.1:3000` and click **Start game**. Each browser plays its
 own round of Local Rally. Leave that terminal open while you share. Press
 Ctrl+C to stop the game server.
 
+Your friend needs a live connection to play this way. You can also send a
+`.aygame` file, but Connect has no offline player for those packages.
+
 </details>
+
+## Show your screen
+
+Open your friend's conversation in the desktop app. Choose **Share desktop**,
+select one monitor and click **Invite to view**. Your friend chooses **View
+desktop**. The viewer starts in a window. Move it to another monitor and
+press **F11** to hide all Connect controls. **Esc** brings them back and
+releases control. [Try the window and full screen preview](https://autoyou-ai.github.io/AutoYou-Connect/#desktop).
+
+- **Viewing** starts with a separate invitation. Close private windows first.
+  The guest sees notifications and anything else on that display. Select
+  **Stop sharing** to end the session. To switch displays, invite them again.
+- **Computer sound** is optional on both ends. It includes sound from all apps.
+- **Control** lets a guest use your keyboard and pointer across the computer.
+  Only offer it to someone you trust. Enable **Remote control** under
+  **Devices > Permissions**, save and reconnect. Offer control when you
+  invite them. Your guest can then choose **Take control**.
+
+One guest can view one display at a time. Both people use the Connect desktop
+app. Windows, macOS and Linux with X11 can host. Wayland and WSLg can view.
+
+## Let a friend ask your local model
+
+Open **Personal Agents**. On a fresh installation, nothing is shared.
+If you already run Ollama with a local GGUF chat model, you can use it
+without an AutoYou server.
+
+1. Choose **Set up Local AI** and **Find models**. Pick one, add instructions
+   and click **Save model**. Use **Try privately** to check its answers.
+   Keep secrets out of the instructions. A model can repeat them.
+2. Turn on **Share**. Choose **Manage devices** to allow a paired device,
+   or **Invite a device** to pair a new one.
+3. Your friend opens **Devices and questions** and clicks **Ask**. Read
+   their question in **Approvals**. Choose **Allow once** to run it.
+
+Connect sends text to the local model one question at a time. Install
+Ollama and the model separately. If you connect an AutoYou server,
+only the agents it makes available to this device appear.
+
+## Keep in touch
+
+Send files, chat or start a call while you test. Calls depend on browser
+support and device permissions. Connect follows your system colors by
+default. [Try the six themes](https://autoyou-ai.github.io/AutoYou-Connect/#appearance)
+or change yours under **Settings > Appearance**.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/assets/themes/dark.jpg">
+  <img src="site/assets/themes/light.jpg" alt="Two friends in Connect chat trying to get past the first hurdle in Local Rally" width="800">
+</picture>
 
 ## What can they access?
 
-Connect forwards requests to the web app you share. Your friend can use its
-buttons, read its pages and download anything it serves. Check the apps and
-permissions on your device before inviting someone. Keep admin panels and
-development consoles private.
-
-You can also chat, send files and make calls. Voice, video and screen sharing
-depend on browser support and device permissions. Sharing a web app gives
-your friend no control over your desktop.
+Your friend can use the buttons, read the pages and download anything a
+shared app serves. Check your apps and permissions before inviting someone.
+Keep admin panels and development consoles private. Sharing a web app alone
+gives your friend no control over your desktop.
 
 <details>
 <summary>What if the app won't open?</summary>
@@ -108,17 +160,19 @@ metadata. You can keep the app on your computer without publishing its port
 on the internet. Stop the host and the app goes offline for your friend.
 
 **Peer Link** is a separate way to pair. It uses its own key and can open
-everything you share, regardless of the invite password and individual
+all your shared web apps, regardless of the invite password and individual
 device permissions. Use a regular invite for the steps above.
 
 </details>
 
 ## From the terminal
 
-With the CLI on your path, share the same game with one command.
+With Rust installed, run `cargo build --release --locked -p autoyou-connect-cli`
+in the source folder to build the CLI. With `target/release` on your path,
+share the same game with one command.
 
 ```sh
-autoyou-connect host --share game=http://127.0.0.1:3000
+autoyou-connect host --share local-rally=http://127.0.0.1:3000
 ```
 
 Keep the dashboard URL private. Send only the invite. You can also run

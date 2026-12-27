@@ -10,6 +10,19 @@ loopback. Opening the game in the guest dashboard loaded Local Rally in
 the browser. The capture uses a 615 by 314 viewport at two device pixels
 per CSS pixel. It contains no invitation or dashboard URL.
 
+## Desktop, chat and Local AI
+
+The JPGs in `site/assets/themes/` and `site/assets/open-game.jpg` show the
+dashboard served by the packaged Windows CLI. Captain Cache hosted Local
+Rally and Bug Whisperer opened it through Connect. The conversation is
+scripted. Each theme was selected in Settings before capturing the chat.
+
+`viewer-window.png` and `viewer-full.png` show the packaged Linux viewer
+connected to a second private X11 display running the sample game.
+`local-answer.png` shows an actual approved request between two test
+profiles on one PC using a local Ollama model. The example uses a
+prefix instruction to show how a host can customize the response.
+
 ## Earlier concept art
 
 Both assets are original conceptual illustrations generated with the built-in

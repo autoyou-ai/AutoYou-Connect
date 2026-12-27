@@ -4,11 +4,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AutoYou Connect - Share a local web app</title>
-  <meta name="description" content="Let someone use a web app running on your computer. Install Connect on Windows, Mac or Ubuntu, send a private invite and open the app in a browser.">
+  <title>AutoYou Connect - Share an app or a desktop</title>
+  <meta name="description" content="Invite a friend to try a local web app, see your screen or ask your local model a question. Download Connect for Windows, Mac and Ubuntu.">
   <meta name="theme-color" content="#faf8f2">
   <meta property="og:title" content="AutoYou Connect">
-  <meta property="og:description" content="Share a local web app or browser game with a friend.">
+  <meta property="og:description" content="Let a friend try a local web app, see your screen or ask your local AI model a question.">
   <meta property="og:type" content="website">
   <link rel="icon" href="assets/connect-icon.png" type="image/png">
   <link rel="stylesheet" href="connect.css">
@@ -18,13 +18,13 @@
   <a class="skip" href="#main">Skip to content</a>
   <header class="top wrap">
     <a class="brand" href="./"><img src="assets/connect-icon.png" width="36" height="36" alt="">AutoYou Connect</a>
-    <nav aria-label="Main"><a href="#how">How it works</a><a href="story/">Watch the demo</a><a href="https://github.com/autoyou-ai/AutoYou-Connect">GitHub</a></nav>
+    <nav aria-label="Main"><a href="#how">How it works</a><a href="#desktop">Desktop</a><a href="#local-ai">Local AI</a><a href="#appearance">Themes</a><a href="https://github.com/autoyou-ai/AutoYou-Connect">GitHub</a></nav>
   </header>
   <main id="main">
     <section class="hero wrap">
       <div>
-        <h1>Share the app<br>on <em>your computer.</em></h1>
-        <p>Built a game? Ask a friend to play a round. You run the web app, send a private invite and they open it in their browser.</p>
+        <h1>Let a friend<br>try <em>your app.</em></h1>
+        <p>Run a game on your computer. Send a private invite. Your friend opens it in their browser. Want help fixing a bug? Share a screen, too.</p>
         <div class="actions"><a class="button" href="#start">Download Connect</a><a href="story/">Watch in 60 seconds</a></div>
       </div>
       <figure><img src="assets/share.svg" width="960" height="344" alt="An app running locally on port 3000 reaches a friend's browser.">
@@ -39,31 +39,31 @@
         <article>
           <h3>Windows</h3>
           <p>Check Settings &gt; System &gt; About. For an x64 processor, pick Intel or AMD.</p>
-          <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.2/AutoYou-Connect-81.9.2-Windows-x64-UNOFFICIAL-UNSIGNED-setup.exe">Intel or AMD <span>EXE</span></a>
-          <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.2/AutoYou-Connect-81.9.2-Windows-arm64-UNOFFICIAL-UNSIGNED-setup.exe">Arm64 <span>EXE</span></a>
+          <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-Windows-x64-UNOFFICIAL-UNSIGNED-setup.exe">Intel or AMD <span>EXE</span></a>
+          <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-Windows-arm64-UNOFFICIAL-UNSIGNED-setup.exe">Arm64 <span>EXE</span></a>
           <small>Run the unsigned installer. The app uses WebView2.</small>
         </article>
         <article>
           <h3>Mac</h3>
           <p>Open About This Mac. If you see an M-series chip, choose Apple silicon.</p>
-          <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.2/AutoYou-Connect-81.9.2-macOS-arm64-UNOFFICIAL-ADHOC.dmg">Apple silicon <span>DMG</span></a>
-          <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.2/AutoYou-Connect-81.9.2-macOS-x86_64-UNOFFICIAL-ADHOC.dmg">Intel <span>DMG</span></a>
+          <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-macOS-arm64-UNOFFICIAL-ADHOC.dmg">Apple silicon <span>DMG</span></a>
+          <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-macOS-x86_64-UNOFFICIAL-ADHOC.dmg">Intel <span>DMG</span></a>
           <small>Drag Connect into Applications. Ad-hoc signed, without Apple notarization.</small>
         </article>
         <article>
           <h3>Ubuntu or WSL2</h3>
           <p>Run <code>dpkg --print-architecture</code>. Choose Intel or AMD for <code>amd64</code>.</p>
-          <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.2/AutoYou-Connect-81.9.2-Ubuntu-x86_64.deb">Intel or AMD <span>DEB</span></a>
-          <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.2/AutoYou-Connect-81.9.2-Ubuntu-arm64.deb">Arm64 <span>DEB</span></a>
+          <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-Ubuntu-x86_64.deb">Intel or AMD <span>DEB</span></a>
+          <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-Ubuntu-arm64.deb">Arm64 <span>DEB</span></a>
           <small>Built on Ubuntu 24.04. Install with apt. WSL2 needs WSLg for the desktop.</small>
         </article>
       </div>
       <p class="note">Windows and macOS may warn you or block installation. Keep system protections enabled.
-        <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/latest">Portable downloads, command-line tools and checksums</a></p>
+        <a href="https://github.com/autoyou-ai/AutoYou-Connect/releases/tag/v81.9.3">Release notes and checksums</a></p>
     </section>
 
     <section class="wrap section" id="how">
-      <h2>Try a game together</h2>
+      <h2>Take Local Rally for a spin.</h2>
       <p>Start a web app on your computer. For this example, we used <a href="demo/">Local Rally</a>, a small game that comes with the source. Each player gets their own round.</p>
       <div class="flow">
         <ol>
@@ -72,8 +72,8 @@
           <li><h3>Let them play</h3>They select <strong>Join</strong>, paste the link and click <strong>Connect</strong>. Under your computer in <strong>Apps</strong>, they click <strong>Open</strong>.</li>
         </ol>
         <figure>
-          <img src="story/assets/creator-home.jpg" width="1280" height="720" alt="The Connect dashboard shows Friend Device connected to Creator Studio, with Local Rally shared." loading="lazy">
-          <figcaption>Two demo profiles connected on the same PC. <a href="story/">See the full walkthrough</a></figcaption>
+          <img src="assets/open-game.jpg" width="1325" height="868" alt="Bug Whisperer opens Local Rally from Captain Cache in the Apps tab." loading="lazy">
+          <figcaption>Bug Whisperer can play without installing the project. <a href="story/">See the full walkthrough</a></figcaption>
         </figure>
       </div>
       <details>
@@ -87,6 +87,65 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory site/demo</code></pre>
       </details>
     </section>
 
+    <section class="wrap section showcase" id="desktop">
+      <div>
+        <h2>Show one screen.</h2>
+        <p>Want help with a stubborn bug? Open your friend's conversation in the desktop app. Choose <strong>Share desktop</strong>, pick a display and choose <strong>Invite to view</strong>. They choose <strong>View desktop</strong>.</p>
+        <p>Start in a window. Move it to the monitor you want, then press <kbd>F11</kbd> for a clear view. <kbd>Esc</kbd> brings the controls back. The host can stop sharing at any time.</p>
+        <details>
+          <summary>Who can control the computer?</summary>
+          <p>Viewing alone gives no control. The host allows <strong>Remote control</strong> in the device's permissions, saves and reconnects, then offers control for this session. Only then can the guest choose <strong>Take control</strong>. This lets them use the whole computer. Close private windows and turn off notifications first.</p>
+          <p>Computer sound is optional on both ends and includes all apps. One viewer can see one display at a time. To switch displays, stop sharing and choose another. Use Connect desktop on both sides. Windows, macOS and Linux with X11 can host. Wayland and WSLg can view.</p>
+        </details>
+      </div>
+      <figure>
+        <div class="picker" role="group" aria-label="Desktop preview" hidden>
+          <button type="button" data-view="window" aria-pressed="true">Windowed</button>
+          <button type="button" data-view="full" aria-pressed="false">Full screen</button>
+        </div>
+        <img id="viewer" src="assets/viewer-window.png" alt="A window showing Captain Cache's Local Rally with zoom, full screen and leave controls." width="1440" height="900" loading="lazy">
+        <figcaption id="view-caption" aria-live="polite">The viewer opens in a window with zoom and fit controls.</figcaption>
+      </figure>
+    </section>
+
+    <section class="wrap section showcase" id="local-ai">
+      <div>
+        <h2>Ask a friend's computer.</h2>
+        <p>Nothing is shared by default. Have a local chat model in Ollama? Open <strong>Personal Agents</strong> and choose <strong>Set up Local AI</strong>. Click <strong>Find models</strong>, pick a model and give it a job. Try "Explain my code like I'm learning to drive."</p>
+        <p>Save and try it privately. To share, turn on <strong>Share</strong> and choose <strong>Manage devices</strong> or <strong>Invite a device</strong>. Your friend can ask a question under <strong>Devices and questions</strong>. Review it under <strong>Approvals</strong> and choose <strong>Allow once</strong> to answer.</p>
+        <details>
+          <summary>What do I need to install?</summary>
+          <p>Local AI needs Ollama and a compatible local GGUF chat model on the host. Connect includes neither model weights nor a model runner. It sends text to the local port you choose. The model may repeat your instructions, so keep secrets out.</p>
+          <p>AutoYou Server is optional. If you connect one, its owner chooses which agents you can use. Neither option is required for app sharing, files, chat or desktop sharing.</p>
+        </details>
+      </div>
+      <figure>
+        <img src="assets/local-answer.png" width="1151" height="760" alt="Kernel Panic asks Captain Cache's local model a question. It replies with the requested CACHE-HIT prefix." loading="lazy">
+        <figcaption>One real answer from two test profiles. Captain Cache asked the model to start each answer with <code>CACHE-HIT</code>.</figcaption>
+      </figure>
+    </section>
+
+    <section class="wrap section showcase" id="appearance">
+      <div>
+        <h2>Pick your colors.</h2>
+        <p>Switch the theme here to preview the conversation. In Connect, open <strong>Settings &gt; Appearance</strong> to make your choice. System follows your computer and falls back to light.</p>
+        <div class="swatches" role="group" aria-label="Preview a theme" hidden>
+          <button type="button" data-palette="system" aria-pressed="true">System</button>
+          <button type="button" data-palette="light">Light</button>
+          <button type="button" data-palette="dark">Dark</button>
+          <button type="button" data-palette="crimson">Crimson</button>
+          <button type="button" data-palette="neon">Neon</button>
+          <button type="button" data-palette="retro">Retro</button>
+          <button type="button" data-palette="orbit">Orbit</button>
+        </div>
+        <p class="note" id="theme-caption" aria-live="polite">The preview uses screenshots from Connect.</p>
+      </div>
+      <figure>
+        <img id="theme-preview" src="assets/themes/light.jpg" width="1325" height="868" loading="lazy" alt="Captain Cache and Bug Whisperer talking about the first hurdle in Local Rally in the Connect chat.">
+        <figcaption>The jump works. The timing is still in beta.</figcaption>
+      </figure>
+    </section>
+
     <section class="wrap section" id="trust">
       <h2>Before you invite someone</h2>
       <p>Anyone you let in can use the apps you share and save what those apps send. Check your sharing list. Leave out admin panels, developer consoles and private folders.</p>
@@ -94,16 +153,19 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory site/demo</code></pre>
         <p>Choose <strong>Stop sharing</strong> under Sharing. A paired device can still reconnect after its invite expires. In <strong>Devices</strong>, open <strong>Permissions</strong> next to its name and select <strong>Remove device</strong> to end that pairing. If you use a reusable link, reset it too.</p>
       </details>
       <details><summary>Does my friend see my desktop?</summary>
-        <p>Sharing a web app gives your friend access to that app through their browser. Your desktop stays private. You can also chat and exchange files. A call or screen share needs a supported runtime and permission. Calls on macOS and Linux open in a browser.</p>
+        <p>Sharing a web app gives your friend access to that app through their browser. They can only see your desktop if you share it separately. You can also chat, exchange files or make a call. Calls on macOS and Linux open in a browser.</p>
       </details>
       <details><summary>Do I have to put the app online?</summary>
         <p>Keep both computers online and your app running. Connect encrypts traffic between the two devices. If they cannot connect directly, a relay may forward the traffic and see connection metadata. You can leave your app's web port closed to the public.</p>
       </details>
       <details id="harnesses"><summary>Can I share from my terminal or editor?</summary>
         <p>With the CLI on your path and the game running, use the command below. Keep the dashboard URL private. Send only the invite.</p>
-        <pre><code id="host-command">autoyou-connect host --share game=http://127.0.0.1:3000</code></pre>
+        <pre><code id="host-command">autoyou-connect host --share local-rally=http://127.0.0.1:3000</code></pre>
         <button type="button" data-copy="host-command">Copy command</button>
         <p>For an editor that supports local MCP servers, use <code>autoyou-connect mcp</code>. Review sharing requests before approving them. Your editor handles its own model and API keys.</p>
+      </details>
+      <details><summary>Can my friend play offline?</summary>
+        <p>Playing a shared web app requires the host and the connection. You can send a <code>.aygame</code> package as a file. Connect has no built-in offline game player.</p>
       </details>
     </section>
   </main>
