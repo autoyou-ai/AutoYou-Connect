@@ -28,6 +28,24 @@ the desktop, browser companion and lockfile against it.
 [Native release qualification](docs/NATIVE_RELEASES.md) |
 [License](LICENSE)
 
+## Download
+
+Use the [GitHub release downloads](https://github.com/autoyou-ai/AutoYou-Connect/releases)
+and choose the operating system and CPU of your computer. The release page
+groups the installers and portable packages by platform:
+
+| Platform | CPU | Package |
+| --- | --- | --- |
+| Windows | x64, ARM64 | Setup EXE or portable ZIP with the CLI |
+| macOS | Apple Silicon, Intel | DMG, app ZIP or CLI archive |
+| Ubuntu / WSL2 Ubuntu | x64, ARM64 | DEB or portable archive with the CLI |
+
+GitHub release downloads do not require an AutoYou account. Check the release's
+qualification receipts, checksums and signing labels. Windows candidates are
+unsigned; macOS candidates are ad-hoc signed and not notarized. Ubuntu packages
+declare the required GTK/WebKit runtime libraries. Physical device and native
+remote desktop coverage is described in the [support matrix](docs/SUPPORT.md).
+
 ## What works, and what it needs
 
 - Share explicitly selected HTTP/HTTPS apps, WebSockets and browser games.
@@ -109,7 +127,7 @@ invitation scheme automatically. Paste invitations into Join when needed.
 
 ### Windows
 
-The local candidate targets **Windows x64**. Install Visual Studio Build Tools
+Native packaging supports **Windows x64 and ARM64**. Install Visual Studio Build Tools
 with Desktop development with C++, a Windows SDK, Rust's MSVC toolchain and
 Microsoft Edge WebView2. WebView2 is shared system software; a small installer
 can need an additional runtime download. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
@@ -143,6 +161,7 @@ separate operations. [Windows packaging and signing details](platforms/windows/R
 ### macOS
 
 The desktop packaging lane defaults to **Apple Silicon, macOS 12 or newer**.
+Separate Intel packages use `--target x86_64-apple-darwin` on an Intel Mac.
 Install full Xcode for iOS/XCFramework work. Verify the selected toolchain:
 
 ```sh
@@ -155,12 +174,13 @@ bash platforms/apple/package-macos.sh --unsigned-dev --output /tmp/ayc-macos-can
 The script can assemble an app bundle without cargo-tauri. Local ad-hoc signing
 is not Apple notarization. Official Developer ID and Mac App Store lanes need
 their own identities, profiles and checks. Do not disable Gatekeeper or reuse
-another app's identity. Intel/universal packages need both targets and hardware
-acceptance. [Apple build, signing and permission details](platforms/apple/README.md).
+another app's identity. Universal packages need both Rust targets; physical
+device acceptance is separate from native build/startup qualification.
+[Apple build, signing and permission details](platforms/apple/README.md).
 
 ### Linux, Ubuntu, Mint and WSL
 
-Ubuntu x86_64 has a packaging lane. On Ubuntu 24.04, install the build inputs:
+Ubuntu x64 and ARM64 have native packaging lanes. On Ubuntu 24.04, install the build inputs:
 
 ```sh
 sudo apt-get update

@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
@@ -93,17 +94,26 @@ class ReleaseTools(unittest.TestCase):
                     "version":"1.2.3", "productName":"Synthetic Connect", "bundle":{"resources":{}}
                 }))
                 shutil.copyfile(ROOT / "platforms/windows/package-windows.ps1", root / "platforms/windows/package-windows.ps1")
-                release = root / "target/release"
+                arm = platform.machine().lower() in {"arm64", "aarch64"}
+                target = "aarch64-pc-windows-msvc" if arm else "x86_64-pc-windows-msvc"
+                arch = "arm64" if arm else "x64"
+                release = root / "target" / target / "release"
                 (release / "bundle/nsis").mkdir(parents=True)
                 for name in ("autoyou-connect.exe", "autoyou-connect-desktop.exe"):
                     (release / name).write_bytes(b"Synthetic binary")
-                stale = release / "bundle/nsis/Synthetic Connect_1.2.3_x64-setup.exe"
+                stale = release / f"bundle/nsis/Synthetic Connect_1.2.3_{arch}-setup.exe"
                 stale.write_bytes(b"Stale synthetic installer")
                 os.utime(stale, (1_600_000_000, 1_600_000_000))
                 harness = root / "test.ps1"
                 harness.write_text('''param([string]$Root, [int]$BundleStatus)
 $ErrorActionPreference = 'Stop'
 function global:cargo {
+    if ($args[0] -eq 'build') {
+        if ($args -notcontains '--target') { throw 'CLI static CRT build needs an explicit target' }
+        if (($env:RUSTFLAGS + $env:CARGO_ENCODED_RUSTFLAGS) -notmatch 'target-feature=[+]crt-static') {
+            throw 'CLI static CRT build flag was not applied'
+        }
+    }
     if ($args[0] -eq 'metadata') {
         @{target_directory=(Join-Path $Root 'target')} | ConvertTo-Json -Compress
     }

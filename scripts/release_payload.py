@@ -9,6 +9,8 @@ import stat
 import tarfile
 import zipfile
 
+import release_windows
+
 
 MAX_MEMBER_BYTES = 512 * 1024 * 1024
 PRIVATE_STATE = {".git", ".env", "identity.key", "config.keystore.enc", "config.encrypted",
@@ -21,6 +23,11 @@ LEGAL["licenses/cargo-notices.zip"] = "licenses/cargo-notices.zip"
 
 
 def member_hashes(name, stream):
+    if name.lower().endswith(".exe"):
+        data = stream.read(release_windows.MAX_PE_BYTES + 1)
+        release_windows.verify(data)
+        digest = hashlib.sha256(data).hexdigest()
+        return digest, digest
     is_text_notice = any(not key.endswith(".zip") and (name == key or name.endswith("/" + key)) for key in LEGAL)
     if is_text_notice:
         data = stream.read(2 * 1024 * 1024 + 1)

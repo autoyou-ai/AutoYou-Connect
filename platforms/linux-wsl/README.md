@@ -2,9 +2,10 @@
 
 Run these commands from the Connect root (the directory with `Cargo.toml`).
 
-## Release Packaging (Ubuntu x86_64 `.deb` & `.tar.gz`)
+## Release packaging (Ubuntu x64 / ARM64 DEB and tar.gz)
 
-Use [`package-ubuntu.sh`](./package-ubuntu.sh) on Ubuntu x86_64 or WSL2 Ubuntu.
+Use [`package-ubuntu.sh`](./package-ubuntu.sh) on native Ubuntu x64 or ARM64,
+or WSL2 Ubuntu of the matching architecture.
 Packages use the build machine's system libraries. For an Ubuntu 24.04 baseline,
 build inside the included [`Dockerfile.ubuntu-build`](./Dockerfile.ubuntu-build).
 An Ubuntu 26.04 build does not establish Ubuntu 24.04 compatibility.
@@ -26,6 +27,9 @@ Artifacts emitted to `platforms/linux-wsl/dist/`:
 
 The `.deb` records versioned runtime library requirements from its ELF binaries
 using `dpkg-shlibdeps`; the archive includes them in `RUNTIME-DEPENDENCIES.txt`.
+ARM64 builds use `Ubuntu-arm64` filenames. The
+[GitHub release workflow](../../docs/NATIVE_RELEASES.md) builds each architecture
+on a native Ubuntu 24.04 runner and verifies the packaged executable hashes.
 
 ## Notes
 

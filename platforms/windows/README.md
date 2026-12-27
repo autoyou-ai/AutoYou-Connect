@@ -1,6 +1,7 @@
 # Windows
 
-Windows 10/11 x64 packaging lane. Run commands from the Connect root.
+Windows 10/11 x64 and Windows 11 ARM64 packaging lanes. Run commands from the
+Connect root in PowerShell 7 on the matching native Windows architecture.
 Signed installation and physical camera/microphone acceptance are separate checks.
 
 ## Release Packaging & Authenticode Signing
@@ -18,7 +19,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File platforms\windows\package-wi
 powershell -NoProfile -ExecutionPolicy Bypass -File platforms\windows\package-windows.ps1 -PfxPath C:\certs\autoyou.pfx -PfxPassword $env:AUTOYOU_WIN_PFX_PASSWORD
 powershell -NoProfile -ExecutionPolicy Bypass -File platforms\windows\package-windows.ps1 -ArtifactSigningDlibPath $env:AUTOYOU_WIN_ARTIFACT_SIGNING_DLIB -ArtifactSigningMetadataPath $env:AUTOYOU_WIN_ARTIFACT_SIGNING_METADATA
 
-# Local unsigned dev smoke build (never for public release)
+# Unsigned candidate; public distribution retains the unofficial signing labels
 powershell -NoProfile -ExecutionPolicy Bypass -File platforms\windows\package-windows.ps1 -UnsignedDev
 ```
 
@@ -28,6 +29,15 @@ Artifacts emitted to `platforms/windows/dist/` (and optionally staged into ignor
 
 Local `-UnsignedDev` binaries are unofficial and not Authenticode signed. Microsoft signs
 Store packages only after Partner Center certification.
+
+The packager selects the native target by default. Use
+`-Target aarch64-pc-windows-msvc` for ARM64 or `-Target x86_64-pc-windows-msvc`
+for x64 explicitly. ARM64 filenames use `Windows-arm64`. The standalone
+[GitHub release workflow](../../docs/NATIVE_RELEASES.md) qualifies both targets,
+publishes receipts and attestations, and preserves `UNOFFICIAL-UNSIGNED` labels.
+Release builds link the CLI's Visual C++ runtime statically, matching Tauri's
+desktop build. Qualification rejects normal or delay-loaded imports of a
+separately installed compiler runtime. The GUI still needs WebView2.
 
 ## Microsoft Store MSIX
 

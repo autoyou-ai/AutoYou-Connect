@@ -26,6 +26,11 @@ state directory through `AUTOYOU_CONNECT_HOME`; no legacy state is moved automat
 Two lanes: a direct-download Developer ID DMG (below) and a Mac App Store
 edition (see "Mac App Store edition"). Neither has an automatic updater.
 Default packages are Apple Silicon, macOS 12+.
+Use `--target x86_64-apple-darwin` for an Intel package on an Intel Mac. The
+standalone [GitHub release workflow](../../docs/NATIVE_RELEASES.md) qualifies
+separate native Apple Silicon and Intel candidates, including Mach-O CPU
+identity, CLI protocol tests and desktop UI startup. Its ad-hoc signed downloads
+retain `UNOFFICIAL-ADHOC` labels and are not notarized.
 Use `--target universal-apple-darwin` for an Intel + Apple Silicon package after
 installing both Rust targets and testing both architectures.
 
@@ -110,10 +115,10 @@ Store screenshots (2880×1800, demo devices on loopback only) are in
 Record the revision, package hash, Mac model/architecture and macOS version.
 The following require a real installed, signed app and physical devices.
 
-- **Calls first:** start voice and video inside the app window (WKWebView).
-  Confirm camera/microphone prompts use the bundled wording. Confirm two-way
-  sound/video and permission-denied recovery. Chrome results do not validate
-  Safari's engine.
+- **Calls first:** Call and Answer open the token-protected local browser
+  dashboard. Confirm camera/microphone permission handling, two-way sound/video,
+  screen sharing and permission-denied recovery in the chosen browser. Test
+  Safari and Chromium separately; a startup receipt does not qualify devices.
 - **Links and coexistence:** install AutoYou.app and AutoYou Connect.app together.
   Open a new Connect invitation in Safari or Messages; only Connect should show
   the join preview. Open an AutoYou link and verify AutoYou handles it. Paste an

@@ -20,6 +20,10 @@ Before any publication, the publisher also verifies each receipt's GitHub
 attestation against this repository, the native release workflow and the exact
 source commit. It rejects self-hosted provenance. Archive payload checks bind
 the packaged executables and license resources to their tested hashes.
+Windows qualification also checks normal and delay-loaded PE imports and
+rejects executables that need a separately installed Visual C++ runtime. The
+packager links the CLI's CRT statically, matching Tauri's desktop policy.
+WebView2 remains the documented GUI runtime prerequisite.
 
 Windows source candidates retain `UNOFFICIAL-UNSIGNED` labels when no
 Authenticode identity is configured. Ad-hoc Apple candidates retain

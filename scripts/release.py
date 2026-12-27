@@ -14,6 +14,7 @@ import tempfile
 import tomllib
 
 import release_payload
+import release_windows
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -178,6 +179,11 @@ def record(target: str, cli: Path, desktop: Path, output: Path, cli_report: Path
                "qualification": {"cli": {key: value for key, value in cli_proof.items() if key != "binary"},
                                  "desktop_startup": {key: value for key, value in desktop_proof.items() if key != "binary"}},
                "assets": assets}
+    if TARGETS[target][0] == "windows":
+        receipt["qualification"]["windows_runtime"] = {
+            "result": "passed", "imports": {"cli": release_windows.verify_binary(cli),
+                                               "desktop": release_windows.verify_binary(desktop)},
+            "scope": "Static CRT import verification; the GUI also requires the documented WebView2 runtime"}
     verify_payloads(output, receipt)
     path = output / f"AutoYou-Connect-{source_version}-{target}.receipt.json"
     path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
@@ -209,6 +215,9 @@ def verify_set(folder: Path, revision: str, expected_targets: set[str], source_v
                 raise ValueError("Qualification does not identify the tested native binaries")
         cli_proof = receipt["qualification"]["cli"]
         desktop_proof = receipt["qualification"]["desktop_startup"]
+        if (TARGETS[target][0] == "windows"
+                and receipt["qualification"].get("windows_runtime", {}).get("result") != "passed"):
+            raise ValueError("Required Windows runtime import qualification is missing")
         if (not CLI_CHECKS.issubset(cli_proof.get("checks", []))
                 or cli_proof.get("version") != "autoyou-connect " + source_version
                 or desktop_proof.get("version") != source_version

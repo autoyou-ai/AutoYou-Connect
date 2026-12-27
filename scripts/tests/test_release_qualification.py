@@ -34,7 +34,50 @@ def executable(kind: str, arm: bool) -> bytes:
     return bytes(header)
 
 
+def windows_import(dll: str, delay=False) -> bytes:
+    data = bytearray(1536)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 60, 64)
+    data[64:68] = b"PE\0\0"
+    struct.pack_into("<HH", data, 68, 0x8664, 1)
+    struct.pack_into("<H", data, 84, 240)
+    optional = 88
+    struct.pack_into("<H", data, optional, 0x20B)
+    struct.pack_into("<I", data, optional + 108, 16)
+    struct.pack_into("<IIII", data, optional + 240 + 8, 1024, 0x1000, 1024, 512)
+    if delay:
+        struct.pack_into("<II", data, optional + 112 + 13 * 8, 0x1000, 64)
+        struct.pack_into("<IIIIIIII", data, 512, 1, 0x1100, 0, 0, 0, 0, 0, 0)
+    else:
+        struct.pack_into("<II", data, optional + 112 + 8, 0x1000, 40)
+        struct.pack_into("<IIIII", data, 512, 0x1200, 0, 0, 0x1100, 0x1210)
+    name = dll.encode("ascii") + b"\0"
+    data[768:768 + len(name)] = name
+    return bytes(data)
+
+
 class Qualification(unittest.TestCase):
+    def test_windows_normal_and_delay_imports_reject_unbundled_compiler_runtime(self):
+        for delay in [False, True]:
+            self.assertEqual(release.release_windows.verify(windows_import("KERNEL32.dll", delay)), ["kernel32.dll"])
+            for dll in ["VCRUNTIME140.dll", "MSVCP140_1.dll", "CONCRT140.dll"]:
+                with self.assertRaisesRegex(ValueError, "separate Visual C\\+\\+ runtime"):
+                    release.release_windows.verify(windows_import(dll, delay))
+        with self.assertRaisesRegex(ValueError, "separate Visual C\\+\\+ runtime"):
+            release.release_payload.member_hashes("autoyou-connect.exe", io.BytesIO(windows_import("VCRUNTIME140.dll")))
+
+    def test_windows_import_bounds_and_terminators_are_checked(self):
+        original = windows_import("kernel32.dll")
+        broken_name = bytearray(original)
+        struct.pack_into("<I", broken_name, 512 + 12, 0x80000000)
+        missing_terminator = bytearray(original)
+        struct.pack_into("<II", missing_terminator, 88 + 112 + 8, 0x1000, 20)
+        invalid_delay = bytearray(windows_import("kernel32.dll", True))
+        struct.pack_into("<I", invalid_delay, 512, 0)
+        for data in [original[:100], bytes(broken_name), bytes(missing_terminator), bytes(invalid_delay)]:
+            with self.assertRaises(ValueError):
+                release.release_windows.verify(data)
+
     def test_machine_headers_identify_all_six_native_targets(self):
         with tempfile.TemporaryDirectory() as temporary:
             binary = Path(temporary) / "synthetic-binary"

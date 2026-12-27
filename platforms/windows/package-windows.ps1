@@ -13,8 +13,8 @@
     verifies every signature with `signtool verify /pa`, builds a portable `.zip`,
     and emits `.sha256` sidecar files ready for `autoyou-website/files/`.
 
-    Use `-UnsignedDev` only for local smoke-testing when no Authenticode certificate
-    is installed on the machine.
+    Without a signing identity, `-UnsignedDev` retains the unofficial unsigned
+    labels used by qualified public source candidates.
 
 .EXAMPLE
     pwsh AutoYou-Connect/platforms/windows/package-windows.ps1 -CertThumbprint $env:AUTOYOU_WIN_CERT_THUMBPRINT
@@ -62,6 +62,11 @@ if (-not (Test-Path -LiteralPath $TauriConfPath)) {
 $TauriConf = Get-Content -LiteralPath $TauriConfPath -Raw | ConvertFrom-Json
 $Version = [string]$TauriConf.version
 $NativeArchitecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+if (-not $Target) {
+    if ($NativeArchitecture -eq "arm64") { $Target = "aarch64-pc-windows-msvc" }
+    elseif ($NativeArchitecture -eq "x64") { $Target = "x86_64-pc-windows-msvc" }
+    else { throw "Windows packages support x64 and ARM64 only." }
+}
 $Architecture = if ($Target -eq "aarch64-pc-windows-msvc") { "arm64" } elseif ($Target -eq "x86_64-pc-windows-msvc") { "x64" } else { $NativeArchitecture }
 if ($Architecture -notin @("x64", "arm64")) { throw "Windows packages support x64 and ARM64 only." }
 $TargetArgs = if ($Target) { @("--target", $Target) } else { @() }
@@ -180,8 +185,22 @@ $OutputDir = (Resolve-Path $OutputDir).Path
 # ---------- Build Release Binaries ----------
 $ManifestPath = Join-Path $ConnectRoot "Cargo.toml"
 Write-Step "Building autoyou-connect CLI (release)..."
-& cargo build --manifest-path $ManifestPath --release --locked -p autoyou-connect-cli @TargetArgs
-if ($LASTEXITCODE -ne 0) { throw "cargo build -p autoyou-connect-cli failed" }
+$PreviousRustflags = $env:RUSTFLAGS
+$PreviousEncodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
+try {
+    # An explicit target keeps static CRT flags off host proc-macro builds.
+    # Tauri applies the same static CRT policy to the desktop binary.
+    if ($PreviousEncodedRustflags) {
+        $env:CARGO_ENCODED_RUSTFLAGS = $PreviousEncodedRustflags + [char]31 + "-C" + [char]31 + "target-feature=+crt-static"
+    } else {
+        $env:RUSTFLAGS = "$PreviousRustflags -C target-feature=+crt-static".Trim()
+    }
+    & cargo build --manifest-path $ManifestPath --release --locked -p autoyou-connect-cli @TargetArgs
+    if ($LASTEXITCODE -ne 0) { throw "cargo build -p autoyou-connect-cli failed" }
+} finally {
+    $env:RUSTFLAGS = $PreviousRustflags
+    $env:CARGO_ENCODED_RUSTFLAGS = $PreviousEncodedRustflags
+}
 
 Write-Step "Building autoyou-connect-desktop (release)..."
 Push-Location $DesktopDir
@@ -270,5 +289,5 @@ if ($StageWebsiteFiles) {
 
 Write-Ok "Windows packaging complete: $OutputDir"
 if ($SigningMode -eq "unsigned-dev") {
-    Write-Warn "NOTE: Built with -UnsignedDev. Re-run with -CertThumbprint, -PfxPath, or Azure Artifact Signing before public release."
+    Write-Warn "Built with -UnsignedDev. Preserve the UNOFFICIAL-UNSIGNED labels; production Authenticode signing is separate."
 }

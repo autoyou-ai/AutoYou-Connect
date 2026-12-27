@@ -5,11 +5,11 @@ not a universal hardware layer or a guarantee that every network will connect.
 
 | Surface | Implementation | Evidence and limits |
 | --- | --- | --- |
-| Windows x64 desktop | Rust/Tauri tray app and NSIS packaging | Local build/install and protocol tests on Windows. The current CLI source includes MCP; older packages can lag. Store and standalone installations are separate. |
-| macOS Apple Silicon | Rust/Tauri desktop and Apple packaging | Existing release lane and recorded tests. New native Apple builds, permission prompts and signing require a Mac. |
-| Linux x86_64 | CLI, Ubuntu packaging, Tauri desktop | Source/build lane exists. Calls use a supported local browser. Distribution libraries and WebView packages matter. |
+| Windows x64 / ARM64 desktop | Rust/Tauri tray app and native NSIS packaging | GitHub native lanes qualify each architecture. Receipts identify CLI protocol and desktop startup checks. Store and standalone installations are separate. |
+| macOS Apple Silicon / Intel | Rust/Tauri desktop and native Apple packaging | Separate native lanes produce Mach-O binaries, app ZIPs, DMGs and CLI archives. Check each release's receipt and signing status. Permission/device acceptance requires a Mac. |
+| Ubuntu x64 / ARM64, WSL2 Ubuntu | CLI, Ubuntu packaging, Tauri desktop | Native Ubuntu 24.04 packaging lanes. WSLg is a Linux desktop surface. Calls use a supported browser; distribution libraries and WebView packages matter. |
 | Headless server/container | Same Rust engine and CLI | Forward only a service reachable from that process's network namespace. A server/container is an endpoint, not necessarily the user's laptop. |
-| Other desktop architectures | Rust sources and build scripts | Build, dependency and device testing required; no blanket ARM, Intel Mac, embedded or GPU compatibility claim. |
+| Additional OS/CPU combinations | Rust sources and build scripts | Separate build, dependency and device qualification is required; no blanket embedded, GPU or hardware compatibility claim. |
 | iOS / Android | UniFFI bindings, embedding shells and native AutoYou clients | Source adapters exist. Native AutoYou clients are separate products. Physical-device/mobile parity is not established by desktop tests. |
 | Chrome | MV3 browser companion / server client | A browser extension is not a full native Connect daemon. Follow its supported connection paths. |
 | Coding harnesses | CLI and local stdio MCP adapter | Real protocol subprocess tests; provider-specific examples in [HARNESSES](HARNESSES.md). Actual harness versions need client acceptance. |
@@ -35,8 +35,8 @@ paths. A protocol test does not validate physical microphones or cameras.
 ## Accounts, costs and privacy
 
 Invite-based peer connections do not require an AutoYou account or Connect
-subscription. Website package downloads currently require sign-in; local source
-builds do not. Optional Cloud Pair uses an account and service-specific
+subscription. Public GitHub source and release downloads need no AutoYou account.
+Website package downloads currently require sign-in. Optional Cloud Pair uses an account and service-specific
 eligibility. AI providers, internet access and relay hosting have separate costs.
 Original Connect software is Apache-2.0, including commercial use under its
 terms. Third-party components, hosted services and trademarks remain separate.
