@@ -61,7 +61,7 @@ def main() -> None:
         env = dict(os.environ, AUTOYOU_TEST_ROOT=temporary, PYTHONDONTWRITEBYTECODE="1")
         commands = [[sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests", "-q"]]
         if not args.check:
-            commands += [["cargo", "test", "--workspace", "--locked"], ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]]
+            commands += [["cargo", "fmt", "--all", "--", "--check"], ["cargo", "test", "--workspace", "--locked"], ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]]
         for command in commands:
             subprocess.run(command, cwd=ROOT, env=env, check=True)
     print("CONNECT_VALIDATION_OK")

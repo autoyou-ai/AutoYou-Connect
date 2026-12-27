@@ -23,7 +23,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libdbus-1-dev libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
       - name: Select declared minimum Rust toolchain
-        run: rustup toolchain install 1.91.0 --profile minimal --component clippy
+        run: rustup toolchain install 1.91.0 --profile minimal --component clippy --component rustfmt
       - name: Validate source and isolated protocol tests
         env:
           RUSTUP_TOOLCHAIN: '1.91.0'
@@ -32,3 +32,26 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: '1.91.0'
         run: cargo build --release --locked -p autoyou-connect-cli -p autoyou-connect-desktop --features tauri/custom-protocol
+  container:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Build the native headless runtime and separate test image
+        run: |
+          docker build --target release -f platforms/docker/Dockerfile -t ayc-container-candidate .
+          docker build --target smoke -f platforms/docker/Dockerfile -t ayc-container-smoke .
+      - name: Verify runtime notices, lifecycle and isolated app-sharing protocols
+        run: python scripts/verify_container.py --image ayc-container-candidate --smoke-image ayc-container-smoke --report container-qualification.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: container-qualification-${{ runner.arch }}
+          path: container-qualification.json
+          if-no-files-found: error

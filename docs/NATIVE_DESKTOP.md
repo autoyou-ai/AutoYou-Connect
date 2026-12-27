@@ -18,7 +18,10 @@ capability to mobile clients.
   changes, disconnect, expiry, stale queued input and backend failures release
   held input. Physical monitor coordinates can have negative origins. Padding
   outside the captured source is rejected. Viewer pan/zoom mapping is separate
-  from host monitor mapping.
+  from host monitor mapping. Keyboard hide releases keys and modifiers while
+  preserving pointer control and held pointer buttons, matching the current
+  Server/mobile behavior. The inactivity lease is ten minutes, matching the
+  Server; the desktop clients do not require a new heartbeat message.
 - `RtcPeer::create_offer_with_media` negotiates native media with existing
   WebRTC SDP. Encoded H.264/VP8 and Opus use RTP/SRTP. Audio and video have
   separate bounded receive queues. A slow video consumer requests a new

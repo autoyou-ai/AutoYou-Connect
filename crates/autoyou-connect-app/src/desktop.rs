@@ -10,7 +10,9 @@ use autoyou_connect::wire::desktop::{
 };
 use std::time::{Duration, Instant};
 
-const LEASE_LIFETIME: Duration = Duration::from_secs(30);
+// Existing iOS/Android desktop controls do not send an idle heartbeat. Match
+// the Server's inactivity timeout so reading a screen does not end control.
+const LEASE_LIFETIME: Duration = Duration::from_secs(10 * 60);
 const MAX_INPUT_AGE: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +150,9 @@ pub enum HostInput {
 pub trait NativeInput: Send {
     fn available(&self) -> bool;
     fn apply(&mut self, input: HostInput) -> Result<(), String>;
+    /// Release held keys and modifiers without interrupting a pointer drag.
+    /// A keyboard being hidden does not end the desktop control session.
+    fn release_keyboard(&mut self) -> Result<(), String>;
     fn release_all(&mut self);
 }
 
@@ -242,11 +247,7 @@ impl<B: NativeInput> ControlHost<B> {
         if !authorized {
             return Err("There is no matching desktop control lease".into());
         }
-        if matches!(
-            event,
-            DesktopEvent::Control { request: ControlRequest::Stop, .. }
-                | DesktopEvent::Keyboard { input: KeyboardInput::Hide, .. }
-        ) {
+        if matches!(event, DesktopEvent::Control { request: ControlRequest::Stop, .. }) {
             self.revoke();
             return Ok(());
         }
@@ -275,7 +276,7 @@ impl<B: NativeInput> ControlHost<B> {
                 KeyboardInput::Input { text } => self.backend.apply(HostInput::Text(text.clone())),
                 KeyboardInput::Key { key, phase } => self.backend.apply(HostInput::Key(key.clone(), *phase)),
                 KeyboardInput::Show | KeyboardInput::State { .. } => Ok(()),
-                KeyboardInput::Hide => unreachable!(),
+                KeyboardInput::Hide => self.backend.release_keyboard(),
             },
             DesktopEvent::Control { .. } => unreachable!(),
         })();
@@ -303,6 +304,7 @@ mod tests {
     struct RecordingInput {
         events: Vec<HostInput>,
         releases: usize,
+        keyboard_releases: usize,
         fail: bool,
     }
     impl NativeInput for RecordingInput {
@@ -318,6 +320,13 @@ mod tests {
         }
         fn release_all(&mut self) {
             self.releases += 1;
+        }
+        fn release_keyboard(&mut self) -> Result<(), String> {
+            if self.fail {
+                return Err("Synthetic keyboard release failure".into());
+            }
+            self.keyboard_releases += 1;
+            Ok(())
         }
     }
 
@@ -403,6 +412,62 @@ mod tests {
             assert!(host.lease.is_none());
             assert!(host.backend.releases > releases);
         }
+    }
+
+    #[test]
+    fn hiding_the_mobile_keyboard_keeps_the_pointer_lease_and_drag() {
+        let now = Instant::now();
+        let mut host = host();
+        host.dispatch(admission(), &start(), now, now).unwrap();
+        host.dispatch(admission(), &key(), now, now).unwrap();
+        let button = |phase| DesktopEvent::Pointer {
+            control_id: "synthetic-control".into(),
+            input: PointerInput::Button { button: Button::Left, phase, x: None, y: None },
+        };
+        host.dispatch(admission(), &button(ButtonPhase::Down), now, now).unwrap();
+        let hide = DesktopEvent::Keyboard { control_id: "synthetic-control".into(), input: KeyboardInput::Hide };
+        let mut other = admission();
+        other.call.generation += 1;
+        assert!(host.dispatch(other, &hide, now, now).is_err());
+        assert_eq!(host.backend.keyboard_releases, 0);
+        let releases = host.backend.releases;
+        host.dispatch(admission(), &hide, now, now).unwrap();
+        assert_eq!(host.backend.keyboard_releases, 1);
+        assert_eq!(host.backend.releases, releases);
+        host.dispatch(admission(), &button(ButtonPhase::Up), now, now).unwrap();
+        assert_eq!(host.backend.events.last(), Some(&HostInput::Button(Button::Left, ButtonPhase::Up)));
+        let stop = DesktopEvent::Control { control_id: "synthetic-control".into(), request: ControlRequest::Stop };
+        host.dispatch(admission(), &stop, now, now).unwrap();
+        assert_eq!(host.backend.releases, releases + 1);
+        assert!(host.dispatch(admission(), &key(), now, now).is_err());
+    }
+
+    #[test]
+    fn keyboard_release_failure_revokes_control_and_releases_all_input() {
+        let now = Instant::now();
+        let mut host = host();
+        host.dispatch(admission(), &start(), now, now).unwrap();
+        host.dispatch(admission(), &key(), now, now).unwrap();
+        let releases = host.backend.releases;
+        host.backend.fail = true;
+        let hide = DesktopEvent::Keyboard { control_id: "synthetic-control".into(), input: KeyboardInput::Hide };
+        assert!(host.dispatch(admission(), &hide, now, now).is_err());
+        assert!(host.lease.is_none());
+        assert_eq!(host.backend.releases, releases + 1);
+    }
+
+    #[test]
+    fn mobile_control_survives_reading_and_renews_the_server_compatible_idle_timeout() {
+        let now = Instant::now();
+        let mut host = host();
+        host.dispatch(admission(), &start(), now, now).unwrap();
+        let resumed = now + Duration::from_secs(60);
+        host.tick(resumed);
+        host.dispatch(admission(), &key(), resumed, resumed).unwrap();
+        host.tick(now + LEASE_LIFETIME);
+        assert!(host.lease.is_some());
+        host.tick(resumed + LEASE_LIFETIME);
+        assert!(host.lease.is_none());
     }
 
     #[test]

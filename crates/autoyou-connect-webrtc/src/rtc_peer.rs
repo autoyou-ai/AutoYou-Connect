@@ -280,7 +280,8 @@ impl RtcPeer {
         }
         let (mut rtc, socket, turn, local_candidates, tracker) = init_rtc(config, !tracks.is_empty()).await?;
         let mut sdp_api = rtc.sdp_api();
-        let mids: Vec<Mid> = tracks.iter().map(|track| sdp_api.add_media(track.kind, track.direction, None, None, None)).collect();
+        let mids: Vec<Mid> =
+            tracks.iter().map(|track| sdp_api.add_media(track.kind, track.direction, None, None, None)).collect();
         let mut predeclared: Vec<(ChannelId, String)> = Vec::with_capacity(channels.len());
         for spec in channels {
             let cid = sdp_api.add_channel_with_config(spec.to_str0m());

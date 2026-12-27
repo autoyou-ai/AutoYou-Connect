@@ -8,12 +8,13 @@ otherwise. Preserve all upstream licenses, copyright and attribution notices.
 
 ## Build and validate
 
-Use Rust 1.91 or newer. From this directory:
+Use Rust 1.91 or newer with the rustfmt and Clippy components. From this directory:
 
 ```sh
 cargo build -p autoyou-connect-cli
+cargo fmt --all -- --check
 cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
 The desktop additionally needs its platform's Tauri/WebView dependencies. Follow
