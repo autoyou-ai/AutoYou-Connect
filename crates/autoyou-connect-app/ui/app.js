@@ -405,6 +405,11 @@
     host: { short: 'Host', sub: 'Host only', desc: 'Other devices can connect to this one. It does not connect to others.' },
     client: { short: 'Join', sub: 'Join only', desc: 'This device connects to others. Nobody can connect to it, except with a Peer Link invitation that you accept or make.' },
   };
+  function connectionHint() {
+    if (S.role === 'client') return 'Choose Join and paste the link you received.';
+    if (S.role === 'host') return 'Choose Invite someone and send them the link privately.';
+    return 'Invite someone or join with a private link.';
+  }
   const MODE_TEXT = {
     invite: { title: 'Invite links', desc: 'Each link works once and expires after 10 minutes. Nobody types a password.', badge: 'Recommended', status: 'People join with single-use invite links' },
     link: { title: 'A shareable link', desc: 'One link anyone can use until you reset it. Good for a group or a hosted space.', status: 'People join with your shareable link' },
@@ -588,8 +593,8 @@
       const ul = h('ul', { class: 'palette-list', role: 'listbox' });
       const entries = [
         ...connections().map((c) => ({ icon: looksLikeServer(c) ? 'server' : 'chat', title: c.name, sub: isPeerLink(c) ? 'Peer Link' : c.server ? 'AutoYou server' : (statusText(c) || ''), run: () => go('/c/' + encodeURIComponent(c.id)) })),
-        { icon: 'link', title: 'Invite someone (link or QR code)', sub: '⌘I', run: openInvite },
-        { icon: 'join', title: 'Join a device or server', sub: '⌘J', run: () => openJoin('') },
+        S.role === 'client' ? null : { icon: 'link', title: 'Invite someone (link or QR code)', sub: '⌘I', run: openInvite },
+        S.role === 'host' ? null : { icon: 'join', title: 'Join a device or server', sub: '⌘J', run: () => openJoin('') },
         { icon: 'agent', title: 'Personal Agents', sub: 'Share and approve', run: () => go('/agents') },
         S.role === 'client' ? null : { icon: 'qr', title: 'Invite a device to your agents (QR code)', sub: 'Personal Agents', run: () => { agentsTab = 'offline'; go('/agents'); } },
         { icon: 'shield', title: 'Pause all shared agents', sub: 'Safety', run: async () => {
@@ -680,7 +685,7 @@
         overlay.remove();
         render();
         if (queuedJoin !== null) { const link = queuedJoin; queuedJoin = null; openJoin(link); }
-        else toast('Ready. Invite a device, or join one.');
+        else toast('Ready. ' + connectionHint());
       } catch (error) { toast(error.message, { error: true }); }
     });
     document.body.append(overlay);
@@ -766,7 +771,7 @@
   function connectionList(items) {
     const list = h('ul', { class: 'list' });
     if (!items.length) {
-      list.append(h('li', { class: 'list-empty' }, 'Invite someone or join with a private link.'));
+      list.append(h('li', { class: 'list-empty' }, connectionHint()));
       return list;
     }
     for (const c of items) {
@@ -894,7 +899,7 @@
               catch (e) { toast(e.message, { error: true }); }
             } }) : null,
           selectedObj.session ? button('', { size: 'sm', iconName: 'phone', title: 'Voice call', onclick: () => startCall(selectedObj, false) }) : null))
-      : h('p', { class: 'subtle', style: 'text-align:center;padding:0 16px 16px', text: 'Invite a device, or join one. Your connections appear here.' });
+      : h('p', { class: 'subtle', style: 'text-align:center;padding:0 16px 16px', text: 'Your connections will appear here.' });
 
     return h('div', { class: 'map' }, svg, inspector);
   }
@@ -3319,6 +3324,7 @@
 
   // ---------- Invite and join (devices and AutoYou servers) ----------
   async function openInvite() {
+    if (S?.role === 'client') return toast('To invite someone, switch to Both or Host.');
     dialog(async (box, api2) => {
       append(box, [dialogHead('Invite someone', 'Send this link, or let them scan the QR code. Everything between the two devices is encrypted.', api2)]);
       const content = h('div', { 'aria-live': 'polite' }, h('p', { class: 'subtle', text: 'Creating a link…' }));
@@ -3360,6 +3366,7 @@
   let queuedJoin = null;
   function openJoin(prefill = '') {
     if (document.querySelector('.onboard')) { queuedJoin = prefill; return; }
+    if (!prefill && S?.role === 'host') return toast('To join another device, switch to Both or Join.');
     dialog((box, api2) => {
       append(box, [dialogHead('Join a device or server', prefill ? 'Check where you are connecting, then select Connect.' : 'Paste an invite link, an AutoYou server invite (it starts with /otp), or the address of your AutoYou server.', api2)]);
       const link = h('textarea', { class: 'input', id: 'join-link', placeholder: 'Paste the invite here', spellcheck: 'false' });
