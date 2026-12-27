@@ -4,17 +4,38 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
+
+
+@contextmanager
+def isolated_profile():
+    # A WebKit child can finish a cache write just after the app exits.
+    # Retry only that race, and let persistent cleanup failures fail the job.
+    profile = tempfile.TemporaryDirectory(prefix="ayc-desktop-smoke-")
+    try:
+        yield profile.name
+    finally:
+        for attempt in range(6):
+            try:
+                profile.cleanup()
+                break
+            except OSError as error:
+                if error.errno != errno.ENOTEMPTY or attempt == 5:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
 
 
 def smoke(binary: Path, timeout: int = 90) -> dict:
     binary = binary.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="ayc-desktop-smoke-") as temporary:
+    with isolated_profile() as temporary:
         root = Path(temporary)
         state = root / "me.autoyou.connect"
         state.mkdir()

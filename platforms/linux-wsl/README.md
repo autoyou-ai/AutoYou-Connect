@@ -33,7 +33,7 @@ on a native Ubuntu 24.04 runner and verifies the packaged executable hashes.
 
 For a headless package use `--cli-only`. The default package requires all desktop headers.
 
-The [desktop sharing preview](../../docs/NATIVE_DESKTOP.md) can host from a native X11 session. WSLg cannot capture the Windows desktop.
+The [desktop sharing guide](../../docs/NATIVE_DESKTOP.md) can host from a native X11 session. WSLg cannot capture the Windows desktop.
 
 ## Notes
 
@@ -68,7 +68,7 @@ export AUTOYOU_TEST_ROOT="$(mktemp -d)"
 ```
 
 Validation includes workspace tests and Clippy with `-D warnings`. Tests use
-synthetic state and include MCP subprocesses, pairing, HTTP/WebSocket forwarding,
+test state and include MCP subprocesses, pairing, HTTP/WebSocket forwarding,
 Peer Link, chat, spaces and file/media transfer contracts. Check the actual WSLg
 window, browser handoff and file-manager handoff after building. If rendering
 fails, retain its log and diagnose the graphics stack before setting WebKit
@@ -77,6 +77,6 @@ workarounds globally.
 Inspect a package with `dpkg-deb --info <package.deb>`, verify its SHA-256 sidecar,
 and install it in the intended Ubuntu release. The archive also needs that
 release's runtime libraries; it is not a static, dependency-free executable.
-Loopback and synthetic pairing tests do not validate a physical Bluetooth
+Loopback and test pairing tests do not validate a physical Bluetooth
 adapter, microphone/camera, real cloud login, Telegram account or a remote
 network. Those require separate acceptance on the intended devices and services.

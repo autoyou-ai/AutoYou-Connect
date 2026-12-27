@@ -45,8 +45,9 @@ your friend. After joining, they open **Apps** and choose **Open**.
   HTTP or HTTPS apps. They do not expose a general UDP tunnel.
 
 Giving someone access to a web app does not grant keyboard or mouse control.
-The desktop control preview requires separate, explicit permission in a
-compatible source build. It is outside the current installer release.
+For control, use the desktop app on both computers. The host must enable
+Remote control for the paired device and allow it again on that invitation.
+Press Esc to release control. Stop sharing ends the session.
 
 ## Why did my friend reconnect after their invite expired?
 

@@ -1957,11 +1957,7 @@
         : 'Calls go straight from one device to the other. If they fail between different networks, enter the address of a call helper server. Most people can leave this empty.' }),
       h('div', { class: 'input-row', style: 'margin-top:12px' }, ice, saveIce)));
 
-    const theme = safeLocal('get', 'ayc-theme') || 'auto';
-    const themeSeg = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Appearance' },
-      [['auto', 'Match system'], ['light', 'Light'], ['dark', 'Dark']].map(([value, label]) =>
-        h('button', { type: 'button', 'aria-pressed': String(theme === value), onclick: () => { setTheme(value); render(); } }, label)));
-    page.append(h('section', { class: 'section' }, h('h2', { text: 'Appearance' }), themeSeg));
+    page.append(appearance());
 
     if (platform.desktop && !platform.store && platform.autostart !== null) {
       const autostart = h('input', { type: 'checkbox', checked: Boolean(platform.autostart) });
@@ -3183,9 +3179,44 @@
     loadPapFull();
   }
 
+  const themes = [
+    ['auto', 'System', 'Follow this device'],
+    ['light', 'Light', 'White and violet'],
+    ['dark', 'Dark', 'Blue and purple'],
+    ['crimson', 'Crimson', 'Black and red'],
+    ['neon', 'Neon', 'Green and cyan'],
+    ['retro', 'Retro', 'Parchment and rust'],
+    ['orbit', 'Orbit', 'Futuristic ice blue']
+  ];
+
+  function themeName(value) {
+    return themes.some(([key]) => value === key) ? value : 'auto';
+  }
+
+  function appearance() {
+    const selected = themeName(safeLocal('get', 'ayc-theme'));
+    const choices = h('div', { class: 'theme-grid', role: 'group', 'aria-label': 'Appearance' });
+    for (const [key, title, description] of themes) {
+      const choose = h('button', {
+        type: 'button', class: 'theme-choice', 'data-palette': key, 'aria-pressed': String(key === selected),
+        onclick: () => {
+          setTheme(key);
+          for (const item of choices.children) item.setAttribute('aria-pressed', String(item === choose));
+        }
+      }, h('span', { class: 'theme-sample', 'aria-hidden': 'true' }),
+      h('strong', { text: title }), h('small', { text: description }));
+      choices.append(choose);
+    }
+    return h('section', { class: 'section' }, h('h2', { text: 'Appearance' }),
+      h('p', { class: 'muted', text: 'System follows light or dark mode on this device. If no preference is available, it uses light.' }),
+      choices);
+  }
+
   function setTheme(value) {
-    safeLocal('set', 'ayc-theme', value);
-    if (value === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = value;
+    const key = themeName(value);
+    if (key === 'auto') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = key;
+    safeLocal('set', 'ayc-theme', key);
   }
 
   // ---------- Invite and join (devices and AutoYou servers) ----------
@@ -3951,7 +3982,7 @@
 
   // ---------- Start ----------
   async function init() {
-    setTheme(safeLocal('get', 'ayc-theme') || 'auto');
+    setTheme(safeLocal('get', 'ayc-theme'));
     try {
       const response = await fetch('icons.svg');
       document.getElementById('icons').innerHTML = await response.text();

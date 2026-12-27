@@ -45,7 +45,7 @@ apply.
 
 | Surface | Source support found | Evidence in this task |
 | --- | --- | --- |
-| Rust Connect on Windows x64 | Desktop UI, CLI, named app forwarding, invites, chat, permissions | Actual CLI engines and shared UI captures; actual HTTP forwarding and synthetic bidirectional chat. Desktop packaging/build checks exist. |
+| Rust Connect on Windows x64 | Desktop UI, CLI, named app forwarding, invites, chat, permissions | Actual CLI engines and shared UI captures; actual HTTP forwarding and test bidirectional chat. Desktop packaging/build checks exist. |
 | Rust Connect on macOS Apple Silicon | Tauri/native packaging and shared engine | Source/build lane; not newly built on a Mac for this content task. |
 | Rust Connect on Ubuntu x86_64 | CLI and desktop packaging | Source/build lane. Linux calls use a supported local browser. No new Linux/Mint hardware run here. |
 | Linux Mint | Potentially compatible Linux dependencies | No Mint installation or physical acceptance evidence here. Do not promote to "tested". |
@@ -62,7 +62,7 @@ specific host, client and browser combination before advertising it as tested.
 The opt-in [capture fixture](tools/capture_demo.py) starts two real Connect CLI
 engines, each with a fresh temporary profile and `AUTOYOU_TEST_ROOT`. It serves
 the included Local Rally demo from a dedicated loopback directory, enrolls the
-second profile, forwards a real HTTP request and exchanges synthetic messages.
+second profile, forwards a real HTTP request and exchanges demo messages.
 The browser UI is the actual shared Connect UI used by the desktop application.
 It was not generated from a mockup or populated with invented UI elements.
 

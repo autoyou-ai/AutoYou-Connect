@@ -37,21 +37,21 @@ external publication or certification of every supported platform.
 | `cargo test -p autoyou-connect-cli` / workspace gate | Passed: protocol and origin-validation unit checks, plus two real subprocess tests. |
 | `cargo clippy -p autoyou-connect-cli --all-targets -- -D warnings` | Passed. |
 | `cargo build --release -p autoyou-connect-cli` | Passed on Windows x64. |
-| Release executable, synthetic temporary MCP profile | Initialization, nine-tool discovery, engine startup and stdin-EOF shutdown passed over real stdio. |
-| Two real MCP CLI processes on loopback | Selected local HTTP app reached the other process's forward; approved synthetic chat arrived; disconnect changed status; duplicate profile writer refused; EOF exited cleanly. |
+| Release executable, temporary MCP test profile | Initialization, nine-tool discovery, engine startup and stdin-EOF shutdown passed over real stdio. |
+| Two real MCP CLI processes on loopback | Selected local HTTP app reached the other process's forward; approved test message arrived; disconnect changed status; duplicate profile writer refused; EOF exited cleanly. |
 | Browser preview, desktop and narrow viewport | Page and both illustrations loaded; narrow viewport had equal content/client widths, with no horizontal overflow. No browser console errors observed. |
 | Local Rally demo | Start button changed to Jump; playing state and rendered game confirmed in the browser. Demo is single-player and silent. |
 | `node --check site/connect.js` | Passed. |
 | Website publication audit, release docs and `.llm` validation | Passed independently and in the required gate. |
 | New copy and source text | ASCII checks passed. |
-| Dependency declaration export | 805 resolved external packages, 39 expressions, none missing. Original notices and distribution compatibility still require review. |
+| Dependency declaration export | 879 resolved external packages, 41 expressions, none missing. Original notices and distribution compatibility still require review. |
 | Scoped Apache-2.0 checks in the workspace gate | Four tests passed: complete standard text, effective license on every Cargo package, required desktop legal resources, and no conflicting first-party personal-use headers. The browser companion license/notices also match. |
 | Windows NSIS package build | Passed with the Connect Apache license page and all six legal resources in the generated installer plan. Local unsigned artifact; not installed or published. |
-| Windows MSIX package build and unpack | Passed with a synthetic Example identity. All six legal resources in the actual archive matched source bytes exactly; executable and package identity checks passed. Not installed or published. |
+| Windows MSIX package build and unpack | Passed with an example identity. All six legal resources in the actual archive matched source bytes exactly; executable and package identity checks passed. Not installed or published. |
 | Shell / PowerShell packaging syntax | Four shell scripts and both Windows scripts passed syntax checks. Native macOS/Linux/mobile builds remain separate acceptance work. |
 | Website/legal and desktop release contracts | 34 focused checks passed. Publication audit, docs, maintainer memory and the full changed regression gate passed after the license transition. |
 
-The protocol tests use temporary state, synthetic names and loopback networking.
+The protocol tests use temporary state, test names and loopback networking.
 They do not enroll a live device, send a real person's message, change the
 installed desktop profile or use a production account/credential store.
 
@@ -80,7 +80,7 @@ code licensing and distribution-specific third-party clearance are distinct.
 ## Real-screen explainer evidence
 
 - The opt-in capture fixture ran two real Connect engines with isolated
-  temporary identities, a selected loopback game service and synthetic chat.
+  temporary identities, a selected loopback game service and test chat.
   A real forwarded HTTP request and bidirectional messages succeeded. The
   fixture was stopped after capture; installed profiles were not used.
 - The silent MP4 is 60 seconds, 1920 x 1080, with eight captioned chapters,
@@ -121,10 +121,10 @@ The subsequent documentation receipt does not change compiled sources.
   signed/unsigned executable. Failed or stale installer output is rejected by
   functional PowerShell tests. Artifacts remain local and unsigned.
 - The actual release CLI passed nine-tool MCP discovery, private invite
-  enrollment, real forwarding of the included Local Rally game, synthetic chat
+  enrollment, real forwarding of the included Local Rally game, test chat
   delivery in both directions, duplicate-profile rejection, disconnect/pause
   and clean EOF shutdown. Both processes used isolated temporary test roots.
-- The MSIX pack/unpack test used a synthetic Example identity, not a Store
+- The MSIX pack/unpack test used an example identity, not a Store
   submission. Its identity, version and executable checks passed. Both MSIX and
   portable ZIP executables and all six legal resources matched input bytes.
 - Source, installer, archive and executable hashes, byte counts and artifact
@@ -146,7 +146,7 @@ GitHub attestations across all six native targets before download publication.
 Subsequent local checks built a Windows NSIS installer and portable ZIP, ran
 the shipped Windows CLI and desktop startup smoke, and installed the Ubuntu
 24.04 DEB in a minimal container without network access. Its CLI and WSLg
-desktop startup smoke passed. These use disposable profiles and synthetic
+desktop startup smoke passed. These use disposable profiles and test
 identities. They do not prove physical audio/capture/input or mobile/WAN
 interoperability. See [native desktop status](../NATIVE_DESKTOP.md) for the
-Connect desktop preview and checks still needed on real devices.
+Connect desktop sharing and checks still needed on real devices.

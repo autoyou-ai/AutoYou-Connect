@@ -28,7 +28,7 @@ cargo test --locked -p autoyou-connect-cli --test mcp_stdio
 
 Use a fresh directory for each test profile. Set `AUTOYOU_TEST_ROOT` before
 opening storage, including the operating system's credential store. Use
-synthetic names and credentials. Never point tests at a user's profile,
+test names and credentials. Never point tests at a user's profile,
 files, history or registered devices.
 
 ## Reporting a problem
@@ -61,7 +61,7 @@ otherwise. Keep upstream notices, license texts and attribution intact.
 | Area | Start here |
 | --- | --- |
 | Windows, menus and tray | `apps/autoyou-connect-desktop` |
-| [Desktop sharing preview and test steps](docs/NATIVE_DESKTOP.md) | `apps/autoyou-connect-desktop/src/remote`, `crates/autoyou-connect-app/ui/desktop.js` |
+| [Desktop sharing and test steps](docs/NATIVE_DESKTOP.md) | `apps/autoyou-connect-desktop/src/remote`, `crates/autoyou-connect-app/ui/desktop.js` |
 | Shared dashboard | `crates/autoyou-connect-app/ui` |
 | Commands and MCP | `apps/autoyou-connect-cli` |
 | Enrollment and messages | `crates/autoyou-connect-auth`, `-core` and `-wire` |

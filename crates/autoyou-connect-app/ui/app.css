@@ -64,7 +64,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-theme]) {
     --paper: #0c0a1f;
     --surface: #151236;
     --surface-glass: rgba(21, 18, 54, 0.84);
@@ -85,7 +85,7 @@
     --online: #45d08a;
     --online-soft: #113526;
     --warn: #f0b44c;
-    --danger: #ff7a6e;
+    --danger: #ff7a6e; --danger-ink: #200609;
     --danger-soft: #3a1c1a;
     --bubble-mine: linear-gradient(135deg, #4f3be0 0%, #3723b5 100%);
     --bubble-mine-ink: #f4f3ff;
@@ -97,7 +97,7 @@
   }
 }
 
-:root[data-theme="dark"] {
+:root:is([data-theme="dark"], [data-theme="neon"], [data-theme="crimson"], [data-theme="orbit"]) {
   --paper: #0c0a1f;
   --surface: #151236;
   --surface-glass: rgba(21, 18, 54, 0.84);
@@ -118,7 +118,7 @@
   --online: #45d08a;
   --online-soft: #113526;
   --warn: #f0b44c;
-  --danger: #ff7a6e;
+  --danger: #ff7a6e; --danger-ink: #200609;
   --danger-soft: #3a1c1a;
   --bubble-mine: linear-gradient(135deg, #4f3be0 0%, #3723b5 100%);
   --bubble-mine-ink: #f4f3ff;
@@ -128,6 +128,84 @@
   --shadow-pop: 0 24px 60px rgba(0, 0, 0, 0.58), 0 2px 8px rgba(0, 0, 0, 0.35);
   color-scheme: dark;
 }
+
+:root[data-theme="crimson"] {
+  --paper: #080809; --surface: #151315; --surface-glass: rgba(21,19,21,.94);
+  --surface-2: #221e21; --surface-3: #39292d;
+  --ink: #fff5f3; --ink-2: #d8bfc2; --ink-3: #ba9ea3;
+  --line: #392c30; --line-strong: #68464b;
+  --primary: #ff6271; --primary-hover: #ff9297; --primary-ink: #21040a; --primary-soft: #45151e;
+  --signal: #ff9a78; --signal-soft: #412219;
+  --bubble-mine: linear-gradient(130deg, #b32339, #87152d);
+}
+:root[data-theme="neon"] {
+  --paper: #031110; --surface: #09201e; --surface-glass: rgba(9,32,30,.94);
+  --surface-2: #0c2c28; --surface-3: #123f39;
+  --ink: #e2fff9; --ink-2: #b0dfd7; --ink-3: #8cbbb4;
+  --line: #184940; --line-strong: #2d776a;
+  --primary: #42f5a4; --primary-hover: #81ffc7; --primary-ink: #031912; --primary-soft: #133f2c;
+  --signal: #45e6ff; --signal-soft: #0a3c46;
+  --bubble-mine: linear-gradient(125deg, #006b54, #06566c);
+}
+:root[data-theme="retro"] {
+  --paper: #efe3ca; --surface: #fff6e4; --surface-glass: rgba(255,246,228,.96);
+  --surface-2: #f4e7cd; --surface-3: #dfcfae;
+  --ink: #2e241e; --ink-2: #5a4735; --ink-3: #735942;
+  --line: #c9b793; --line-strong: #846a47;
+  --primary: #9e3b19; --primary-hover: #76270c; --primary-soft: #ffdcc0;
+  --signal: #006760; --signal-soft: #cee9da;
+  --online: #186041; --online-soft: #dbe9ce; --warn: #864402;
+  --danger: #ac2b28; --danger-soft: #ffdbd2;
+  --bubble-mine: linear-gradient(110deg, #943d18, #763014); --bubble-theirs: #fff6e4;
+  --r-sm: 3px; --r-md: 5px; --r-lg: 7px;
+  --font-display: Georgia, Cambria, "Times New Roman", serif;
+  --shadow-card: 3px 3px 0 #c6ae85;
+}
+:root[data-theme="orbit"] {
+  --paper: #090f1d; --surface: #101d32; --surface-glass: rgba(16,29,50,.92);
+  --surface-2: #182946; --surface-3: #21395a;
+  --ink: #eff7ff; --ink-2: #becfe9; --ink-3: #99b2d4;
+  --line: #293f64; --line-strong: #52719a;
+  --primary: #8addff; --primary-hover: #b2eaff; --primary-ink: #081b31; --primary-soft: #163756;
+  --signal: #d1a7ff; --signal-soft: #362458;
+  --bubble-mine: linear-gradient(125deg, #2353a6, #5435a4);
+  --font-display: var(--font-mono);
+  --r-sm: 6px; --r-md: 12px; --r-lg: 22px;
+}
+:root:is([data-theme="crimson"], [data-theme="neon"], [data-theme="orbit"]) {
+  --bubble-theirs: var(--surface-2);
+  --danger-ink: #200609;
+}
+:root[data-theme="neon"] .btn.primary { box-shadow: 0 0 14px #42f5a42e; }
+:root[data-theme="orbit"] .section { background: linear-gradient(115deg, var(--surface), var(--surface-2)); }
+:root[data-theme="retro"] .btn { box-shadow: 2px 2px 0 var(--line-strong); }
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px,100%),1fr)); gap: 10px; }
+.theme-choice {
+  padding: 10px; font: inherit; text-align: left; color: var(--ink); cursor: pointer;
+  border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface);
+}
+.theme-choice:hover { border-color: var(--primary); }
+.theme-choice[aria-pressed="true"] {
+  background: var(--primary-soft); border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary);
+}
+.theme-choice strong { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+.theme-choice[aria-pressed="true"] strong::after {
+  content: ""; width: 7px; height: 12px; border: solid var(--primary);
+  border-width: 0 2px 2px 0; transform: translate(-4px,-2px) rotate(45deg);
+}
+.theme-choice small { display: block; color: var(--ink-2); margin-top: 2px; }
+.theme-sample {
+  display: block; height: 36px; border-radius: var(--r-sm); margin-bottom: 8px;
+  box-shadow: inset 0 0 0 1px rgba(120,120,145,.36);
+  background: linear-gradient(110deg, var(--base) 0 52%, var(--accent) 52% 78%, var(--glint) 78%);
+}
+[data-palette="auto"] { --base: #fcfcff; --accent: #151236; --glint: #8f84ff; }
+[data-palette="light"] { --base: #f4f4fb; --accent: #3821c4; --glint: #007ce6; }
+[data-palette="dark"] { --base: #151236; --accent: #8f84ff; --glint: #3aa0ff; }
+[data-palette="crimson"] { --base: #080809; --accent: #ff6271; --glint: #ff9a78; }
+[data-palette="neon"] { --base: #031110; --accent: #42f5a4; --glint: #45e6ff; }
+[data-palette="retro"] { --base: #efe3ca; --accent: #9e3b19; --glint: #006760; }
+[data-palette="orbit"] { --base: #101d32; --accent: #8addff; --glint: #d1a7ff; }
 
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -274,7 +352,7 @@ p { margin: 0; }
 .btn.ghost:hover { background: var(--surface-2); color: var(--ink); }
 .btn.danger { color: var(--danger); border-color: var(--line-strong); }
 .btn.danger:hover { background: var(--danger-soft); }
-.btn.danger.solid { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn.danger.solid { background: var(--danger); border-color: var(--danger); color: var(--danger-ink, #fff); }
 .btn.lg { min-height: 44px; padding: 0 18px; font-size: var(--t-15); border-radius: var(--r-md); }
 .btn.sm { min-height: 30px; padding: 0 10px; font-size: 12.5px; }
 .btn.icon-only { padding: 0; width: 36px; }

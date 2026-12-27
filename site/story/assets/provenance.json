@@ -9,7 +9,7 @@
   "verified": [
     "Real Connect invite enrollment",
     "Actual local HTTP forwarding of Local Rally",
-    "Bidirectional synthetic chat",
+    "Messages exchanged by both demo accounts",
     "Actual invitation and permission UI"
   ],
   "not_verified": [

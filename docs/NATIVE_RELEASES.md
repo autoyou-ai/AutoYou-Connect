@@ -88,7 +88,7 @@ interoperability. Those require feature-specific integration tests and the
 intended OS permissions and hardware. Release notes and the support matrix must
 describe the evidence that actually passed.
 See [native desktop implementation status](NATIVE_DESKTOP.md) for the Rust
-desktop preview, its two-profile checks and platform limits.
+desktop sharing, its two-profile checks and platform limits.
 
 The public product publisher is AutoYou Connect contributors. Existing
 copyright/attribution and third-party notices remain in the legal resources;

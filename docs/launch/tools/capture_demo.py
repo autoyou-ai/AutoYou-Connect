@@ -31,7 +31,7 @@ class DemoNode:
         self.root = root
         root.mkdir(parents=True)
         env = dict(os.environ, AUTOYOU_TEST_ROOT=str(root), AUTOYOU_CONNECT_HOME=str(root / "profile"),
-                   COMPUTERNAME="SyntheticCapture", HOSTNAME="synthetic-capture")
+                   COMPUTERNAME="CaptainCache", HOSTNAME="captain-cache")
         args = [str(binary), "--state", str(root / "profile"), "host", "--name", name,
                 "--network", "loopback", "--dashboard", "127.0.0.1:0", "--no-browser"]
         if share:
@@ -94,9 +94,9 @@ def main():
     game_url = f"http://127.0.0.1:{server.server_port}"
     nodes = []
     try:
-        creator = DemoNode(binary, root / "creator", "Creator Studio", f"local-rally={game_url}")
+        creator = DemoNode(binary, root / "creator", "Captain Cache", f"local-rally={game_url}")
         nodes.append(creator)
-        friend = DemoNode(binary, root / "friend", "Friend Device")
+        friend = DemoNode(binary, root / "friend", "Bug Whisperer")
         nodes.append(friend)
         creator_id = creator.call("state")["me"]["id"]
         friend_id = friend.call("state")["me"]["id"]

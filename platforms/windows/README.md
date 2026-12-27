@@ -41,13 +41,13 @@ separately installed compiler runtime. The GUI still needs WebView2.
 
 ## Microsoft Store MSIX
 
-The Store MSIX uses the existing `OpenStorey.AutoYouConnect` package identity.
+Use the identity, publisher and display name from your own Partner Center registration.
 Build the Rust desktop executable first, then package and verify the unsigned
 Store upload candidate:
 
 ```powershell
 cargo build --manifest-path Cargo.toml --release -p autoyou-connect-desktop --features tauri/custom-protocol
-powershell -NoProfile -ExecutionPolicy Bypass -File platforms\windows\package-msix.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File platforms\windows\package-msix.ps1 -IdentityName $IdentityName -Publisher $Publisher -PublisherDisplayName $PublisherDisplayName
 ```
 
 The packager reads the version from `tauri.conf.json`, checks the Store

@@ -23,6 +23,6 @@ copy of the game and a captioned minute-long walkthrough. Running the game
 directly on the site demonstrates the gameplay. Running it through two
 paired profiles demonstrates the connection.
 
-For a recording, use disposable profiles and synthetic names. The fixture
+For a recording, use disposable profiles named **Captain Cache** and **Bug Whisperer**. The fixture
 in `tools/capture_demo.py` runs two instances of the real CLI on loopback.
 Never publish its temporary profile directory.

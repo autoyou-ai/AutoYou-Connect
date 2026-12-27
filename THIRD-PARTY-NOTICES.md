@@ -63,7 +63,7 @@ They are not relicensed by the Connect code license. See
 
 WebView2, WebKit/GTK, system media components, OS services and optional hosted
 providers have their own terms and platform requirements. System prerequisites
-are not relicensed by this project. AutoYou/OpenStorey marks and existing logos
+are not relicensed by this project. Project and company trademarks and logos
 are distinct from the covered code. Generated campaign illustrations are outside
 the code grant; see [LICENSING](docs/LICENSING.md) and
 [ARTWORK](docs/launch/ARTWORK.md).

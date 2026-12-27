@@ -6,9 +6,9 @@ param(
     [string]$DesktopExe,
     [string]$OutputDir,
     [string]$MakeAppxPath,
-    [string]$IdentityName = "OpenStorey.AutoYouConnect",
-    [string]$Publisher = "CN=4733292C-6DCF-469B-883A-A348B372C25B",
-    [string]$PublisherDisplayName = "OpenStorey",
+    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9.-]{3,50}$')][string]$IdentityName,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Publisher,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$PublisherDisplayName,
     [switch]$Build
 )
 
@@ -121,10 +121,10 @@ $manifest = @"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
          xmlns:win32dependencies="http://schemas.microsoft.com/appx/manifest/externaldependencies"
          IgnorableNamespaces="uap uap10 rescap win32dependencies">
-  <Identity Name="$IdentityName" Publisher="$Publisher" Version="$packageVersion" ProcessorArchitecture="x64" />
+  <Identity Name="$IdentityName" Publisher="$([System.Security.SecurityElement]::Escape($Publisher))" Version="$packageVersion" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>AutoYou Connect</DisplayName>
-    <PublisherDisplayName>$PublisherDisplayName</PublisherDisplayName>
+    <PublisherDisplayName>$([System.Security.SecurityElement]::Escape($PublisherDisplayName))</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
