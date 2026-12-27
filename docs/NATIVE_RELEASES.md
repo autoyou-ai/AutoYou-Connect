@@ -33,25 +33,27 @@ change a developer account.
 
 ## Public downloads
 
-The release page links to six installers. Portable archives and the two Mac
-CLI builds are in a separate section. All fourteen packages are individually
-downloadable. The GitHub-generated source archives are always separate.
+The release has one installer for each supported system and processor,
+plus a single `SHA256SUMS` covering the six installers. GitHub also adds
+two source archives. Older releases may list additional files.
 
-`Build-verification.zip` holds the six attested receipts, fourteen individual
-checksums, fourteen dependency inventories and `QUALIFICATION.json`. Extract it
-to inspect the original records. GitHub CLI can verify an extracted receipt
-against the release workflow and pinned source revision.
+Native jobs still build and check all fourteen packages, including the
+portable archives and Mac CLI builds. They are available as temporary
+workflow artifacts. The publisher verifies all six attested receipts before
+creating a tag. It can save the receipts, individual checksums, dependency
+inventories and qualification report with `--records-dir DIR`. Use a separate
+directory outside the candidate folder. The publish job keeps the resulting
+`Build-verification.zip` in Actions, separate from the installer list.
+
+To verify an installer directly, substitute its filename and the full commit
+behind the release tag. The release workflow attests each installer as well
+as the corresponding build receipt.
 
 ```sh
-gh attestation verify ./RECEIPT_FILE --repo autoyou-ai/AutoYou-Connect \
+gh attestation verify ./INSTALLER --repo autoyou-ai/AutoYou-Connect \
   --signer-workflow autoyou-ai/AutoYou-Connect/.github/workflows/release.yml \
   --source-digest FULL_COMMIT_SHA --deny-self-hosted-runners
 ```
-
-Replace the two placeholders with the chosen receipt filename and the full
-commit behind the tag. Check the package hash against the verified receipt.
-The separate `SHA256SUMS` lists public files. For the first compacted release
-it retains the original checksums of individual records inside the ZIP.
 
 After a successful publication update the direct links in `README.md` and
 `site/index.html` together. Keep them on the last working tag until downloads

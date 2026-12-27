@@ -162,4 +162,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_REVISION: ${{ needs.source.outputs.revision }}
-        run: python scripts/publish_release.py --directory "$RUNNER_TEMP/connect-release" --revision "$SOURCE_REVISION" --repository "$GITHUB_REPOSITORY"
+        run: python scripts/publish_release.py --directory "$RUNNER_TEMP/connect-release" --revision "$SOURCE_REVISION" --repository "$GITHUB_REPOSITORY" --records-dir "$RUNNER_TEMP/verification"
+      - name: Retain verification records outside the download list
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-records
+          path: ${{ runner.temp }}/verification/Build-verification.zip
+          if-no-files-found: error
+          retention-days: 90

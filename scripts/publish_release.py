@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from downloads import labels, public_files, release_notes
+from downloads import labels, public_files, release_notes, verification_archive
 import release
 
 
@@ -52,7 +52,7 @@ def release_for_tag(repository: str, tag: str):
     raise ValueError("Release listing exceeds the bounded draft lookup")
 
 
-def publish(directory: Path, revision: str, repository: str):
+def publish(directory: Path, revision: str, repository: str, records_dir: Path | None = None):
     if repository != "autoyou-ai/AutoYou-Connect":
         raise ValueError("This publisher is scoped to the AutoYou-Connect repository")
     source_version = release.version()
@@ -85,7 +85,17 @@ def publish(directory: Path, revision: str, repository: str):
         temporary = Path(temporary)
         inventory = temporary / "QUALIFICATION.json"
         inventory.write_text(json.dumps(qualification, indent=2) + "\n", encoding="utf-8", newline="\n")
-        files = public_files(directory, inventory, temporary)
+        files = public_files(directory, temporary)
+        archive = verification_archive(directory, inventory, temporary)
+        if records_dir is not None:
+            records_dir.mkdir(parents=True, exist_ok=True)
+            stored = records_dir / archive.name
+            if stored.exists():
+                if release.sha256(stored) != release.sha256(archive):
+                    raise ValueError("Saved build records differ from this build")
+            else:
+                with stored.open("xb") as stream:
+                    stream.write(archive.read_bytes())
         descriptions = labels(directory)
         if descriptions.keys() != files.keys():
             raise ValueError("Public download list differs from the qualified packages")
@@ -123,8 +133,9 @@ def main():
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--repository", required=True)
+    parser.add_argument("--records-dir", type=Path, help="Save verification records outside the public assets")
     args = parser.parse_args()
-    print(publish(args.directory.resolve(strict=True), args.revision, args.repository))
+    print(publish(args.directory.resolve(strict=True), args.revision, args.repository, args.records_dir))
 
 
 if __name__ == "__main__":
