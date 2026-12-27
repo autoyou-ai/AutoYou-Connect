@@ -207,10 +207,18 @@ impl<B: NativeInput> ControlHost<B> {
         }
     }
 
-    pub fn tick(&mut self, now: Instant) {
-        if !self.available() || self.lease.as_ref().is_some_and(|lease| now >= lease.expires) {
+    /// An expired controller must end the share on both sides, even when the
+    /// guest sends no more input. An explicit stop leaves a view-only session.
+    pub fn tick(&mut self, now: Instant) -> Result<(), String> {
+        if self.lease.as_ref().is_some_and(|lease| now >= lease.expires) {
             self.revoke();
+            return Err("Desktop control timed out".into());
         }
+        if !self.available() {
+            self.revoke();
+            return Err("Desktop control is unavailable".into());
+        }
+        Ok(())
     }
 
     /// `received` is the local enqueue time, not a timestamp supplied by a peer.
@@ -222,8 +230,8 @@ impl<B: NativeInput> ControlHost<B> {
         now: Instant,
     ) -> Result<(), String> {
         event.validate().map_err(|_| "Invalid desktop control message".to_string())?;
-        self.tick(now);
-        if !admission.can_control || admission.call.session == 0 || admission.call.generation == 0 || !self.available() {
+        self.tick(now)?;
+        if !admission.can_control || admission.call.session == 0 || admission.call.generation == 0 {
             if self.lease.as_ref().is_some_and(|lease| lease.call == admission.call) {
                 self.revoke();
             }
@@ -396,7 +404,7 @@ mod tests {
             host.dispatch(admission(), &key(), now, now).unwrap();
             let releases = host.backend.releases;
             match failure {
-                0 => host.tick(now + LEASE_LIFETIME),
+                0 => assert!(host.tick(now + LEASE_LIFETIME).is_err()),
                 1 => host.disconnect(admission().call),
                 2 => {
                     host.backend.fail = true;
@@ -470,11 +478,28 @@ mod tests {
         let mut host = host();
         host.dispatch(admission(), &start(), now, now).unwrap();
         let resumed = now + Duration::from_secs(60);
-        host.tick(resumed);
+        host.tick(resumed).unwrap();
         host.dispatch(admission(), &key(), resumed, resumed).unwrap();
-        host.tick(now + LEASE_LIFETIME);
+        host.tick(now + LEASE_LIFETIME).unwrap();
         assert!(host.lease.is_some());
-        host.tick(resumed + LEASE_LIFETIME);
+        assert!(host.tick(resumed + LEASE_LIFETIME).is_err());
+        assert!(host.lease.is_none());
+    }
+
+    #[test]
+    fn only_an_active_controller_times_out_and_late_start_cannot_renew_it() {
+        let now = Instant::now();
+        let mut host = host();
+        host.tick(now + LEASE_LIFETIME).unwrap();
+        let start_at = now + LEASE_LIFETIME;
+        host.dispatch(admission(), &start(), start_at, start_at).unwrap();
+        let stop = DesktopEvent::Control { control_id: "synthetic-control".into(), request: ControlRequest::Stop };
+        host.dispatch(admission(), &stop, start_at, start_at).unwrap();
+        let again = start_at + LEASE_LIFETIME;
+        host.tick(again).unwrap();
+        host.dispatch(admission(), &start(), again, again).unwrap();
+        let deadline = again + LEASE_LIFETIME;
+        assert!(host.dispatch(admission(), &start(), deadline, deadline).is_err());
         assert!(host.lease.is_none());
     }
 

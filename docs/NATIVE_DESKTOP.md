@@ -66,8 +66,10 @@ A share belongs to one peer, session, connection generation and screen source.
 The host starts capture after acceptance. A changed display, disconnected
 peer, expired grant or stalled participant ends sharing. Invitations expire
 after 45 seconds. During sharing the app checks both ends every two seconds
-and times out after eight seconds without a response. Input also has a
-ten-minute inactivity limit. Held keys and buttons are released on teardown.
+and times out after eight seconds without a response. If the guest takes
+control and sends no input for ten minutes, sharing ends on both computers.
+Press **Esc** to release control and keep watching without that time limit.
+Held keys and buttons are released on teardown.
 
 The Connect desktop channel uses JPEG and PCM over the existing media lane.
 It does not negotiate desktop sharing with AutoYou Server, iOS or Android.

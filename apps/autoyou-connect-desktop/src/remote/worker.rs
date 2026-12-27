@@ -62,7 +62,7 @@ pub fn input(stop: Stop, peer: PeerSession, admission: Admission, display: Displ
                     }
                     control.dispatch(admission, &event, at, Instant::now())?;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => control.tick(Instant::now()),
+                Err(mpsc::RecvTimeoutError::Timeout) => control.tick(Instant::now())?,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
