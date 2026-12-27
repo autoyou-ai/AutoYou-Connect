@@ -7,6 +7,8 @@ export function mountDesktop({ native, h, button, busy, dialog, dialogHead, toas
   const check = () => h('input', { type: 'checkbox' });
   const row = (input, text) => h('label', { class: 'desk-choice' }, input, text);
   let panel, current, version = 0;
+  // Serialize native transitions, including a disconnect during entry.
+  let windowChange = Promise.resolve();
   const identity = ({ session, source }) => ({ session, source });
 
   async function offer(c) {
@@ -97,14 +99,65 @@ export function mountDesktop({ native, h, button, busy, dialog, dialogHead, toas
     let zoom = 1, url, timer, controlling = false, pointer = null;
     const keys = new Map();
     const toggle = button('Take control', { kind: 'primary', disabled: true, onclick: () => control(!controlling) });
+    let full = false, verifyAfter = Infinity;
+    const expand = button('Full screen', { size: 'sm', title: 'Full screen (F11). Press Esc or tap with two fingers to exit.',
+      onclick: () => fullscreen(true) });
+    expand.setAttribute('aria-keyshortcuts', 'F11');
+    expand.onmousedown = (e) => e.preventDefault();
     const zoomButton = (label, value) => button(label, { size: 'sm', onclick: () => resize(value ? zoom * value : 1) });
     const toolbar = h('div', { class: 'desk-tools' },
       h('strong', { class: 'grow', text: name + (s.audio ? ' / Sound on' : '') }),
-      zoomButton('Zoom out', 0.8), zoomLabel, zoomButton('Zoom in', 1.25), zoomButton('Fit', 0),
+      zoomButton('Zoom out', 0.8), zoomLabel, zoomButton('Zoom in', 1.25), zoomButton('Fit', 0), expand,
       s.control ? toggle : h('span', { text: 'View only' }),
       button('Leave', { kind: 'danger solid', onclick: () => end(s) }));
     const root = h('section', { class: 'desk-viewer', 'aria-label': 'Remote desktop' }, toolbar, view);
     document.body.append(root);
+
+    function fullscreen(on) {
+      if (full === on || (on && current !== s)) return;
+      full = on;
+      verifyAfter = Infinity;
+      document.body.classList.toggle('desk-fullscreen', on);
+      if (on) img.focus({ preventScroll: true });
+      windowChange = windowChange.then(async () => {
+        if (on && (!full || current !== s)) return;
+        await call('fullscreen', { ...id, enabled: on });
+        // Some window managers finish the transition asynchronously.
+        if (on && full) verifyAfter = performance.now() + 2000;
+      }).catch((error) => {
+        if (current !== s) return;
+        if (on) {
+          full = false;
+          document.body.classList.remove('desk-fullscreen');
+        }
+        warn(error);
+      });
+    }
+    function shortcut(e) {
+      const escape = e.key === 'Escape' && (full || controlling);
+      const f11 = e.key === 'F11' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+      if (!escape && !f11) {
+        if (full && !controlling && (e.key === 'Tab' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k'))) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.type !== 'keydown' || e.repeat) return;
+      if (escape) control(false);
+      fullscreen(f11 && !full);
+    }
+    window.addEventListener('keydown', shortcut, true);
+    window.addEventListener('keyup', shortcut, true);
+    view.addEventListener('pointerdown', (e) => {
+      if (full && e.pointerType === 'touch' && !e.isPrimary) {
+        e.preventDefault();
+        control(false);
+        fullscreen(false);
+      }
+    }, true);
 
     function resize(value) {
       zoom = Math.max(1, Math.min(5, value));
@@ -150,6 +203,7 @@ export function mountDesktop({ native, h, button, busy, dialog, dialogHead, toas
       if (!s.control || controlling === on) return;
       controlling = on;
       keys.clear();
+      clearTimeout(pointer?.timer);
       pointer = null;
       img.classList.toggle('controlling', on);
       toggle.textContent = on ? 'Release (Esc)' : 'Take control';
@@ -163,22 +217,37 @@ export function mountDesktop({ native, h, button, busy, dialog, dialogHead, toas
       return { x: unit((event.clientX - r.left) / r.width), y: unit((event.clientY - r.top) / r.height) };
     }
     const mouse = (input_type, fields) => send({ event: 'remote_desktop_input', input_type, ...fields });
+    function press() {
+      if (!pointer?.pending) return;
+      clearTimeout(pointer.timer);
+      mouse('button', { button: pointer.button, phase: 'down', ...pointer.pending });
+      pointer.pending = null;
+    }
     img.oncontextmenu = (e) => e.preventDefault();
     img.onpointerdown = (e) => {
       if (!controlling || !e.isPrimary || pointer !== null || ![0, 1, 2].includes(e.button)) return;
       e.preventDefault();
       img.focus({ preventScroll: true });
       img.setPointerCapture(e.pointerId);
-      pointer = { id: e.pointerId, button: ['left', 'middle', 'right'][e.button] };
-      mouse('button', { button: pointer.button, phase: 'down', ...point(e) });
+      pointer = { id: e.pointerId, button: ['left', 'middle', 'right'][e.button], pending: point(e) };
+      // Let a two-finger exit cancel the first contact before it becomes a click.
+      if (full && e.pointerType === 'touch') {
+        pointer.origin = [e.clientX, e.clientY];
+        pointer.timer = setTimeout(press, 140);
+      } else press();
     };
     img.onpointermove = (e) => {
       if (controlling && e.isPrimary && (!pointer || pointer.id === e.pointerId)) {
+        if (pointer?.pending) {
+          if (Math.hypot(e.clientX - pointer.origin[0], e.clientY - pointer.origin[1]) < 6) return;
+          press();
+        }
         mouse('move', { coordinate_mode: 'absolute', ...point(e) });
       }
     };
     img.onpointerup = (e) => {
       if (controlling && pointer?.id === e.pointerId) {
+        press();
         mouse('button', { button: pointer.button, phase: 'up', ...point(e) });
         pointer = null;
       }
@@ -198,7 +267,7 @@ export function mountDesktop({ native, h, button, busy, dialog, dialogHead, toas
       if (!controlling) return;
       e.preventDefault();
       e.stopPropagation();
-      if (e.key === 'Escape') { control(false); return; }
+      if (e.key === 'Escape') return;
       if (e.repeat || e.isComposing) return;
       const code = e.code || e.key;
       const down = e.type === 'keydown';
@@ -208,13 +277,25 @@ export function mountDesktop({ native, h, button, busy, dialog, dialogHead, toas
       send({ event: 'remote_desktop_keyboard', action: 'key', phase: down ? 'down' : 'up', key });
     }
     img.onkeydown = img.onkeyup = keyboard;
-    const blur = () => control(false);
+    const blur = () => {
+      if (controlling) {
+        control(false);
+        fullscreen(false);
+      }
+    };
     window.addEventListener('blur', blur);
     img.onblur = () => { if (!toggle.matches(':active')) blur(); };
     // Keep focus on the image until a release click has been processed.
     toggle.onmousedown = (event) => event.preventDefault();
     paint();
-    return { dispose() {
+    return { checkWindow: () => full, syncWindow(isFull) {
+      if (isFull) verifyAfter = 0;
+      else if (performance.now() >= verifyAfter) fullscreen(false);
+    }, dispose() {
+      clearTimeout(pointer?.timer);
+      fullscreen(false);
+      window.removeEventListener('keydown', shortcut, true);
+      window.removeEventListener('keyup', shortcut, true);
       window.removeEventListener('blur', blur);
       img.onload = img.onerror = img.onblur = null;
       observer.disconnect();
@@ -227,8 +308,11 @@ export function mountDesktop({ native, h, button, busy, dialog, dialogHead, toas
   async function poll() {
     const last = version;
     try {
-      const next = await call('status');
-      if (last === version) update(next);
+      const next = await call('status', { checkWindow: !!panel?.checkWindow?.() });
+      if (last === version) {
+        update(next);
+        if (typeof next?.fullscreen === 'boolean') panel?.syncWindow?.(next.fullscreen);
+      }
     } catch (error) {
       if (current) { warn(error); await end(current); }
     }

@@ -91,6 +91,8 @@ async fn invitation_proves_neither_capture_consent_nor_control() {
     assert_eq!(proposal["mode"], "invited");
     assert_eq!(proposal["peer"], pair.host.node.endpoint_id());
     assert_eq!(details["source"], proposal["source"]);
+    assert!(pair.producer.local("fullscreen", &details).is_err());
+    assert!(pair.viewer.local("fullscreen", &proposal).is_err());
     let mut invalid = proposal.clone();
     invalid["session"] = json!(123456789);
     assert!(pair.viewer.local("accept", &invalid).is_err());
@@ -146,6 +148,11 @@ async fn private_display_round_trip() {
     let session = body["session"].as_u64().unwrap();
     assert!(pair.viewer.frame(session, &source).is_empty());
     pair.viewer.local("accept", &body).unwrap();
+    assert!(pair.viewer.local("fullscreen", &body).is_ok());
+    let mut stale = body.clone();
+    stale["source"] = json!("wrong");
+    assert!(pair.viewer.local("fullscreen", &stale).is_err());
+    assert!(pair.producer.local("fullscreen", &body).is_err());
     until(|| lock(&pair.viewer.0).as_ref().is_some_and(|active| !active.latest.is_empty())).await;
     assert!(pair.viewer.frame(session + 1, &source).is_empty());
     assert!(pair.viewer.frame(session, "wrong").is_empty());

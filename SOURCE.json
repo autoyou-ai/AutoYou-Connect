@@ -1,7 +1,7 @@
 {
   "product": "AutoYou Connect",
-  "version": "81.9.2",
-  "revision": "873362abb4a917195e429dce3ad92eed3d95de7c",
-  "scope": "Committed Connect tree only; no parent repository or Git history",
-  "files": 420
+  "version": "81.9.3",
+  "revision": "b51fce61f5a35deb94d8d3c40e6de5ca1c69d89d",
+  "scope": "Committed Connect tree with a standalone release version and matching Cargo license inventory",
+  "files": 422
 }

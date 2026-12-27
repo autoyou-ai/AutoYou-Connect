@@ -216,6 +216,7 @@ impl Remote {
             })
             .ok_or("Desktop sharing ended")?;
         match action {
+            "fullscreen" if active.mode == Mode::Viewing => Ok(Value::Null),
             "stop" => {
                 active.stop.store(true, Ordering::Release);
                 active.notify("stop");
@@ -386,6 +387,23 @@ pub(super) async fn desktop_action(
     }
     if action == "input" {
         return state.remote.send_input(&body).await;
+    }
+    if action == "fullscreen" {
+        let enabled = body["enabled"].as_bool().ok_or("Choose a window mode")?;
+        // Validate the local viewer before entering. Exiting must remain possible
+        // after a disconnect. Never hold the session lock across a window call.
+        if enabled {
+            state.remote.local("fullscreen", &body)?;
+        }
+        window.set_fullscreen(enabled).map_err(|_| "Could not change the window mode")?;
+        return Ok(Value::Null);
+    }
+    if action == "status" && body["checkWindow"] == true {
+        let mut status = state.remote.local("status", &body)?;
+        if status["mode"] == "viewing" {
+            status["fullscreen"] = json!(window.is_fullscreen().unwrap_or(false));
+        }
+        return Ok(status);
     }
     if action == "displays" || action == "offer" {
         let (id, peer) = state

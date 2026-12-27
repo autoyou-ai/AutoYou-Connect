@@ -754,3 +754,10 @@ textarea.input { min-height: 84px; resize: vertical; font-family: var(--font-mon
 .desk-viewport img { display: block; margin: auto; flex: none; max-width: none; height: auto; width: 0; user-select: none; }
 .desk-viewport img.controlling { touch-action: none; outline: 3px solid var(--signal); outline-offset: -3px; }
 .desk-wait { margin: auto; color: #eeeef9; }
+/* Keep dialogs, notifications and the Mac drag region out of the picture. */
+body.desk-fullscreen > :not(.desk-viewer),
+body.desk-fullscreen .desk-tools { display: none !important; }
+body.desk-fullscreen .desk-viewer { grid-template-rows: minmax(0, 1fr); }
+body.desk-fullscreen .desk-viewport { background: black; scrollbar-width: none; }
+body.desk-fullscreen .desk-viewport::-webkit-scrollbar { display: none; }
+body.desk-fullscreen .desk-viewport img { outline: none; }

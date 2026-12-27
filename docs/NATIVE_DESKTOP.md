@@ -1,8 +1,8 @@
 # Share one display with another computer
 
-This is a source preview for two desktop builds of Connect. The current
-downloaded release does not include this preview. The CLI, browser dashboard
-and phone apps cannot start or accept these invitations.
+Use the Connect desktop app on both computers. Pairing alone never starts a
+screen share. The CLI, browser dashboard and phone apps cannot start or accept
+these invitations.
 
 ## Try it with someone you trust
 
@@ -15,6 +15,12 @@ and phone apps cannot start or accept these invitations.
 3. Choose **Invite to view**. The other person selects **View desktop**.
    The picture fits their window. **Zoom in**, **Zoom out** and **Fit** change
    the view without changing your display resolution.
+   Move the window to any local monitor and choose **Full screen** or press
+   **F11** to hide Connect's controls. The picture keeps its proportions. If
+   the two screens have different shapes, there may be black bars.
+   **F11** brings the toolbar back. **Esc** or a two-finger tap also releases
+   control. The host keeps a **Stop sharing** button in Connect. Anything
+   visible on the shared display, including that window, is in the picture.
 4. Choose **Stop sharing** on the host or **Leave** on the viewer. To show
    another display, stop and invite them again with that display selected.
 
@@ -95,7 +101,12 @@ input and cleanup on disconnect. The second starts a private PulseAudio
 instance with a null output and checks a known signal on its monitor. Neither
 test requires the operator's normal desktop or sound hardware.
 
-Before shipping, test real displays with mixed scaling, sound in both
+To check toolbar visibility, fullscreen exit, input mapping and disconnects
+with synthetic frames, install Python Playwright and its Chromium and WebKit
+browsers in a test environment. Run `python3 scripts/test_desktop_viewer.py`
+and repeat with `--browser webkit`. This test simulates the native window.
+
+For hardware testing, check real displays with mixed scaling, sound in both
 directions, permission denial, revocation, display removal, long sessions and
 slow links on each operating system. Measure the executable and package sizes
 separately. Keep the public release description limited to verified builds.

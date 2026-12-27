@@ -120,7 +120,7 @@ def release_notes(directory: Path, repository: str, tag: str) -> str:
             alternatives.append(f"- {item.system} ({item.chip}) - [{label}]({item.url(repository, tag)})")
     table = "\n".join(rows)
     extras = "\n".join(alternatives)
-    return f"""Share a web app running on your computer with someone you trust. Both of you need Connect. A private invite works without an AutoYou account.
+    return f"""Share a local web app or invite a friend to see one display. Install Connect on both computers. No AutoYou account is required.
 
 ## Download one installer
 
@@ -136,7 +136,13 @@ def release_notes(directory: Path, repository: str, tag: str) -> str:
 
 Windows and macOS may warn you or block installation. Keep your system protections enabled.
 
-## Your first connection
+## Share a desktop
+
+Pair the computers first. Open the other device and choose **Share desktop**. Pick one display and choose **Invite to view**. Your guest selects **View desktop**. Sharing starts windowed. **Full screen** or **F11** hides the viewer controls. **Esc** brings them back and releases input. **Stop sharing** on the host ends the session.
+
+The host decides whether to offer computer sound or control. Control also requires **Devices > Permissions > Remote control**. Only grant it to someone you trust. They can use the keyboard across your computer. Hosting on Linux requires X11. WSLg and Wayland can view. [Permissions and platform limits](https://github.com/{repository}/blob/{tag}/docs/NATIVE_DESKTOP.md)
+
+## Share a web app
 
 1. On the host, open **Share an app**, enter a name and the local address of a running web app, then click **Share**.
 2. Select **Invite someone** and send the link privately. The default invite works once within ten minutes.
