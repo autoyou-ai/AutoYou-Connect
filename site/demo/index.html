@@ -1,0 +1,75 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Local Rally | AutoYou Connect demo</title>
+  <meta name="description" content="A tiny browser game you can serve on localhost and share with AutoYou Connect.">
+  <meta name="theme-color" content="#f5f1e8">
+  <style>
+    :root{font-family:Arial,Helvetica,sans-serif;color:#17191c;background:#f5f1e8;color-scheme:light}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px}main{width:min(920px,100%)}.top{display:flex;align-items:center;justify-content:space-between;gap:20px}h1{font-size:clamp(34px,6vw,56px);letter-spacing:-.06em;margin:8px 0 24px}p{line-height:1.6;color:#56575d}a{color:inherit;text-underline-offset:4px}canvas{width:100%;display:block;border-radius:22px;border:1px solid #d5cfc6;touch-action:manipulation;background:#e8e2d9}.controls{display:flex;align-items:center;gap:20px;margin-top:22px;flex-wrap:wrap}button{border:0;background:#6340dc;color:white;border-radius:99px;font:600 16px Arial,sans-serif;padding:15px 26px;cursor:pointer}button:focus-visible,a:focus-visible,canvas:focus-visible{outline:3px solid #6340dc;outline-offset:5px}.note{font-size:12px;max-width:740px}.tag{font-size:11px;letter-spacing:.1em;color:#6340dc;font-weight:700}#status{font-size:14px;min-height:23px;margin-bottom:12px}.score{font-variant-numeric:tabular-nums;font-weight:700}footer{margin-top:32px;padding-top:20px;border-top:1px solid #d5cfc6;font-size:12px}code{overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;background:#e8e2d9;padding:16px;border-radius:12px}
+  </style>
+</head>
+<body>
+<main>
+  <div class="top"><span class="tag">AUTOYOU CONNECT / A SHAREABLE LOCAL APP</span><a href="../">About Connect</a></div>
+  <h1>Local Rally.</h1>
+  <p>One orange cube. A few mint hurdles. Space, tap, or click to jump.</p>
+  <canvas id="game" width="900" height="360" tabindex="0" role="img" aria-label="Local Rally game. Jump with Space, the up arrow, or a tap to avoid the mint hurdles."></canvas>
+  <div class="controls"><button id="jump" type="button">Start game</button><span class="score">Hurdles: <output id="score">0</output></span></div>
+  <p id="status" role="status" aria-live="polite">Ready when you are. Start, then jump over the hurdles.</p>
+  <p class="note">This game has no account, analytics, external assets or audio. It runs separately in each browser. It is not a multiplayer server. Sharing it proves that your local web server can reach a friend's browser through Connect.</p>
+  <details><summary>Run and share this demo from the source checkout</summary><pre><code>python -m http.server 3000 --bind 127.0.0.1 --directory autoyou-website/autoyou-connect/demo
+autoyou-connect host --share game=http://127.0.0.1:3000</code></pre><p class="note">Use separate terminals at the repository root. Send the private invite to your friend. They join in Connect, then open the shared <strong>game</strong> app. Both people need Connect running.</p></details>
+  <footer>Built to be shared from localhost. No deployment required.</footer>
+</main>
+<script>
+"use strict";
+const canvas = document.getElementById("game"), ctx = canvas.getContext("2d");
+const button = document.getElementById("jump"), scoreOutput = document.getElementById("score"), status = document.getElementById("status");
+let state = "ready", y = 266, velocity = 0, last = 0, distance = 0, score = 0, next = 880, hurdles = [];
+const ground = 302, x = 145, size = 36;
+function jump() {
+  if (state !== "playing") {
+    state = "playing"; y = ground - size; velocity = 0; distance = 0; score = 0; next = 880; hurdles = [];
+    scoreOutput.value = "0"; button.textContent = "Jump"; status.textContent = "Playing. Jump over the mint hurdles.";
+  }
+  if (y >= ground - size - 1) velocity = -560;
+}
+button.addEventListener("click", jump);
+canvas.addEventListener("pointerdown", () => { canvas.focus(); jump(); });
+canvas.addEventListener("keydown", (event) => { if (["Space", "ArrowUp"].includes(event.code)) { event.preventDefault(); if (!event.repeat) jump(); } });
+document.addEventListener("visibilitychange", () => { last = 0; });
+function draw(time) {
+  const dt = last ? Math.min((time - last) / 1000, .032) : 0; last = time;
+  if (state === "playing") {
+    const speed = 220 + Math.min(score * 7, 120);
+    distance += speed * dt;
+    velocity += 1500 * dt; y = Math.min(ground - size, y + velocity * dt);
+    if (y >= ground - size) velocity = 0;
+    if (distance >= next - 880) { hurdles.push({x: 920, height: 36 + (hurdles.length % 2) * 12, passed: false}); next = distance + 430 + (score % 3) * 55 + 880; }
+    for (const hurdle of hurdles) {
+      hurdle.x -= speed * dt;
+      if (!hurdle.passed && hurdle.x + 30 < x) { hurdle.passed = true; score += 1; scoreOutput.value = String(score); }
+      if (x + size - 4 > hurdle.x && x + 4 < hurdle.x + 30 && y + size - 3 > ground - hurdle.height) {
+        state = "over"; button.textContent = "Play again"; status.textContent = "You cleared " + score + " hurdles. Play again whenever you like.";
+      }
+    }
+    hurdles = hurdles.filter((hurdle) => hurdle.x > -40);
+  }
+  ctx.fillStyle = "#e8e2d9"; ctx.fillRect(0, 0, 900, 360);
+  ctx.fillStyle = "#d8d1c7";
+  for (let i = 0; i < 10; i++) { const px = (i * 160 - distance * .25) % 1600; ctx.beginPath(); ctx.arc(px, 70 + (i % 3) * 28, 12, 0, Math.PI * 2); ctx.fill(); }
+  ctx.fillStyle = "#c5c6b8"; ctx.fillRect(0, ground, 900, 58);
+  ctx.fillStyle = "#a6d8c1";
+  for (const hurdle of hurdles) { ctx.fillRect(hurdle.x, ground - hurdle.height, 30, hurdle.height); }
+  ctx.fillStyle = "#f78d4b"; ctx.fillRect(x, y, size, size);
+  ctx.fillStyle = "#17191c"; ctx.fillRect(x + 21, y + 11, 4, 9); ctx.fillRect(x + 29, y + 11, 3, 9);
+  ctx.fillStyle = "#6340dc"; ctx.fillRect(0, ground - 3, 900, 3);
+  if (state !== "playing") { ctx.fillStyle = "#17191c"; ctx.font = "600 24px Arial"; ctx.fillText(state === "ready" ? "Your localhost. Their browser." : "Another run?", 40, 54); }
+  window.requestAnimationFrame(draw);
+}
+window.requestAnimationFrame(draw);
+</script>
+</body>
+</html>

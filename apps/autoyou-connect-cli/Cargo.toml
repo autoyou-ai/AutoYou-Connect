@@ -1,0 +1,27 @@
+[package]
+name = "autoyou-connect-cli"
+description = "AutoYou Connect desktop host/peer: share local apps, join with autoyou-connect:// links, chat and call."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "autoyou-connect"
+path = "src/main.rs"
+
+[dependencies]
+autoyou-connect.workspace = true
+autoyou-connect-app.workspace = true
+autoyou-connect-pairing.workspace = true
+tokio = { workspace = true, features = ["io-std", "signal"] }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+clap = { version = "4", features = ["derive", "env"] }
+rpassword = "7"
+
+[lints]
+workspace = true

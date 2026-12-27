@@ -1,0 +1,814 @@
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml	2026-12-13 21:01:21
++++ b/Cargo.toml	2026-12-13 21:01:21
+@@ -61,6 +61,8 @@
+     "aws-lc-rs",
+ ]
+ rust-crypto = [
++    "dep:ml-kem",
++    "dep:zeroize",
+     "dep:aes-gcm",
+     "dep:chacha20poly1305",
+     "dep:chacha20",
+@@ -226,6 +228,16 @@
+ [dependencies.time]
+ version = "0.3"
+ features = ["formatting"]
++
++[dependencies.ml-kem]
++version = "=0.3.8"
++optional = true
++default-features = false
++features = ["zeroize"]
++
++[dependencies.zeroize]
++version = "1.8"
++optional = true
+ 
+ [dependencies.x25519-dalek]
+ version = "3"
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/auto.rs b/src/auto.rs
+--- a/src/auto.rs	2026-12-13 21:01:21
++++ b/src/auto.rs	2026-12-13 21:01:21
+@@ -93,10 +93,18 @@
+         let mut rng = SeededRng::new(config.rng_seed());
+         let random = Random::new(&mut rng);
+ 
+-        // Start ECDHE key exchange with the first supported group (filtered)
+-        let group = config.kx_groups().next().ok_or(Error::CryptoError(
+-            CryptoError::NoSupportedKeyExchangeGroups,
+-        ))?;
++        // Start the key exchange with the first classical group. The first
++        // flight is a single datagram, and an ML-KEM-768 share (1216 bytes)
++        // would not fit in it. The hybrid is still listed first in
++        // supported_groups, so a DTLS 1.3 server that ranks it higher asks for
++        // it with a HelloRetryRequest, whose ClientHello2 is fragmented.
++        let group = config
++            .kx_groups()
++            .find(|g| !g.name().is_post_quantum_hybrid())
++            .or_else(|| config.kx_groups().next())
++            .ok_or(Error::CryptoError(
++                CryptoError::NoSupportedKeyExchangeGroups,
++            ))?;
+         let kx_buf = Buf::new();
+         let key_exchange = group.start_exchange(kx_buf).map_err(Error::CryptoError)?;
+ 
+@@ -128,7 +136,7 @@
+ 
+         // 2. supported_groups (filtered by config)
+         let start = ext_buf.len();
+-        let groups: ArrayVec<NamedGroup, 4> = config.kx_groups().map(|g| g.name()).collect();
++        let groups: ArrayVec<NamedGroup, { NamedGroup::supported().len() }> = config.kx_groups().map(|g| g.name()).collect();
+         let sg = SupportedGroupsExtension { groups };
+         sg.serialize(&mut ext_buf);
+         ext_entries.push((EXT_SUPPORTED_GROUPS, start, ext_buf.len()));
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/config.rs b/src/config.rs
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -608,6 +608,7 @@
+             let dtls12_kx_count = crypto_provider
+                 .supported_kx_groups()
+                 .filter(&filtered_kx)
++                .filter(|kx| !kx.name().is_post_quantum_hybrid())
+                 .count();
+             if dtls12_kx_count == 0 {
+                 return Err(Error::ConfigError(
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/crypto/provider.rs b/src/crypto/provider.rs
+--- a/src/crypto/provider.rs	2026-12-13 21:01:21
++++ b/src/crypto/provider.rs	2026-12-13 21:01:21
+@@ -288,6 +288,27 @@
+     /// Start a new key exchange, generating ephemeral keypair.
+     /// The provided `buf` will be used to store the public key.
+     fn start_exchange(&self, buf: Buf) -> Result<Box<dyn ActiveKeyExchange>, CryptoError>;
++
++    /// Server side of a (D)TLS 1.3 key exchange: given the client's key share,
++    /// write the server's key share into `server_share` and the shared secret
++    /// into `out`.
++    ///
++    /// Diffie-Hellman groups generate an ephemeral key pair and complete it
++    /// with the client's share, which is what this default does. Key
++    /// encapsulation groups (hybrid ML-KEM) override it, because the server's
++    /// share is a ciphertext encapsulated to the client's share.
++    fn server_exchange(
++        &self,
++        peer_pub: &[u8],
++        buf: Buf,
++        server_share: &mut Buf,
++        out: &mut Buf,
++    ) -> Result<(), CryptoError> {
++        let exchange = self.start_exchange(buf)?;
++        server_share.clear();
++        server_share.extend_from_slice(exchange.pub_key());
++        exchange.complete(peer_pub, out)
++    }
+ }
+ 
+ /// Signature verification against certificates.
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/crypto/rust_crypto/kx_group.rs b/src/crypto/rust_crypto/kx_group.rs
+--- a/src/crypto/rust_crypto/kx_group.rs	2026-12-13 21:01:21
++++ b/src/crypto/rust_crypto/kx_group.rs	2026-12-13 21:01:21
+@@ -178,18 +178,233 @@
+     }
+ }
+ 
++// ============================================================================
++// X25519MLKEM768 (draft-ietf-tls-ecdhe-mlkem, IANA 0x11EC)
++// ============================================================================
++//
++// Client share:  ML-KEM-768 encapsulation key (1184) || X25519 public key (32)
++// Server share:  ML-KEM-768 ciphertext (1088)       || X25519 public key (32)
++// Shared secret: ML-KEM-768 shared key (32)         || X25519 shared secret (32)
++//
++// ML-KEM comes first for this group (unlike the other hybrids in the draft).
++// The hybrid is at least as strong as X25519 alone even if ML-KEM were broken.
++
++const MLKEM768_EK_LEN: usize = 1184;
++const MLKEM768_CT_LEN: usize = 1088;
++const X25519_LEN: usize = 32;
++const HYBRID_CLIENT_SHARE_LEN: usize = MLKEM768_EK_LEN + X25519_LEN;
++const HYBRID_SERVER_SHARE_LEN: usize = MLKEM768_CT_LEN + X25519_LEN;
++
++fn os_random(buf: &mut [u8]) -> Result<(), CryptoError> {
++    use rand::{TryRng, rngs::SysRng};
++    SysRng
++        .try_fill_bytes(buf)
++        .map_err(|_| CryptoError::OperationFailed(crate::CryptoOperation::FillRandom))
++}
++
++fn x25519_shared(
++    secret: x25519_dalek::EphemeralSecret,
++    peer: &[u8],
++) -> Result<x25519_dalek::SharedSecret, CryptoError> {
++    let peer_bytes: [u8; X25519_LEN] = peer
++        .try_into()
++        .map_err(|_| CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768))?;
++    let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from(peer_bytes));
++    // RFC 7748 §6.1: reject low-order points (all-zero shared secret).
++    if !shared.was_contributory() {
++        return Err(CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768));
++    }
++    Ok(shared)
++}
++
++/// Client half of an X25519MLKEM768 exchange.
++struct HybridMlKemClient {
++    decapsulation_key: ml_kem::ml_kem_768::DecapsulationKey,
++    x25519_secret: x25519_dalek::EphemeralSecret,
++    public_key: Buf,
++}
++
++impl std::fmt::Debug for HybridMlKemClient {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("HybridMlKemClient")
++            .field("public_key_len", &self.public_key.len())
++            .finish_non_exhaustive()
++    }
++}
++
++impl ActiveKeyExchange for HybridMlKemClient {
++    fn pub_key(&self) -> &[u8] {
++        &self.public_key
++    }
++
++    fn complete(self: Box<Self>, peer_pub: &[u8], out: &mut Buf) -> Result<(), CryptoError> {
++        use ml_kem::Decapsulate;
++        if peer_pub.len() != HYBRID_SERVER_SHARE_LEN {
++            return Err(CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768));
++        }
++        let (ct_bytes, x_pub) = peer_pub.split_at(MLKEM768_CT_LEN);
++        let ciphertext = ml_kem::ml_kem_768::Ciphertext::try_from(ct_bytes)
++            .map_err(|_| CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768))?;
++        let mlkem_shared = self.decapsulation_key.decapsulate(&ciphertext);
++        let x_shared = x25519_shared(self.x25519_secret, x_pub)?;
++        out.clear();
++        out.extend_from_slice(mlkem_shared.as_slice());
++        out.extend_from_slice(x_shared.as_bytes());
++        Ok(())
++    }
++
++    fn group(&self) -> NamedGroup {
++        NamedGroup::X25519MLKEM768
++    }
++}
++
++/// X25519MLKEM768 hybrid post-quantum key agreement group.
++#[derive(Debug)]
++struct X25519MlKem768Kx;
++
++impl SupportedKxGroup for X25519MlKem768Kx {
++    fn name(&self) -> NamedGroup {
++        NamedGroup::X25519MLKEM768
++    }
++
++    fn start_exchange(&self, mut buf: Buf) -> Result<Box<dyn ActiveKeyExchange>, CryptoError> {
++        use ml_kem::KeyExport;
++        let mut seed = ml_kem::Seed::default();
++        os_random(seed.as_mut_slice())?;
++        let decapsulation_key = ml_kem::ml_kem_768::DecapsulationKey::from_seed(seed);
++        // The seed is the private key; the decapsulation key zeroizes itself.
++        zeroize::Zeroize::zeroize(seed.as_mut_slice());
++        let x25519_secret = x25519_dalek::EphemeralSecret::random();
++        let x25519_public = x25519_dalek::PublicKey::from(&x25519_secret);
++
++        buf.clear();
++        buf.extend_from_slice(decapsulation_key.encapsulation_key().to_bytes().as_slice());
++        buf.extend_from_slice(x25519_public.as_bytes());
++        debug_assert_eq!(buf.len(), HYBRID_CLIENT_SHARE_LEN);
++        Ok(Box::new(HybridMlKemClient {
++            decapsulation_key,
++            x25519_secret,
++            public_key: buf,
++        }))
++    }
++
++    fn server_exchange(
++        &self,
++        peer_pub: &[u8],
++        _buf: Buf,
++        server_share: &mut Buf,
++        out: &mut Buf,
++    ) -> Result<(), CryptoError> {
++        use ml_kem::Encapsulate;
++        if peer_pub.len() != HYBRID_CLIENT_SHARE_LEN {
++            return Err(CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768));
++        }
++        let (ek_bytes, x_pub) = peer_pub.split_at(MLKEM768_EK_LEN);
++        let ek_array = ml_kem::Key::<ml_kem::ml_kem_768::EncapsulationKey>::try_from(ek_bytes)
++            .map_err(|_| CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768))?;
++        // FIPS 203 §7.2 encapsulation key check happens in `new`.
++        let encapsulation_key = ml_kem::ml_kem_768::EncapsulationKey::new(&ek_array)
++            .map_err(|_| CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768))?;
++        let mut rng = rand::rand_core::UnwrapErr(rand::rngs::SysRng);
++        let (ciphertext, mlkem_shared) = encapsulation_key.encapsulate_with_rng(&mut rng);
++
++        let x25519_secret = x25519_dalek::EphemeralSecret::random();
++        let x25519_public = x25519_dalek::PublicKey::from(&x25519_secret);
++        let x_shared = x25519_shared(x25519_secret, x_pub)?;
++
++        server_share.clear();
++        server_share.extend_from_slice(ciphertext.as_slice());
++        server_share.extend_from_slice(x25519_public.as_bytes());
++        out.clear();
++        out.extend_from_slice(mlkem_shared.as_slice());
++        out.extend_from_slice(x_shared.as_bytes());
++        Ok(())
++    }
++}
++
+ /// Static instances of supported key exchange groups.
++static KX_GROUP_X25519MLKEM768: X25519MlKem768Kx = X25519MlKem768Kx;
+ static KX_GROUP_X25519: X25519Kx = X25519Kx;
+ static KX_GROUP_P256: P256 = P256;
+ static KX_GROUP_P384: P384 = P384;
+ 
+-/// All supported key exchange groups.
+-pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] =
+-    &[&KX_GROUP_X25519, &KX_GROUP_P256, &KX_GROUP_P384];
++/// All supported key exchange groups, in preference order. The post-quantum
++/// hybrid comes first; DTLS 1.2 skips it because it is (D)TLS 1.3 only.
++pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
++    &KX_GROUP_X25519MLKEM768,
++    &KX_GROUP_X25519,
++    &KX_GROUP_P256,
++    &KX_GROUP_P384,
++];
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn x25519mlkem768_client_and_server_agree() {
++        let client = X25519MlKem768Kx
++            .start_exchange(Buf::new())
++            .expect("client key share");
++        assert_eq!(client.pub_key().len(), HYBRID_CLIENT_SHARE_LEN);
++        assert_eq!(client.group(), NamedGroup::X25519MLKEM768);
++
++        let mut server_share = Buf::new();
++        let mut server_secret = Buf::new();
++        X25519MlKem768Kx
++            .server_exchange(client.pub_key(), Buf::new(), &mut server_share, &mut server_secret)
++            .expect("server encapsulates");
++        assert_eq!(server_share.len(), HYBRID_SERVER_SHARE_LEN);
++        assert_eq!(server_secret.len(), 64);
++
++        let mut client_secret = Buf::new();
++        client
++            .complete(&server_share, &mut client_secret)
++            .expect("client decapsulates");
++        assert_eq!(&*client_secret, &*server_secret);
++    }
++
++    #[test]
++    fn x25519mlkem768_rejects_wrong_share_lengths() {
++        let mut share = Buf::new();
++        let mut out = Buf::new();
++        assert_eq!(
++            X25519MlKem768Kx.server_exchange(&[7; 32], Buf::new(), &mut share, &mut out),
++            Err(CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768))
++        );
++        let client = X25519MlKem768Kx.start_exchange(Buf::new()).expect("client");
++        assert_eq!(
++            client.complete(&[7; 32], &mut out),
++            Err(CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768))
++        );
++    }
++
++    #[test]
++    fn x25519mlkem768_rejects_low_order_x25519_share() {
++        let client = X25519MlKem768Kx.start_exchange(Buf::new()).expect("client");
++        let mut share = Buf::new();
++        let mut out = Buf::new();
++        let mut tampered = client.pub_key().to_vec();
++        let len = tampered.len();
++        tampered[len - X25519_LEN..].fill(0);
++        assert_eq!(
++            X25519MlKem768Kx.server_exchange(&tampered, Buf::new(), &mut share, &mut out),
++            Err(CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768))
++        );
++    }
++
++    #[test]
++    fn diffie_hellman_server_exchange_matches_client() {
++        let client = X25519Kx.start_exchange(Buf::new()).expect("client");
++        let mut share = Buf::new();
++        let mut server_secret = Buf::new();
++        X25519Kx
++            .server_exchange(client.pub_key(), Buf::new(), &mut share, &mut server_secret)
++            .expect("server");
++        let mut client_secret = Buf::new();
++        client.complete(&share, &mut client_secret).expect("client completes");
++        assert_eq!(&*client_secret, &*server_secret);
++    }
+ 
+     #[test]
+     fn x25519_non_contributory_peer_key_returns_invalid_public_key() {
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/crypto/validation/mod.rs b/src/crypto/validation/mod.rs
+--- a/src/crypto/validation/mod.rs	2026-12-13 21:01:21
++++ b/src/crypto/validation/mod.rs	2026-12-13 21:01:21
+@@ -40,7 +40,10 @@
+         self.kx_groups.iter().copied().filter(|kx| {
+             matches!(
+                 kx.name(),
+-                NamedGroup::X25519 | NamedGroup::Secp256r1 | NamedGroup::Secp384r1
++                NamedGroup::X25519MLKEM768
++                    | NamedGroup::X25519
++                    | NamedGroup::Secp256r1
++                    | NamedGroup::Secp384r1
+             )
+         })
+     }
+@@ -364,32 +367,29 @@
+         for kx in self.supported_kx_groups() {
+             let group = kx.name();
+ 
++            // Client starts, server answers from the client's share, client
++            // completes: the (D)TLS 1.3 flow, which also covers key
++            // encapsulation groups such as X25519MLKEM768.
+             let alice = kx.start_exchange(Buf::new()).map_err(|e| {
+                 provider_error(CryptoProviderValidationError::KeyExchangeStartFailed {
+                     group,
+                     source: e,
+                 })
+             })?;
+-            let bob = kx.start_exchange(Buf::new()).map_err(|e| {
+-                provider_error(CryptoProviderValidationError::KeyExchangeStartFailed {
+-                    group,
+-                    source: e,
+-                })
+-            })?;
+-
+             let alice_pub = alice.pub_key().to_vec();
+-            let bob_pub = bob.pub_key().to_vec();
+ 
+-            let mut alice_secret = Buf::new();
+-            alice.complete(&bob_pub, &mut alice_secret).map_err(|e| {
+-                provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
+-                    group,
+-                    source: e,
+-                })
+-            })?;
+-
++            let mut bob_share = Buf::new();
+             let mut bob_secret = Buf::new();
+-            bob.complete(&alice_pub, &mut bob_secret).map_err(|e| {
++            kx.server_exchange(&alice_pub, Buf::new(), &mut bob_share, &mut bob_secret)
++                .map_err(|e| {
++                    provider_error(CryptoProviderValidationError::KeyExchangeStartFailed {
++                        group,
++                        source: e,
++                    })
++                })?;
++
++            let mut alice_secret = Buf::new();
++            alice.complete(&bob_share, &mut alice_secret).map_err(|e| {
+                 provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
+                     group,
+                     source: e,
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/dtls12/client.rs b/src/dtls12/client.rs
+--- a/src/dtls12/client.rs	2026-12-13 21:01:21
++++ b/src/dtls12/client.rs	2026-12-13 21:01:21
+@@ -95,6 +95,14 @@
+ }
+ 
+ impl Client {
++    /// ECDHE group from the ServerKeyExchange, once known.
++    pub fn negotiated_kx_group(&self) -> Option<crate::types::NamedGroup> {
++        self.engine
++            .crypto_context()
++            .get_key_exchange_group_info()
++            .map(|(_, group)| group)
++    }
++
+     pub(crate) fn new_with_engine(mut engine: Engine, now: Instant) -> Client {
+         engine.set_client(true);
+         let extension_data = engine.pop_buffer();
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/dtls12/context.rs b/src/dtls12/context.rs
+--- a/src/dtls12/context.rs	2026-12-13 21:01:21
++++ b/src/dtls12/context.rs	2026-12-13 21:01:21
+@@ -183,6 +183,7 @@
+         let kx_group = self
+             .provider()
+             .supported_kx_groups()
++            .filter(|g| !g.name().is_post_quantum_hybrid())
+             .find(|g| g.name() == named_group)
+             .ok_or(CryptoError::UnsupportedEcdheNamedGroup(named_group))?;
+ 
+@@ -202,6 +203,7 @@
+         let kx_group = self
+             .provider()
+             .supported_kx_groups()
++            .filter(|g| !g.name().is_post_quantum_hybrid())
+             .find(|g| g.name() == group)
+             .ok_or(CryptoError::UnsupportedEcdheNamedGroup(group))?;
+ 
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/dtls12/server.rs b/src/dtls12/server.rs
+--- a/src/dtls12/server.rs	2026-12-13 21:01:21
++++ b/src/dtls12/server.rs	2026-12-13 21:01:21
+@@ -124,6 +124,14 @@
+ }
+ 
+ impl Server {
++    /// ECDHE group from the ServerKeyExchange, once known.
++    pub fn negotiated_kx_group(&self) -> Option<crate::types::NamedGroup> {
++        self.engine
++            .crypto_context()
++            .get_key_exchange_group_info()
++            .map(|(_, group)| group)
++    }
++
+     /// Create a new DTLS server
+     pub fn new(config: Arc<Config>, certificate: crate::DtlsCertificate, now: Instant) -> Server {
+         assert!(
+@@ -554,6 +562,7 @@
+             .config()
+             .kx_groups()
+             .map(|g| g.name())
++            .filter(|g| !g.is_post_quantum_hybrid())
+             .collect();
+         let selected_named_group = select_named_group(
+             server.client_supported_groups.as_ref(),
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/dtls13/client.rs b/src/dtls13/client.rs
+--- a/src/dtls13/client.rs	2026-12-13 21:01:21
++++ b/src/dtls13/client.rs	2026-12-13 21:01:21
+@@ -221,6 +221,10 @@
+         }
+     }
+ 
++    pub fn negotiated_kx_group(&self) -> Option<NamedGroup> {
++        self.engine.negotiated_kx_group()
++    }
++
+     pub fn into_server(self) -> Server {
+         Server::new_with_engine(self.engine, self.last_now, false)
+     }
+@@ -664,6 +668,7 @@
+         key_exchange
+             .complete(peer_pub_key, &mut shared_secret)
+             .map_err(Error::CryptoError)?;
++        client.engine.set_negotiated_kx_group(server_group);
+ 
+         // Derive handshake secrets
+         let (c_hs_traffic, s_hs_traffic, handshake_secret) =
+@@ -1231,7 +1236,7 @@
+ 
+     // 2. supported_groups extension
+     let sg_start = ext_buf.len();
+-    let groups: ArrayVec<NamedGroup, 4> = engine.config().kx_groups().map(|g| g.name()).collect();
++    let groups: ArrayVec<NamedGroup, { NamedGroup::supported().len() }> = engine.config().kx_groups().map(|g| g.name()).collect();
+     let sg = SupportedGroupsExtension { groups };
+     sg.serialize(&mut ext_buf);
+     let sg_end = ext_buf.len();
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/dtls13/engine.rs b/src/dtls13/engine.rs
+--- a/src/dtls13/engine.rs	2026-12-13 21:01:21
++++ b/src/dtls13/engine.rs	2026-12-13 21:01:21
+@@ -64,6 +64,9 @@
+     /// The cipher suite in use. Set by ServerHello.
+     cipher_suite: Option<Dtls13CipherSuite>,
+ 
++    /// Key exchange group agreed in the ServerHello, once known.
++    negotiated_kx_group: Option<crate::types::NamedGroup>,
++
+     /// Handshake send keys (epoch 2)
+     hs_send_keys: Option<EpochKeys>,
+ 
+@@ -224,6 +227,7 @@
+             queue_rx: QueueRx::new(),
+             queue_tx: QueueTx::new(),
+             cipher_suite: None,
++            negotiated_kx_group: None,
+             hs_send_keys: None,
+             hs_recv_keys: None,
+             hs_expected_recv_seq: 0,
+@@ -315,6 +319,14 @@
+ 
+     pub fn cipher_suite(&self) -> Option<Dtls13CipherSuite> {
+         self.cipher_suite
++    }
++
++    pub fn negotiated_kx_group(&self) -> Option<crate::types::NamedGroup> {
++        self.negotiated_kx_group
++    }
++
++    pub fn set_negotiated_kx_group(&mut self, group: crate::types::NamedGroup) {
++        self.negotiated_kx_group = Some(group);
+     }
+ 
+     pub fn set_cipher_suite(&mut self, cipher_suite: Dtls13CipherSuite) {
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/dtls13/message/client_hello.rs b/src/dtls13/message/client_hello.rs
+--- a/src/dtls13/message/client_hello.rs	2026-12-13 21:01:21
++++ b/src/dtls13/message/client_hello.rs	2026-12-13 21:01:21
+@@ -30,7 +30,7 @@
+ struct ParsedExtensions {
+     supported_versions: Option<SupportedVersionsClientHello>,
+     key_share: Option<KeyShareClientHello>,
+-    supported_groups: Option<ArrayVec<NamedGroup, 4>>,
++    supported_groups: Option<ArrayVec<NamedGroup, { NamedGroup::supported().len() }>>,
+     srtp_profiles: Option<ArrayVec<SrtpProfileId, 3>>,
+ }
+ 
+@@ -207,7 +207,7 @@
+         self.parsed_extensions.key_share.as_ref()
+     }
+ 
+-    pub fn supported_groups(&self) -> Option<&ArrayVec<NamedGroup, 4>> {
++    pub fn supported_groups(&self) -> Option<&ArrayVec<NamedGroup, { NamedGroup::supported().len() }>> {
+         self.parsed_extensions.supported_groups.as_ref()
+     }
+ 
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/dtls13/message/extensions/supported_groups.rs b/src/dtls13/message/extensions/supported_groups.rs
+--- a/src/dtls13/message/extensions/supported_groups.rs	2026-12-13 21:01:21
++++ b/src/dtls13/message/extensions/supported_groups.rs	2026-12-13 21:01:21
+@@ -9,7 +9,7 @@
+ /// SupportedGroups extension as defined in RFC 8422
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct SupportedGroupsExtension {
+-    pub groups: ArrayVec<NamedGroup, 4>,
++    pub groups: ArrayVec<NamedGroup, { NamedGroup::supported().len() }>,
+ }
+ 
+ impl SupportedGroupsExtension {
+@@ -24,7 +24,7 @@
+             return Err(Err::Failure(Error::new(input, ErrorKind::LengthValue)));
+         }
+ 
+-        let mut groups: ArrayVec<NamedGroup, 4> = ArrayVec::new();
++        let mut groups: ArrayVec<NamedGroup, { NamedGroup::supported().len() }> = ArrayVec::new();
+ 
+         // Parse groups; only include supported groups (skip Unknown and unsupported)
+         while !current_input.is_empty() {
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/dtls13/server.rs b/src/dtls13/server.rs
+--- a/src/dtls13/server.rs	2026-12-13 21:01:21
++++ b/src/dtls13/server.rs	2026-12-13 21:01:21
+@@ -216,6 +216,11 @@
+         Client::new_with_engine(self.engine, self.last_now)
+     }
+ 
++    /// Key exchange group agreed with the client, once the ServerHello is built.
++    pub fn negotiated_kx_group(&self) -> Option<crate::types::NamedGroup> {
++        self.engine.negotiated_kx_group()
++    }
++
+     /// Whether this server is in auto-sense mode.
+     pub fn is_auto_mode(&self) -> bool {
+         self.auto_mode
+@@ -539,22 +544,41 @@
+ 
+         // Pre-compute whether we also need a key_share group selection, so
+         // we can piggyback it on a cookie HRR (avoiding two sequential HRRs).
+-        let our_groups: ArrayVec<NamedGroup, 4> = server
++        let our_groups: ArrayVec<NamedGroup, { NamedGroup::supported().len() }> = server
+             .engine
+             .config()
+             .kx_groups()
+             .map(|g| g.name())
+             .collect();
+-        let has_matching_key_share = key_shares
++        // Best group both sides support, in our preference order.
++        let best_common_group = our_groups
+             .iter()
+-            .any(|entry| our_groups.contains(&entry.group));
++            .find(|g| client_groups.contains(g))
++            .copied();
++        // The key share we could use right away, in our preference order.
++        let usable_share_group = our_groups
++            .iter()
++            .find(|g| key_shares.iter().any(|entry| entry.group == **g))
++            .copied();
++        let has_matching_key_share = usable_share_group.is_some();
++        // A client that supports the post-quantum hybrid but only sent a
++        // classical share (for example to keep its first flight within one
++        // datagram) is asked for the hybrid share once, the way OpenSSL ranks
++        // group tuples. A second HelloRetryRequest is never sent.
++        let upgrade_to_post_quantum = !server.hello_retry
++            && best_common_group.is_some_and(|g| g.is_post_quantum_hybrid())
++            && usable_share_group != best_common_group;
+ 
+-        // Determine which group to request if key_share is missing
+-        let hrr_group = if !has_matching_key_share {
++        debug!(
++            "Key exchange offer: client shares {:?}, client groups {:?}, ours {:?}",
++            key_shares.iter().map(|e| e.group).collect::<ArrayVec<NamedGroup, { NamedGroup::supported().len() }>>(),
++            client_groups,
+             our_groups
+-                .iter()
+-                .find(|g| client_groups.contains(g))
+-                .copied()
++        );
++
++        // Determine which group to request if key_share is missing
++        let hrr_group = if !has_matching_key_share || upgrade_to_post_quantum {
++            best_common_group
+         } else {
+             None
+         };
+@@ -611,6 +635,13 @@
+ 
+                 return Ok(Self::AwaitClientHello);
+             }
++        } else if client_cookie_data.is_none() && server.hello_retry {
++            // Every HelloRetryRequest we send carries a cookie, so a ClientHello
++            // without one after a retry is a late copy of the first ClientHello.
++            // Discard it; the retry flight is resent by the flight timer.
++            debug!("Discarding stale ClientHello retransmission after HRR");
++            server.engine.transcript.resize(transcript_len_before, 0);
++            return Ok(Self::AwaitClientHello);
+         } else if let Some(ref cookie_bytes) = client_cookie_data {
+             // Validate if a cookie was provided even when not required
+             let expected_cookie = compute_cookie(
+@@ -627,19 +658,19 @@
+             }
+         }
+ 
+-        // Select key exchange: find first client key_share with a group we support
+-        let matching_entry = key_shares
+-            .iter()
+-            .find(|entry| our_groups.contains(&entry.group));
++        // Select key exchange: our most preferred group among the client's key
++        // shares, unless we first ask for the post-quantum hybrid share.
++        let matching_entry = if upgrade_to_post_quantum {
++            None
++        } else {
++            usable_share_group.and_then(|g| key_shares.iter().find(|entry| entry.group == g))
++        };
+ 
+         let (selected_group, peer_key_range) = if let Some(entry) = matching_entry {
+             (entry.group, entry.key_exchange_range.clone())
+         } else {
+             // No matching key_share, but check supported_groups for a common group
+-            let common_group = our_groups
+-                .iter()
+-                .find(|g| client_groups.contains(g))
+-                .copied();
++            let common_group = best_common_group;
+ 
+             return if let Some(group) = common_group {
+                 // Need HRR for key exchange
+@@ -692,26 +723,25 @@
+                 crate::CryptoError::KeyExchangeGroupNotFound(selected_group),
+             ))?;
+ 
++        // Produce our key share from the client's: a fresh Diffie-Hellman key
++        // pair, or for hybrid ML-KEM a ciphertext encapsulated to the client.
+         let kx_buf = server.engine.pop_buffer();
+-        let key_exchange = kx_group
+-            .start_exchange(kx_buf)
++        let mut server_share = server.engine.pop_buffer();
++        let mut shared_secret = server.engine.pop_buffer();
++        let peer_pub_key = &server.defragment_buffer[peer_key_range];
++        kx_group
++            .server_exchange(peer_pub_key, kx_buf, &mut server_share, &mut shared_secret)
+             .map_err(Error::CryptoError)?;
+ 
+-        // Store server's public key in extension_data
++        // Store server's key share in extension_data
+         server.extension_data.clear();
+-        let pub_key = key_exchange.pub_key();
+         let pub_key_start = server.extension_data.len();
+-        server.extension_data.extend_from_slice(pub_key);
++        server.extension_data.extend_from_slice(&server_share);
+         let pub_key_end = server.extension_data.len();
++        server.engine.push_buffer(server_share);
+ 
+-        // Complete ECDHE with client's public key
+-        let peer_pub_key = &server.defragment_buffer[peer_key_range];
+-        let mut shared_secret = server.engine.pop_buffer();
+-        key_exchange
+-            .complete(peer_pub_key, &mut shared_secret)
+-            .map_err(Error::CryptoError)?;
+-
+         server.shared_secret = Some(shared_secret);
++        server.engine.set_negotiated_kx_group(selected_group);
+ 
+         // Select SRTP profile: first from client list that the server supports.
+         // Per RFC 5764 Section 4.1.1, the server MUST select a profile that
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -562,6 +562,21 @@
+         }
+     }
+ 
++    /// Returns the key exchange group the handshake agreed, such as
++    /// [`NamedGroup::X25519MLKEM768`] for a post-quantum hybrid exchange.
++    ///
++    /// Returns `None` until the group is known (DTLS 1.3: ServerHello;
++    /// DTLS 1.2: ServerKeyExchange).
++    pub fn negotiated_kx_group(&self) -> Option<NamedGroup> {
++        match self.inner.as_ref()? {
++            Inner::Client12(c) => c.negotiated_kx_group(),
++            Inner::Server12(s) => s.negotiated_kx_group(),
++            Inner::Client13(c) => c.negotiated_kx_group(),
++            Inner::Server13(s) => s.negotiated_kx_group(),
++            Inner::ClientPending(_) => None,
++        }
++    }
++
+     /// Return true while DTLS shutdown is in progress.
+     ///
+     /// This becomes true after local shutdown starts, or while a received
+diff -ruN -x Cargo.lock -x .cargo_vcs_info.json -x .cargo-ok -x .github -x .vscode -x .taplo.toml -x cargo_deny.sh -x deny.toml -x AGENTS.md -x CLAUDE.md a/src/types.rs b/src/types.rs
+--- a/src/types.rs	2026-12-13 21:01:21
++++ b/src/types.rs	2026-12-13 21:01:21
+@@ -141,6 +141,9 @@
+     pub const X25519: Self = Self(29);
+     /// X448 (Curve448 for ECDHE).
+     pub const X448: Self = Self(30);
++    /// X25519MLKEM768: hybrid ML-KEM-768 + X25519 key agreement
++    /// (draft-ietf-tls-ecdhe-mlkem, IANA 0x11EC). TLS 1.3 / DTLS 1.3 only.
++    pub const X25519MLKEM768: Self = Self(0x11EC);
+ 
+     /// Convert a wire format u16 value to a `NamedGroup`.
+     pub const fn from_u16(value: u16) -> Self {
+@@ -154,9 +157,16 @@
+ 
+     /// Returns true if this is not a known TLS named group wire value.
+     pub const fn is_unknown(&self) -> bool {
+-        !matches!(*self, Self(1..=25 | 29..=30))
++        !matches!(*self, Self(1..=25 | 29..=30 | 0x11EC))
+     }
+ 
++    /// True for hybrid post-quantum groups, which are key encapsulation
++    /// mechanisms rather than Diffie-Hellman groups. They exist only in
++    /// (D)TLS 1.3 and must never be selected for DTLS 1.2 ECDHE.
++    pub const fn is_post_quantum_hybrid(&self) -> bool {
++        self.0 == Self::X25519MLKEM768.0
++    }
++
+     /// Parse a `NamedGroup` from wire format.
+     pub fn parse(input: &[u8]) -> IResult<&[u8], NamedGroup> {
+         let (input, value) = be_u16(input)?;
+@@ -169,7 +179,7 @@
+     }
+ 
+     /// All recognized named groups (every non-`Unknown` variant).
+-    pub const fn all() -> &'static [NamedGroup; 27] {
++    pub const fn all() -> &'static [NamedGroup; 28] {
+         &[
+             NamedGroup::Sect163k1,
+             NamedGroup::Sect163r1,
+@@ -198,12 +208,14 @@
+             NamedGroup::Secp521r1,
+             NamedGroup::X25519,
+             NamedGroup::X448,
++            NamedGroup::X25519MLKEM768,
+         ]
+     }
+ 
+     /// Supported named groups in preference order.
+-    pub const fn supported() -> &'static [NamedGroup; 4] {
++    pub const fn supported() -> &'static [NamedGroup; 5] {
+         &[
++            NamedGroup::X25519MLKEM768,
+             NamedGroup::X25519,
+             NamedGroup::Secp256r1,
+             NamedGroup::Secp384r1,
+@@ -242,6 +254,7 @@
+             NamedGroup::Secp521r1 => f.write_str("Secp521r1"),
+             NamedGroup::X25519 => f.write_str("X25519"),
+             NamedGroup::X448 => f.write_str("X448"),
++            NamedGroup::X25519MLKEM768 => f.write_str("X25519MLKEM768"),
+             _ => f.debug_tuple("Unknown").field(&self.0).finish(),
+         }
+     }

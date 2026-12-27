@@ -1,0 +1,106 @@
+[workspace]
+members = [
+    "crates/autoyou-connect-wire",
+    "crates/autoyou-connect-auth",
+    "crates/autoyou-connect-tls",
+    "crates/autoyou-connect-core",
+    "crates/autoyou-connect-quic",
+    "crates/autoyou-connect-iroh",
+    "crates/autoyou-connect-webrtc",
+    "crates/autoyou-connect-pairing",
+    "crates/autoyou-connect-http",
+    "crates/autoyou-connect",
+    "crates/autoyou-connect-ffi",
+    "crates/autoyou-connect-app",
+    "apps/autoyou-connect-desktop",
+    "apps/autoyou-connect-cli",
+]
+exclude = ["vendor/dimpl"]
+resolver = "3"
+
+[workspace.package]
+version = "81.9.2"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# Versions shared with AutoYou-Server-Iroh/transport-rust are pinned identically
+# so the wire, enrollment and Iroh behaviour stay byte-compatible.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+sha2 = "0.10"
+base64 = "=0.22.1"
+ring = "=0.17.14"
+aes = "=0.8.4"
+cipher = "=0.4.4"
+flate2 = "=1.1.11"
+zeroize = "=1.9.0"
+subtle = "=2.6.1"
+argon2 = { version = "=0.5.3", default-features = false, features = ["alloc", "zeroize"] }
+iroh = { version = "=1.3.0", default-features = false, features = ["tls-ring"] }
+iroh-base = { version = "=1.3.0", default-features = false, features = ["key", "relay"] }
+iroh-tickets = "=1.0.0"
+noq = { version = "=1.5.0", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pki-types = "=1.16.0"
+ml-kem = { version = "=0.3.8", default-features = false, features = ["zeroize"] }
+data-encoding = "=2.11.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
+async-trait = "0.1"
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+str0m = { version = "=0.26.0", default-features = false }
+str0m-proto = { version = "=0.8.0", default-features = false, features = ["dtls"] }
+dimpl = { version = "=0.9.0", default-features = false, features = ["rust-crypto"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "ring"] }
+aes-09 = { package = "aes", version = "0.9" }
+aes-gcm = "0.11.1"
+ctr = "0.10.1"
+sha1 = "0.11.0"
+sha2-11 = { package = "sha2", version = "0.11" }
+hmac = "0.13.0"
+hkdf = "0.13.0"
+blake2 = "0.11.0"
+chacha20poly1305 = "0.11.0"
+curve25519-dalek = { version = "5.1.0", default-features = false, features = ["alloc", "precomputed-tables", "zeroize"] }
+x25519-dalek = { version = "3.0.0", default-features = false, features = ["precomputed-tables", "zeroize", "getrandom", "static_secrets"] }
+local-ip-address = "0.6.15"
+time = { version = "0.3.47", features = ["formatting"] }
+uuid = { version = "1", features = ["v4"] }
+btleplug = "0.13.5"
+ble-peripheral-rust = "0.2.0"
+uniffi = { version = "=0.32.2", default-features = false }
+tracing = "0.1"
+autoyou-connect-wire = { path = "crates/autoyou-connect-wire" }
+autoyou-connect-auth = { path = "crates/autoyou-connect-auth" }
+autoyou-connect-core = { path = "crates/autoyou-connect-core" }
+autoyou-connect-tls = { path = "crates/autoyou-connect-tls" }
+autoyou-connect-quic = { path = "crates/autoyou-connect-quic" }
+autoyou-connect-iroh = { path = "crates/autoyou-connect-iroh" }
+autoyou-connect-webrtc = { path = "crates/autoyou-connect-webrtc" }
+autoyou-connect-pairing = { path = "crates/autoyou-connect-pairing" }
+autoyou-connect-http = { path = "crates/autoyou-connect-http" }
+autoyou-connect = { path = "crates/autoyou-connect" }
+autoyou-connect-app = { path = "crates/autoyou-connect-app" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# dimpl 0.9.0 with X25519MLKEM768 (hybrid ML-KEM-768 + X25519) for DTLS 1.3.
+# See vendor/dimpl/AUTOYOU-PATCH.md for what changed and why.
+[patch.crates-io]
+dimpl = { path = "vendor/dimpl" }

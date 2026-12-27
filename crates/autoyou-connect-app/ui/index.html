@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>AutoYou Connect</title>
+<link rel="icon" type="image/png" href="logo.png">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="chat-rich.css">
+</head>
+<body>
+<div id="icons"></div>
+<div class="mac-drag" data-tauri-drag-region aria-hidden="true"></div>
+<div class="shell">
+  <nav class="nav" aria-label="Main">
+    <div class="brand" data-tauri-drag-region>
+      <img class="brand-mark" src="logo.png" alt="" width="32" height="32">
+      <div class="brand-copy" data-tauri-drag-region>
+        <span>AutoYou Connect</span>
+        <small id="brand-role-sub">Host and join</small>
+      </div>
+      <button class="palette-btn" type="button" id="btn-palette" title="Search (⌘K / Ctrl+K)" aria-label="Search">
+        <svg class="icon sm" aria-hidden="true"><use href="#i-search"/></svg>
+      </button>
+    </div>
+
+    <div class="role-bar" id="nav-role" role="group" aria-label="What this device does"></div>
+
+    <ul class="nav-list">
+      <li><a class="nav-item" href="#/home" data-route="home"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span class="grow">Home</span></a></li>
+      <li><a class="nav-item" href="#/agents" data-route="agents"><svg class="icon" aria-hidden="true"><use href="#i-agent"/></svg><span class="grow">Personal Agents</span><span class="badge hidden" id="nav-pap-badge"></span></a></li>
+      <li><a class="nav-item" href="#/pairing" data-route="pairing"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg><span class="grow">Ways to connect</span></a></li>
+      <li><a class="nav-item" href="#/sharing" data-route="sharing"><svg class="icon" aria-hidden="true"><use href="#i-share"/></svg><span class="grow">Sharing</span></a></li>
+      <li><a class="nav-item" href="#/devices" data-route="devices"><svg class="icon" aria-hidden="true"><use href="#i-devices"/></svg><span class="grow">Devices</span><span class="badge hidden" id="nav-online"></span></a></li>
+      <li><a class="nav-item" href="#/settings" data-route="settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span class="grow">Settings</span></a></li>
+    </ul>
+
+    <div class="nav-scroll">
+      <div class="nav-group"><span>Connections</span></div>
+      <ul class="nav-list" id="nav-connections"></ul>
+      <div id="nav-transfers" class="nav-transfers hidden"></div>
+    </div>
+
+    <div class="nav-foot">
+      <button class="btn primary" type="button" data-action="invite"><svg class="icon sm" aria-hidden="true"><use href="#i-link"/></svg>Invite</button>
+      <button class="btn" type="button" data-action="join"><svg class="icon sm" aria-hidden="true"><use href="#i-join"/></svg>Join</button>
+    </div>
+  </nav>
+  <main class="main" id="main" tabindex="-1"></main>
+</div>
+
+<div id="dropzone" class="dropzone hidden" aria-hidden="true">
+  <div class="dropzone-card">
+    <svg class="dropzone-art" viewBox="0 0 120 96" fill="none" aria-hidden="true">
+      <circle cx="60" cy="48" r="40" stroke="currentColor" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="5 5"/>
+      <circle cx="60" cy="48" r="26" fill="currentColor" fill-opacity="0.12"/>
+      <path d="M60 64V32M47 45l13-13 13 13" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <h2 id="dropzone-title">Drop files or media to send</h2>
+    <p class="muted" id="dropzone-sub">Files are encrypted on the way and checked when they arrive</p>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<div id="layer"></div>
+<script src="chat-rich.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

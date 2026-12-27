@@ -1,0 +1,9 @@
+/target
+/apps/autoyou-connect-desktop/gen/
+
+/platforms/apple/dist/
+/platforms/apple/AutoYouConnect/
+/platforms/windows/dist/
+/platforms/linux-wsl/dist/
+/platforms/android/autoyou-connect/
+__pycache__/

@@ -1,0 +1,59 @@
+# Native GitHub releases
+
+The standalone repository's `release.yml` builds Windows x64 and ARM64, macOS
+Apple Silicon and Intel, and Ubuntu x64 and ARM64 on matching native runners.
+Every job checks out one resolved source commit. Ordinary source pushes run
+validation; release publication is triggered by a matching version tag or an
+explicit publish dispatch after qualification.
+
+Run the workflow with `publish=false` to build candidates. The output contains
+installers/archives, checksum sidecars, dependency inventories and one native
+build receipt per target. A receipt identifies executable OS/CPU headers and
+the hashes that passed the CLI and desktop startup checks. A cross-compilation
+alone cannot produce a qualified native receipt.
+
+The publish job requires all six targets, rejects mixed commits and versions,
+verifies the actual asset bytes, and checks GitHub's remote asset digests before
+and after publishing. A failed target blocks the release. Existing public
+releases are not overwritten. GitHub provenance is attached to public builds.
+
+Windows source candidates retain `UNOFFICIAL-UNSIGNED` labels when no
+Authenticode identity is configured. Ad-hoc Apple candidates retain
+`UNOFFICIAL-ADHOC` labels and are not notarized. Store publication and production
+signing are separate operations. This workflow does not submit to a store or
+change a developer account.
+
+## Local qualification
+
+Start from a clean, committed standalone checkout on the matching OS and CPU.
+Install the build prerequisites in the platform README, the pinned Rust
+toolchain, Python, and cargo-tauri on Windows. Linux GUI tests need a usable
+display and session bus; a CI machine can use Xvfb and `dbus-run-session`.
+
+```sh
+python scripts/validate.py
+python scripts/build_release.py --target x86_64-unknown-linux-gnu --output /tmp/connect-release
+```
+
+Use a new output directory for each candidate. The build refuses stale output.
+The target list is declared in `scripts/release.py`; select the native Windows,
+macOS or ARM64 target when running on that host.
+
+The desktop smoke sets `AUTOYOU_TEST_ROOT` and
+`AUTOYOU_CONNECT_DESKTOP_SMOKE=1`, loads the shipped WebView UI, verifies its
+native engine IPC initialization, writes an isolated report, and exits. It
+does not grant screen/audio/input permissions. A normal application launch has
+no smoke output or automatic shutdown.
+
+## Coverage boundaries
+
+Binary identity, native startup, protocol tests, hashes and build provenance are
+different checks. Native startup does not prove physical screen capture,
+computer-audio loopback, multi-monitor geometry, input injection or mobile
+interoperability. Those require feature-specific integration tests and the
+intended OS permissions and hardware. Release notes and the support matrix must
+describe the evidence that actually passed.
+
+The public product publisher is AutoYou Connect contributors. Existing
+copyright/attribution and third-party notices remain in the legal resources;
+optional product branding does not change those license obligations.

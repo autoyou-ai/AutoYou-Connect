@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>AutoYou Connect</title>
+<link rel="stylesheet" href="connect.css">
+<link rel="stylesheet" href="chat-rich.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="orb" aria-hidden="true"></span>
+    <div>
+      <h1>AutoYou Connect</h1>
+      <p id="status-line">Connect to your AutoYou server from Chrome</p>
+    </div>
+  </div>
+  <button id="open-full" class="btn ghost sm" type="button" title="Open in its own tab">Expand</button>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button class="tab" role="tab" data-tab="server" aria-selected="true">Server</button>
+  <button class="tab" role="tab" data-tab="chat" aria-selected="false">Chat and files</button>
+  <button class="tab" role="tab" data-tab="web" aria-selected="false">Web pages</button>
+  <button class="tab" role="tab" data-tab="daemon" aria-selected="false">This computer</button>
+</nav>
+
+<main class="panel" id="view-server">
+  <section class="card">
+    <h2>Connect to your AutoYou server</h2>
+    <p class="muted">Paste the invite from your AutoYou server. It starts with <code>/otp</code>. Or type the server's address, which starts with <code>https://</code>.</p>
+    <label class="field">
+      <span>Server invite or address</span>
+      <textarea id="srv-input" rows="3" placeholder="/otp …  or  https://…"></textarea>
+    </label>
+    <div class="grid-2">
+      <label class="field">
+        <span>Server password</span>
+        <input id="srv-password" type="password" autocomplete="off" placeholder="If it has one">
+      </label>
+      <label class="field">
+        <span>Code</span>
+        <input id="srv-code" type="text" autocomplete="off" placeholder="If needed">
+      </label>
+    </div>
+    <p class="muted">Enter a code if you typed an address: the pairing code from your server, or the 6-digit code from your authenticator app.</p>
+    <div class="row-actions">
+      <button id="btn-connect" class="btn primary" type="button">Connect</button>
+      <button id="btn-disconnect" class="btn danger hidden" type="button">Disconnect</button>
+    </div>
+    <p id="srv-error" class="error" role="alert"></p>
+  </section>
+</main>
+
+<main class="panel hidden" id="view-chat">
+  <div class="call-bar">
+    <span id="peer-label" class="muted">Not connected</span>
+    <div class="row-actions">
+      <button id="btn-voice" class="btn sm" type="button" disabled>Voice</button>
+      <button id="btn-video" class="btn sm" type="button" disabled>Video</button>
+      <button id="btn-hangup" class="btn danger sm hidden" type="button">Hang up</button>
+    </div>
+  </div>
+  <div id="call-media" class="call-media hidden">
+    <video id="remote-video" autoplay playsinline></video>
+    <video id="local-video" autoplay playsinline muted></video>
+  </div>
+  <div id="messages" class="messages" role="log" aria-live="polite"></div>
+  <form id="chat-form" class="composer">
+    <label class="btn sm file-btn" title="Send a file, photo or video">
+      Attach
+      <input id="file-input" type="file" multiple hidden>
+    </label>
+    <input id="chat-input" type="text" placeholder="Write a message…" autocomplete="off">
+    <button class="btn primary sm" type="submit">Send</button>
+  </form>
+</main>
+
+<main class="panel hidden" id="view-web">
+  <section class="card">
+    <h2>Web pages on your AutoYou server</h2>
+    <p class="muted">Look at a page from the server you are connected to. Type the part of its address after the server's name. The page is shown as plain text.</p>
+    <form id="web-form" class="row-actions">
+      <input id="web-path" type="text" value="/health" aria-label="Page on your server">
+      <button class="btn primary sm" type="submit">Open page</button>
+    </form>
+    <pre id="web-output" class="code-box">Connect to your AutoYou server first. Then open a page, such as /health or /websites.</pre>
+  </section>
+</main>
+
+<main class="panel hidden" id="view-daemon">
+  <section class="card">
+    <h2>AutoYou Connect on this computer</h2>
+    <p class="muted">Open it in a Chrome tab. When you start it with the <code>autoyou-connect</code> command, it shows an address that begins with <code>http://127.0.0.1</code>. Copy the whole address. It changes each time AutoYou Connect starts.</p>
+    <label class="field">
+      <span>Address that AutoYou Connect shows</span>
+      <input id="daemon-url" type="text" placeholder="http://127.0.0.1:7766/…">
+    </label>
+    <div class="row-actions">
+      <button id="btn-open-daemon" class="btn primary sm" type="button">Open AutoYou Connect</button>
+    </div>
+    <p id="daemon-status" class="error" role="status"></p>
+    <hr>
+    <h2>Browse through another device</h2>
+    <p class="muted">A device you joined can share its internet connection with you. In AutoYou Connect, open that device's apps, choose Show how next to Internet access, and copy the address it shows. If pages stop loading, go back to your normal connection.</p>
+    <label class="field">
+      <span>Address for browsing</span>
+      <input id="proxy-addr" type="text" placeholder="127.0.0.1:54321">
+    </label>
+    <div class="row-actions">
+      <button id="btn-enable-proxy" class="btn sm" type="button">Browse through the other device</button>
+      <button id="btn-clear-proxy" class="btn ghost sm" type="button">Use my normal connection</button>
+    </div>
+    <p id="proxy-status" class="muted" role="status"></p>
+  </section>
+</main>
+
+<script src="chat-rich.js"></script>
+<script src="connect.js"></script>
+</body>
+</html>

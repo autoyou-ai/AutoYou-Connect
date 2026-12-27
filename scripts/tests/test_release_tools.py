@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Functional release-boundary checks, with synthetic inputs and temp stores."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+exporter = load("export_source")
+sbom = load("generate_sbom")
+
+
+class ReleaseTools(unittest.TestCase):
+    def test_committed_export_excludes_parent_untracked_and_history(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            repo = base / "repo"
+            repo.mkdir()
+            git_env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            def git(*args):
+                subprocess.run(["git", "-C", str(repo), *args], env=git_env, check=True)
+            connect = repo / "AutoYou-Connect"
+            connect.mkdir()
+            (connect / "Cargo.toml").write_text('[workspace.package]\nversion = "1.2.3"\n')
+            (connect / "README.md").write_text("Synthetic original source")
+            (repo / "private-parent.txt").write_text("Synthetic parent content")
+            git("init", "-q")
+            git("add", ".")
+            author = ["-c", "user.name=Synthetic Contributor", "-c", "user.email=contributor@example.invalid", "-c", "commit.gpgsign=false"]
+            git(*author, "commit", "-qm", "Synthetic export fixture")
+            (connect / "README.md").write_text("Uncommitted change must not escape")
+            (connect / "private-fixture.json").write_text("Synthetic untracked content")
+            output = base / "output"
+            receipt = exporter.export_source(connect, output)
+            self.assertEqual(receipt["version"], "1.2.3")
+            self.assertEqual((output / "README.md").read_text(), "Synthetic original source")
+            self.assertFalse((output / "private-parent.txt").exists())
+            self.assertFalse((output / "private-fixture.json").exists())
+            self.assertFalse((output / ".git").exists())
+            self.assertEqual(len(receipt["revision"]), 40)
+            with self.assertRaises(ValueError):
+                exporter.export_source(connect, output)
+            (connect / "identity.key").write_text("Synthetic sensitive state must not be exported")
+            git("add", "AutoYou-Connect/identity.key")
+            git(*author, "commit", "-qm", "Synthetic forbidden state fixture")
+            with self.assertRaises(ValueError):
+                exporter.export_source(connect, base / "refused-export")
+
+    def test_msix_inventory_hashes_real_members_and_rejects_mismatched_version(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "apps/autoyou-connect-desktop").mkdir(parents=True)
+            (root / "docs/launch").mkdir(parents=True)
+            (root / "apps/autoyou-connect-desktop/tauri.conf.json").write_text('{"version":"1.2.3"}')
+            (root / "docs/launch/dependencies.json").write_text(json.dumps({"packages":[{"name":"example", "version":"1.0.0", "declared_license":"MIT"}]}))
+            artifact = root / "example.msix"
+            executable = b"Synthetic executable content"
+            with zipfile.ZipFile(artifact, "w") as archive:
+                archive.writestr("AppxManifest.xml", '<Package><Identity Version="1.2.3.0"/></Package>')
+                archive.writestr("autoyou-connect-desktop.exe", executable)
+            result = sbom.inventory(artifact, root)
+            component = next(c for c in result["components"] if c["name"] == "autoyou-connect-desktop.exe")
+            self.assertEqual(component["hashes"][0]["content"], hashlib.sha256(executable).hexdigest())
+            self.assertEqual(result["metadata"]["component"]["hashes"][0]["content"], hashlib.sha256(artifact.read_bytes()).hexdigest())
+            (root / "apps/autoyou-connect-desktop/tauri.conf.json").write_text('{"version":"1.2.4"}')
+            with self.assertRaises(ValueError):
+                sbom.inventory(artifact, root)
+
+    @unittest.skipUnless(os.name == "nt", "Windows packaging behavior requires PowerShell")
+    def test_failed_or_stale_nsis_never_becomes_a_setup_download(self):
+        for bundle_status in (7, 0):
+            with self.subTest(bundle_status=bundle_status), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "platforms/windows").mkdir(parents=True)
+                (root / "apps/autoyou-connect-desktop").mkdir(parents=True)
+                (root / "apps/autoyou-connect-desktop/tauri.conf.json").write_text(json.dumps({
+                    "version":"1.2.3", "productName":"Synthetic Connect", "bundle":{"resources":{}}
+                }))
+                shutil.copyfile(ROOT / "platforms/windows/package-windows.ps1", root / "platforms/windows/package-windows.ps1")
+                release = root / "target/release"
+                (release / "bundle/nsis").mkdir(parents=True)
+                for name in ("autoyou-connect.exe", "autoyou-connect-desktop.exe"):
+                    (release / name).write_bytes(b"Synthetic binary")
+                stale = release / "bundle/nsis/Synthetic Connect_1.2.3_x64-setup.exe"
+                stale.write_bytes(b"Stale synthetic installer")
+                os.utime(stale, (1_600_000_000, 1_600_000_000))
+                harness = root / "test.ps1"
+                harness.write_text('''param([string]$Root, [int]$BundleStatus)
+$ErrorActionPreference = 'Stop'
+function global:cargo {
+    if ($args[0] -eq 'metadata') {
+        @{target_directory=(Join-Path $Root 'target')} | ConvertTo-Json -Compress
+    }
+    if ($args[0] -eq 'tauri' -and $args[1] -eq 'bundle') {
+        $global:LASTEXITCODE = $BundleStatus
+    } else {
+        $global:LASTEXITCODE = 0
+    }
+}
+& (Join-Path $Root 'platforms/windows/package-windows.ps1') -UnsignedDev -OutputDir (Join-Path $Root 'output')
+''', encoding="utf-8")
+                shell = shutil.which("pwsh") or shutil.which("powershell")
+                child_env = dict(os.environ)
+                child_env.pop("PSModulePath", None)
+                result = subprocess.run([shell, "-NoProfile", "-File", str(harness), "-Root", str(root), "-BundleStatus", str(bundle_status)], env=child_env, capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(list((root / "output").glob("*-setup.exe")), "failed/stale NSIS output must never be published as a setup file")
+                message = "NSIS bundling failed" if bundle_status else "NSIS did not generate"
+                self.assertIn(message, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

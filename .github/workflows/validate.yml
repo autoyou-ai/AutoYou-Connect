@@ -1,0 +1,29 @@
+name: Connect source validation
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libdbus-1-dev libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Select declared minimum Rust toolchain
+        run: rustup toolchain install 1.91.0 --profile minimal --component clippy
+      - name: Validate source and isolated protocol tests
+        env:
+          RUSTUP_TOOLCHAIN: '1.91.0'
+        run: python scripts/validate.py
+      - name: Build CLI and desktop
+        env:
+          RUSTUP_TOOLCHAIN: '1.91.0'
+        run: cargo build --release --locked -p autoyou-connect-cli -p autoyou-connect-desktop --features tauri/custom-protocol

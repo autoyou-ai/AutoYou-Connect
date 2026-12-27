@@ -1,0 +1,33 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:07.000
+Build local. Share the working app.
+Run a trusted web app locally. Invite people to open it through compatible AutoYou software.
+
+00:00:07.000 --> 00:00:15.000
+Run it once. Let people try it.
+The app stays on your computer. Normal peer sharing needs no cloud app deployment or public app domain.
+
+00:00:15.000 --> 00:00:22.000
+A private invitation. A real connection.
+Share an invite privately. Default: single-use, ten minutes. Revoke paired devices separately.
+
+00:00:22.000 --> 00:00:30.000
+One connection. A working app.
+Your contact joins with compatible AutoYou software, then opens the app. No project clone or app build.
+
+00:00:30.000 --> 00:00:37.000
+Let someone play what you just built.
+Play a browser game you host. This sample is single-player. It is not native-game streaming.
+
+00:00:37.000 --> 00:00:45.000
+Try it. Talk about it.
+Chat and share files. Calls need support and permissions. AI uses your harness or AutoYou Server.
+
+00:00:45.000 --> 00:00:52.000
+Choose the access you give.
+Choose permissions. Revoke devices. Optional password and authenticator code. Transport features depend on the peer.
+
+00:00:52.000 --> 00:01:00.000
+Build local. Share with people you trust.
+No account for invite-based peers. Direct or encrypted relay, as needed. Start with Apache-2.0 Connect software.

@@ -1,0 +1,58 @@
+{
+  "captured_at": "2026-12-27T03:06:28.392095+00:00",
+  "surface": "Actual AutoYou Connect shared dashboard UI, served by the real CLI engine. Same UI sources as the desktop app.",
+  "profiles": [
+    "Creator Studio",
+    "Friend Device"
+  ],
+  "environment": "Two isolated profiles on one Windows machine, loopback only. No installed profile, account, live remote device, camera or microphone used.",
+  "verified": [
+    "Real Connect invite enrollment",
+    "Actual local HTTP forwarding of Local Rally",
+    "Bidirectional synthetic chat",
+    "Actual invitation and permission UI"
+  ],
+  "not_verified": [
+    "Cross-machine WAN",
+    "Physical mobile and Mint devices",
+    "Voice or video hardware",
+    "Internet connection time",
+    "All-platform DTLS or post-quantum negotiation"
+  ],
+  "editing": "Screenshots are unmodified JPEG captures. The explainer adds titles and motion around them. Game captures may be looped and are not a timing benchmark.",
+  "private_capabilities": "Fixture stopped after capture. Captured invites are demo-only and no longer usable. Private fixture metadata is not copied into public assets.",
+  "files": {
+    "creator-home.jpg": {
+      "bytes": 64550,
+      "sha256": "43f940c8b804b932acf75e149c0b41d35e1c2f7c8cc3030359a32cd0df316334"
+    },
+    "creator-invite.jpg": {
+      "bytes": 51352,
+      "sha256": "e53fd085ecfce3a80a2ba2ee788b774922d18629f5653980560c6c1806e2554e"
+    },
+    "device-permissions.jpg": {
+      "bytes": 48489,
+      "sha256": "7722e6b8bac883c7b6488c54ecd2bf2bc5d4a22246cffad324c10b25d9f141d5"
+    },
+    "friend-apps.jpg": {
+      "bytes": 34648,
+      "sha256": "273ef8be260e3fae64688089075dfb3b5fb6c2cbdb7322829f99c75524e2b848"
+    },
+    "friend-chat.jpg": {
+      "bytes": 51671,
+      "sha256": "8487a0cf07aafadcc2b1e829c87a671d25e1b97cf2b225be9d39ad9245b54f49"
+    },
+    "friend-home.jpg": {
+      "bytes": 61933,
+      "sha256": "10ce73f5de56193054a44f9f5b266c42f0555b6c3b0599390fcb6e7c032f59e2"
+    },
+    "game-playing.jpg": {
+      "bytes": 36453,
+      "sha256": "3d8376dd9ddf1dfe1f58338fb4a7aadf9bed3d78ed4347006a4310f3c0efae28"
+    },
+    "game-ready.jpg": {
+      "bytes": 39157,
+      "sha256": "d0e2f95da94d79df08690dbdab081ce2d3417846a487241b2a1cee76cd4e2989"
+    }
+  }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "autoyou-connect-core"
+description = "AutoYou Connect sessions over any authenticated link: enrollment, security modes, chat, calls, media and byte streams."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+autoyou-connect-wire.workspace = true
+autoyou-connect-auth.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

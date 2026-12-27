@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSCameraUsageDescription</key>
+  <string>AutoYou Connect uses the camera for video calls with the devices you connect to.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>AutoYou Connect uses the microphone for voice and video calls with the devices you connect to.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>AutoYou Connect connects directly to your devices on this network.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>AutoYou Connect uses Bluetooth to find and connect to your AutoYou devices nearby.</string>
+</dict>
+</plist>

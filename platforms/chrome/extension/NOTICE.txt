@@ -1,0 +1,27 @@
+AutoYou Connect
+Copyright (c) 2026 OpenStorey LLC and the respective contributors.
+
+Original first-party software and runtime UI assets, tests, build scripts and documentation under
+AutoYou-Connect/ are licensed under the Apache License, Version 2.0. The
+original campaign page/demo code in autoyou-website/autoyou-connect/
+(index.html, connect.css, connect.js and demo/index.html), plus its copy of
+the runtime icon at assets/connect-icon.png, is included in this
+grant. See LICENSE and docs/LICENSING.md.
+
+This grant does not relicense third-party software or assets. The vendored
+dimpl fork retains its upstream MIT OR Apache-2.0 licenses and attribution.
+Its license texts are in vendor/dimpl/ and in packaged licenses/dimpl/.
+Bundled Google, Apple and GitHub sign-in artwork retains provider branding
+and usage terms. See THIRD-PARTY-NOTICES.md.
+
+AutoYou and OpenStorey names, logos and other trademarks are not granted
+beyond the rights described in section 6 of Apache-2.0. Hosted services,
+accounts, signing credentials and official distribution/endorsement are
+separate from the code license.
+
+Campaign illustrations are generated conceptual artwork. Their provenance
+is documented in docs/launch/ARTWORK.md; they are not included in the
+Connect code license grant. This does not restrict use, modification or
+redistribution of the covered software or grant rights to third-party art.
+
+This NOTICE is informational and does not modify the Apache License.

@@ -1,0 +1,31 @@
+[package]
+name = "autoyou-connect-ffi"
+description = "AutoYou Connect bindings for Kotlin (Android), Swift (iOS/macOS), Python and C# via UniFFI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "autoyou_connect_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+bindgen = ["uniffi/bindgen"]
+
+[[bin]]
+name = "autoyou-connect-bindgen"
+path = "src/bin/bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+autoyou-connect.workspace = true
+autoyou-connect-app.workspace = true
+uniffi.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

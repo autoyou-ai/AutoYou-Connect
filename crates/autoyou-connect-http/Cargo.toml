@@ -1,0 +1,34 @@
+[package]
+name = "autoyou-connect-http"
+description = "Share local web apps (HTTP, HTTPS, WebSocket, any TCP) through AutoYou Connect sessions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+autoyou-connect-tls.workspace = true
+autoyou-connect-core.workspace = true
+autoyou-connect-wire.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+base64.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+webpki-roots = "1.0.12"
+
+[dev-dependencies]
+autoyou-connect-auth.workspace = true
+
+[lints]
+workspace = true

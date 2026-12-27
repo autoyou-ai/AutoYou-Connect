@@ -1,0 +1,43 @@
+[package]
+name = "autoyou-connect-app"
+description = "The AutoYou Connect app engine and UI shared by the desktop app, the CLI and the browser dashboard."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+autoyou-connect-tls.workspace = true
+autoyou-connect = { workspace = true, features = ["webrtc"] }
+autoyou-connect-webrtc.workspace = true
+autoyou-connect-pairing.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true, features = ["fs"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+base64.workspace = true
+ring.workspace = true
+subtle.workspace = true
+aes.workspace = true
+cipher.workspace = true
+flate2.workspace = true
+zeroize.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+webpki-roots = "1.0.12"
+tracing.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+qrcodegen = "=1.8.0"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

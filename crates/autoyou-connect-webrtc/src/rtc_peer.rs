@@ -1,0 +1,856 @@
+// Copyright (c) 2026 OpenStorey LLC. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Async Tokio driver around `str0m::Rtc` with pure-Rust `dimpl` DTLS 1.3,
+//! multi-channel SCTP backpressure queueing, STUN/TURN ICE gathering, and
+//! trickle ICE support.
+
+use crate::crypto::{
+    DtlsKeyExchange, DtlsNegotiated, DtlsPolicy, DtlsSlot, DtlsVersionTracker, crypto_provider, generate_dtls_certificate,
+};
+use crate::ice::{IceServerSpec, TurnAllocation, local_host_ips, stun_discover_srflx};
+use bytes::Bytes;
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
+use str0m::channel::{ChannelConfig, ChannelId, Reliability};
+use str0m::net::{Protocol, Receive};
+use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
+use tokio::net::UdpSocket;
+use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
+
+const STUN_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+const TURN_ALLOC_TIMEOUT: Duration = Duration::from_millis(2000);
+const TURN_REFRESH_INTERVAL: Duration = Duration::from_secs(240);
+/// Keep newly-created manual copy/paste WebRTC handshakes (Peer Link / Auto Pair)
+/// alive long enough for a person to paste the answer back on the other device.
+const HANDSHAKE_ICE_GRACE: Duration = Duration::from_secs(120);
+/// Wait before tearing down an already-established peer on transient ICE disconnect
+/// (for example when a phone briefly enters background mode or switches Wi-Fi/cellular).
+const CONNECTED_ICE_DISCONNECT_GRACE: Duration = Duration::from_secs(180);
+
+/// Configuration for a pure-Rust DTLS 1.3 WebRTC peer connection.
+#[derive(Debug, Clone)]
+pub struct RtcPeerConfig {
+    pub ice_servers: Vec<IceServerSpec>,
+    pub udp_addrs: Vec<String>,
+    pub dtls_policy: DtlsPolicy,
+}
+
+impl Default for RtcPeerConfig {
+    fn default() -> Self {
+        Self { ice_servers: Vec::new(), udp_addrs: vec!["0.0.0.0:0".into()], dtls_policy: DtlsPolicy::AutoPrefer13 }
+    }
+}
+
+impl RtcPeerConfig {
+    pub fn loopback() -> Self {
+        Self { ice_servers: Vec::new(), udp_addrs: vec!["127.0.0.1:0".into()], dtls_policy: DtlsPolicy::AutoPrefer13 }
+    }
+
+    pub fn with_dtls_policy(mut self, policy: DtlsPolicy) -> Self {
+        self.dtls_policy = policy;
+        self
+    }
+
+    fn is_loopback_only(&self) -> bool {
+        !self.udp_addrs.is_empty()
+            && self
+                .udp_addrs
+                .iter()
+                .all(|a| a.starts_with("127.0.0.1:") || a.starts_with("[::1]:") || a.starts_with("localhost:"))
+    }
+}
+
+/// Specification for a DataChannel declared in an SDP offer.
+#[derive(Debug, Clone)]
+pub struct DataChannelSpec {
+    pub label: String,
+    pub ordered: bool,
+    pub max_retransmits: Option<u16>,
+}
+
+impl DataChannelSpec {
+    pub fn reliable(label: impl Into<String>) -> Self {
+        Self { label: label.into(), ordered: true, max_retransmits: None }
+    }
+
+    pub fn unordered_unreliable(label: impl Into<String>, max_retransmits: u16) -> Self {
+        Self { label: label.into(), ordered: false, max_retransmits: Some(max_retransmits) }
+    }
+
+    fn to_str0m(&self) -> ChannelConfig {
+        ChannelConfig {
+            label: self.label.clone(),
+            ordered: self.ordered,
+            reliability: match self.max_retransmits {
+                Some(retransmits) => Reliability::MaxRetransmits { retransmits },
+                None => Reliability::Reliable,
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// A single DataChannel message (text or binary).
+#[derive(Debug, Clone)]
+pub struct RtcMessage {
+    pub is_string: bool,
+    pub data: Bytes,
+}
+
+enum DriverCmd {
+    AcceptAnswer { answer_sdp: String, reply: oneshot::Sender<Result<(), String>> },
+    AddRemoteCandidate { candidate: String },
+    Send { id: ChannelId, binary: bool, data: Vec<u8>, reply: oneshot::Sender<Result<(), String>> },
+    Close,
+}
+
+struct PendingWrite {
+    binary: bool,
+    data: Vec<u8>,
+    reply: oneshot::Sender<Result<(), String>>,
+}
+
+type ChannelSenderTuple = (mpsc::Sender<RtcMessage>, watch::Sender<bool>, watch::Sender<bool>);
+type ChannelSenderMap = HashMap<ChannelId, ChannelSenderTuple>;
+
+struct ChannelState {
+    label: String,
+    rx: Mutex<mpsc::Receiver<RtcMessage>>,
+    open_rx: watch::Receiver<bool>,
+    closed_rx: watch::Receiver<bool>,
+}
+
+/// Handle to one WebRTC DataChannel on an [`RtcPeer`].
+#[derive(Clone)]
+pub struct RtcChannel {
+    id: ChannelId,
+    cmd_tx: mpsc::Sender<DriverCmd>,
+    state: Arc<ChannelState>,
+}
+
+impl RtcChannel {
+    pub fn label(&self) -> &str {
+        &self.state.label
+    }
+
+    pub fn is_open(&self) -> bool {
+        *self.state.open_rx.borrow() && !*self.state.closed_rx.borrow()
+    }
+
+    pub async fn wait_open(&self) -> Result<(), String> {
+        let mut open = self.state.open_rx.clone();
+        let mut closed = self.state.closed_rx.clone();
+        loop {
+            if *closed.borrow() {
+                return Err("data channel closed before opening".into());
+            }
+            if *open.borrow() {
+                return Ok(());
+            }
+            tokio::select! {
+                res = open.changed() => {
+                    if res.is_err() {
+                        return Err("peer driver stopped".into());
+                    }
+                }
+                res = closed.changed() => {
+                    if res.is_err() || *closed.borrow() {
+                        return Err("data channel closed".into());
+                    }
+                }
+            }
+        }
+    }
+
+    pub async fn send_text(&self, text: &str) -> Result<(), String> {
+        self.send_raw(false, text.as_bytes().to_vec()).await
+    }
+
+    pub async fn send_binary(&self, data: &[u8]) -> Result<(), String> {
+        self.send_raw(true, data.to_vec()).await
+    }
+
+    async fn send_raw(&self, binary: bool, data: Vec<u8>) -> Result<(), String> {
+        if *self.state.closed_rx.borrow() {
+            return Err("data channel closed".into());
+        }
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(DriverCmd::Send { id: self.id, binary, data, reply: tx })
+            .await
+            .map_err(|_| "peer driver stopped".to_string())?;
+        rx.await.map_err(|_| "peer driver closed".to_string())?
+    }
+
+    pub async fn recv(&self) -> Option<RtcMessage> {
+        let mut closed = self.state.closed_rx.clone();
+        if *closed.borrow() {
+            return None;
+        }
+        let mut receiver = self.state.rx.lock().await;
+        tokio::select! {
+            biased;
+            _ = closed.changed() => None,
+            message = receiver.recv() => message,
+        }
+    }
+}
+
+/// Live pure-Rust WebRTC peer connection powered by `str0m` + `dimpl` (DTLS 1.3).
+pub struct RtcPeer {
+    cmd_tx: mpsc::Sender<DriverCmd>,
+    local_candidates: Vec<String>,
+    channels: Arc<Mutex<HashMap<ChannelId, RtcChannel>>>,
+    incoming_rx: Mutex<mpsc::Receiver<RtcChannel>>,
+    connected_rx: watch::Receiver<bool>,
+    closed_rx: watch::Receiver<Option<String>>,
+    dtls_slot: Arc<DtlsSlot>,
+    closed_flag: Arc<AtomicBool>,
+    closed_notify: Arc<Notify>,
+}
+
+impl RtcPeer {
+    /// Create an SDP Offer (declaring `channels`), gather local + STUN/TURN candidates,
+    /// and start the background `str0m` DTLS 1.3 driver task.
+    pub async fn create_offer(config: &RtcPeerConfig, channels: &[DataChannelSpec]) -> Result<(Self, String), String> {
+        let (mut rtc, socket, turn, local_candidates, tracker) = init_rtc(config).await?;
+        let mut sdp_api = rtc.sdp_api();
+        let mut predeclared: Vec<(ChannelId, String)> = Vec::with_capacity(channels.len());
+        for spec in channels {
+            let cid = sdp_api.add_channel_with_config(spec.to_str0m());
+            predeclared.push((cid, spec.label.clone()));
+        }
+        let (offer, pending) = sdp_api.apply().ok_or_else(|| "no data channels added to offer".to_string())?;
+        let sdp = offer.to_sdp_string();
+        let peer = spawn_driver(rtc, socket, turn, local_candidates, tracker, Some(pending), predeclared);
+        Ok((peer, sdp))
+    }
+
+    /// Accept a remote SDP Offer, generate the SDP Answer with local + STUN/TURN candidates,
+    /// and start the background `str0m` DTLS 1.3 driver task.
+    pub async fn accept_offer(config: &RtcPeerConfig, offer_sdp: &str) -> Result<(Self, String), String> {
+        let offer = SdpOffer::from_sdp_string(offer_sdp).map_err(|e| format!("invalid offer SDP: {e}"))?;
+        let (mut rtc, socket, turn, local_candidates, tracker) = init_rtc(config).await?;
+        let answer = rtc.sdp_api().accept_offer(offer).map_err(|e| format!("accept_offer failed: {e}"))?;
+        let sdp = answer.to_sdp_string();
+        let peer = spawn_driver(rtc, socket, turn, local_candidates, tracker, None, Vec::new());
+        Ok((peer, sdp))
+    }
+
+    /// Apply the remote SDP Answer to an offering peer.
+    pub async fn accept_answer(&self, answer_sdp: &str) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(DriverCmd::AcceptAnswer { answer_sdp: answer_sdp.to_string(), reply: tx })
+            .await
+            .map_err(|_| "peer driver stopped".to_string())?;
+        rx.await.map_err(|_| "peer driver closed".to_string())?
+    }
+
+    /// Feed a trickled remote ICE candidate line (with or without `a=` prefix).
+    pub async fn add_remote_candidate(&self, candidate_sdp: &str) {
+        let trimmed = candidate_sdp.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let _ = self.cmd_tx.send(DriverCmd::AddRemoteCandidate { candidate: trimmed.to_string() }).await;
+    }
+
+    /// Local ICE candidate SDP strings gathered before creating the offer/answer.
+    pub fn local_candidates(&self) -> &[String] {
+        &self.local_candidates
+    }
+
+    /// Negotiated DTLS version (`DTLS 1.3` or `DTLS 1.2`) once the handshake succeeds.
+    pub fn dtls_version(&self) -> Option<DtlsNegotiated> {
+        self.dtls_slot.version()
+    }
+
+    /// Key exchange group the DTLS handshake agreed (X25519MLKEM768 when both
+    /// ends support the post-quantum hybrid).
+    pub fn dtls_key_exchange(&self) -> Option<DtlsKeyExchange> {
+        self.dtls_slot.key_exchange()
+    }
+
+    /// Look up a predeclared channel by label (offerer side).
+    pub async fn channel_by_label(&self, label: &str) -> Option<RtcChannel> {
+        self.channels.lock().await.values().find(|c| c.label() == label).cloned()
+    }
+
+    /// Receive the next remotely-opened DataChannel (answerer side).
+    pub async fn next_incoming_channel(&self) -> Option<RtcChannel> {
+        self.incoming_rx.lock().await.recv().await
+    }
+
+    /// Wait until ICE + DTLS reach `Connected`.
+    pub async fn wait_connected(&self, timeout: Duration) -> Result<(), String> {
+        let mut connected = self.connected_rx.clone();
+        let mut closed = self.closed_rx.clone();
+        tokio::time::timeout(timeout, async {
+            loop {
+                if *connected.borrow() {
+                    return Ok(());
+                }
+                if let Some(reason) = closed.borrow().clone() {
+                    return Err(reason);
+                }
+                tokio::select! {
+                    r = connected.changed() => {
+                        if r.is_err() { return Err("peer driver stopped".into()); }
+                    }
+                    r = closed.changed() => {
+                        if r.is_err() { return Err("peer driver stopped".into()); }
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|_| "WebRTC connection timed out".to_string())?
+    }
+
+    pub fn closed_watch(&self) -> watch::Receiver<Option<String>> {
+        self.closed_rx.clone()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed_flag.load(Ordering::Acquire)
+    }
+
+    pub fn closed_notify(&self) -> Arc<Notify> {
+        self.closed_notify.clone()
+    }
+
+    pub fn close(&self) {
+        let _ = self.cmd_tx.try_send(DriverCmd::Close);
+    }
+}
+
+async fn init_rtc(
+    config: &RtcPeerConfig,
+) -> Result<(Rtc, UdpSocket, Option<TurnAllocation>, Vec<String>, DtlsVersionTracker), String> {
+    let loopback_only = config.is_loopback_only();
+    let bind_addr = if loopback_only {
+        config.udp_addrs.first().cloned().unwrap_or_else(|| "127.0.0.1:0".into())
+    } else {
+        config.udp_addrs.first().cloned().unwrap_or_else(|| "0.0.0.0:0".into())
+    };
+    let socket = UdpSocket::bind(&bind_addr).await.map_err(|e| format!("UDP bind {bind_addr} failed: {e}"))?;
+    let bound = socket.local_addr().map_err(|e| format!("local_addr failed: {e}"))?;
+
+    let cert = generate_dtls_certificate().ok_or_else(|| "failed to generate ECDSA P-256 DTLS certificate".to_string())?;
+    let tracker = DtlsVersionTracker::register(&cert);
+    let now = Instant::now();
+    let mut rtc_cfg = RtcConfig::new()
+        .set_crypto_provider(crypto_provider())
+        .set_dtls_cert(cert)
+        .set_dtls_version(config.dtls_policy.to_str0m())
+        .set_fingerprint_verification(true)
+        .set_sctp_max_message_size(256 * 1024);
+    rtc_cfg.set_max_stun_rto(Duration::from_secs(3));
+    rtc_cfg.set_max_stun_retransmits(120);
+    let mut rtc = rtc_cfg.build(now);
+
+    let mut local_candidates = Vec::new();
+    let mut base_candidate_addr = bound;
+
+    // 1. Add host candidate(s). When bound to 0.0.0.0, also register 127.0.0.1 so
+    // same-machine peers (e.g. AutoYou.app / aiortc) can complete ICE + DTLS over loopback.
+    let mut host_ips = if bound.ip().is_unspecified() { local_host_ips(loopback_only) } else { vec![bound.ip()] };
+    if bound.ip().is_unspecified() && bound.is_ipv4() && !host_ips.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)) {
+        host_ips.push(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+    for ip in host_ips {
+        let addr = SocketAddr::new(ip, bound.port());
+        if base_candidate_addr.ip().is_unspecified() {
+            base_candidate_addr = addr;
+        }
+        if let Ok(cand) = Candidate::host(addr, Protocol::Udp)
+            && let Some(added) = rtc.add_local_candidate(cand)
+        {
+            local_candidates.push(added.to_sdp_string());
+        }
+    }
+    if base_candidate_addr.ip().is_unspecified() {
+        base_candidate_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), bound.port());
+    }
+
+    // 2. Discover STUN server-reflexive & TURN relayed candidates when non-loopback and ICE servers exist.
+    let mut turn_alloc: Option<TurnAllocation> = None;
+    let mut got_srflx = false;
+    if !loopback_only {
+        for server in &config.ice_servers {
+            for url in &server.urls {
+                let lower = url.trim().to_ascii_lowercase();
+                if lower.starts_with("stun:") && !got_srflx {
+                    if let Some(srflx) = stun_discover_srflx(&socket, url, STUN_PROBE_TIMEOUT).await
+                        && let Ok(cand) = Candidate::server_reflexive(srflx, base_candidate_addr, Protocol::Udp)
+                        && let Some(added) = rtc.add_local_candidate(cand)
+                    {
+                        local_candidates.push(added.to_sdp_string());
+                        got_srflx = true;
+                    }
+                } else if lower.starts_with("turn:")
+                    && turn_alloc.is_none()
+                    && !server.username.is_empty()
+                    && let Some(alloc) =
+                        TurnAllocation::allocate(&socket, url, &server.username, &server.credential, TURN_ALLOC_TIMEOUT).await
+                {
+                    if !got_srflx
+                        && let Some(srflx) = alloc.srflx_addr
+                        && let Ok(cand) = Candidate::server_reflexive(srflx, base_candidate_addr, Protocol::Udp)
+                        && let Some(added) = rtc.add_local_candidate(cand)
+                    {
+                        local_candidates.push(added.to_sdp_string());
+                        got_srflx = true;
+                    }
+                    if let Ok(cand) = Candidate::relayed(alloc.relayed_addr, base_candidate_addr, Protocol::Udp)
+                        && let Some(added) = rtc.add_local_candidate(cand)
+                    {
+                        local_candidates.push(added.to_sdp_string());
+                    }
+                    turn_alloc = Some(alloc);
+                }
+            }
+        }
+    }
+
+    Ok((rtc, socket, turn_alloc, local_candidates, tracker))
+}
+
+fn spawn_driver(
+    rtc: Rtc,
+    socket: UdpSocket,
+    turn: Option<TurnAllocation>,
+    local_candidates: Vec<String>,
+    tracker: DtlsVersionTracker,
+    pending_offer: Option<SdpPendingOffer>,
+    predeclared: Vec<(ChannelId, String)>,
+) -> RtcPeer {
+    let (cmd_tx, cmd_rx) = mpsc::channel::<DriverCmd>(256);
+    let (incoming_tx, incoming_rx) = mpsc::channel::<RtcChannel>(16);
+    let (connected_tx, connected_rx) = watch::channel(false);
+    let (closed_tx, closed_rx) = watch::channel(None);
+    let dtls_slot = tracker.handle();
+    let closed_flag = Arc::new(AtomicBool::new(false));
+    let closed_notify = Arc::new(Notify::new());
+    let mut initial_channels = HashMap::new();
+    let mut chan_senders: ChannelSenderMap = HashMap::new();
+    for (cid, label) in predeclared {
+        let (msg_tx, msg_rx) = mpsc::channel(1024);
+        let (open_tx, open_rx) = watch::channel(false);
+        let (ch_closed_tx, ch_closed_rx) = watch::channel(false);
+        initial_channels.insert(
+            cid,
+            RtcChannel {
+                id: cid,
+                cmd_tx: cmd_tx.clone(),
+                state: Arc::new(ChannelState { label, rx: Mutex::new(msg_rx), open_rx, closed_rx: ch_closed_rx }),
+            },
+        );
+        chan_senders.insert(cid, (msg_tx, open_tx, ch_closed_tx));
+    }
+    let channels_map = Arc::new(Mutex::new(initial_channels));
+
+    let driver_channels = channels_map.clone();
+    let driver_cmd_tx = cmd_tx.clone();
+    let driver_closed_flag = closed_flag.clone();
+    let driver_closed_notify = closed_notify.clone();
+
+    tokio::spawn(async move {
+        let _tracker_guard = tracker;
+        run_driver(
+            rtc,
+            socket,
+            turn,
+            pending_offer,
+            cmd_rx,
+            driver_cmd_tx,
+            driver_channels,
+            chan_senders,
+            incoming_tx,
+            connected_tx,
+            closed_tx,
+            driver_closed_flag,
+            driver_closed_notify,
+        )
+        .await;
+    });
+
+    RtcPeer {
+        cmd_tx,
+        local_candidates,
+        channels: channels_map,
+        incoming_rx: Mutex::new(incoming_rx),
+        connected_rx,
+        closed_rx,
+        dtls_slot,
+        closed_flag,
+        closed_notify,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_driver(
+    mut rtc: Rtc,
+    socket: UdpSocket,
+    mut turn: Option<TurnAllocation>,
+    mut pending_offer: Option<SdpPendingOffer>,
+    mut cmd_rx: mpsc::Receiver<DriverCmd>,
+    cmd_tx: mpsc::Sender<DriverCmd>,
+    channels_map: Arc<Mutex<HashMap<ChannelId, RtcChannel>>>,
+    mut chan_senders: ChannelSenderMap,
+    incoming_tx: mpsc::Sender<RtcChannel>,
+    connected_tx: watch::Sender<bool>,
+    closed_tx: watch::Sender<Option<String>>,
+    closed_flag: Arc<AtomicBool>,
+    closed_notify: Arc<Notify>,
+) {
+    let local_bound = socket.local_addr().unwrap_or_else(|_| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
+    let local_receive_ip = if local_bound.ip().is_unspecified() {
+        local_host_ips(false).into_iter().next().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+    } else {
+        local_bound.ip()
+    };
+    let local_receive_addr = SocketAddr::new(local_receive_ip, local_bound.port());
+
+    let created_at = Instant::now();
+    let mut ever_connected = false;
+    let mut disconnected_since: Option<Instant> = None;
+    let mut warned_lan_blocked = false;
+    let mut pending_writes: HashMap<ChannelId, VecDeque<PendingWrite>> = HashMap::new();
+    let mut recv_buf = vec![0u8; 65_536];
+    let mut next_turn_refresh = Instant::now() + TURN_REFRESH_INTERVAL;
+    let mut close_reason: Option<String> = None;
+
+    'outer: loop {
+        // 1. Drain all str0m outputs until Output::Timeout (maintains single-mutation invariant).
+        let next_timeout = loop {
+            if !rtc.is_alive() {
+                close_reason.get_or_insert_with(|| "webrtc peer closed".into());
+                break 'outer;
+            }
+            match rtc.poll_output() {
+                Ok(Output::Timeout(t)) => break t,
+                Ok(Output::Transmit(tx)) => {
+                    if let Some(alloc) = turn.as_mut()
+                        && tx.source == alloc.relayed_addr
+                    {
+                        if let Some(perm_pkt) = alloc.maybe_create_permission(tx.destination) {
+                            let _ = socket.send_to(&perm_pkt, alloc.server_addr).await;
+                        }
+                        let wrapped = alloc.wrap_send(tx.destination, &tx.contents);
+                        let _ = socket.send_to(&wrapped, alloc.server_addr).await;
+                    } else if let Err(err) = socket.send_to(&tx.contents, tx.destination).await
+                        && !warned_lan_blocked
+                        && matches!(err.raw_os_error(), Some(65) | Some(1) | Some(13))
+                        && !tx.destination.ip().is_loopback()
+                    {
+                        warned_lan_blocked = true;
+                        tracing::warn!(
+                            dest = %tx.destination,
+                            error = %err,
+                            "UDP send blocked by OS (check macOS System Settings -> Privacy & Security -> Local Network)"
+                        );
+                    }
+                }
+                Ok(Output::Event(event)) => match event {
+                    Event::Connected => {
+                        ever_connected = true;
+                        disconnected_since = None;
+                        let _ = connected_tx.send(true);
+                    }
+                    Event::IceConnectionStateChange(IceConnectionState::Connected | IceConnectionState::Completed) => {
+                        disconnected_since = None;
+                    }
+                    Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
+                        if ever_connected {
+                            if disconnected_since.is_none() {
+                                tracing::debug!("webrtc ice temporarily disconnected; waiting for recovery");
+                                disconnected_since = Some(Instant::now());
+                            }
+                        } else if created_at.elapsed() >= HANDSHAKE_ICE_GRACE {
+                            close_reason = Some("webrtc ice disconnected".into());
+                            break 'outer;
+                        }
+                    }
+                    Event::Closed => {
+                        close_reason = Some("webrtc dtls/sctp closed".into());
+                        break 'outer;
+                    }
+                    Event::ChannelOpen(cid, label) => {
+                        if let Some(mut ch) = rtc.channel(cid) {
+                            ch.set_buffered_amount_low_threshold(64 * 1024);
+                        }
+                        if let Some((_, open_tx, _)) = chan_senders.get(&cid) {
+                            let _ = open_tx.send(true);
+                        } else {
+                            let (msg_tx, msg_rx) = mpsc::channel(1024);
+                            let (open_tx, open_rx) = watch::channel(true);
+                            let (ch_closed_tx, ch_closed_rx) = watch::channel(false);
+                            let handle = RtcChannel {
+                                id: cid,
+                                cmd_tx: cmd_tx.clone(),
+                                state: Arc::new(ChannelState { label, rx: Mutex::new(msg_rx), open_rx, closed_rx: ch_closed_rx }),
+                            };
+                            channels_map.lock().await.insert(cid, handle.clone());
+                            chan_senders.insert(cid, (msg_tx, open_tx, ch_closed_tx));
+                            let _ = incoming_tx.try_send(handle);
+                        }
+                    }
+                    Event::ChannelData(cd) => {
+                        if ever_connected {
+                            disconnected_since = None;
+                        }
+                        if let Some((msg_tx, open_tx, _)) = chan_senders.get(&cd.id) {
+                            let _ = open_tx.send(true);
+                            let msg = RtcMessage { is_string: !cd.binary, data: Bytes::from(cd.data) };
+                            let _ = msg_tx.try_send(msg);
+                        }
+                    }
+                    Event::ChannelClose(cid) => {
+                        if let Some((_, _, ch_closed_tx)) = chan_senders.get(&cid) {
+                            let _ = ch_closed_tx.send(true);
+                        }
+                        if let Some(queue) = pending_writes.remove(&cid) {
+                            for pw in queue {
+                                let _ = pw.reply.send(Err("data channel closed".into()));
+                            }
+                        }
+                    }
+                    Event::ChannelBufferedAmountLow(cid) => {
+                        flush_pending_writes(&mut rtc, &mut pending_writes, cid);
+                    }
+                    _ => {}
+                },
+                Err(err) => {
+                    close_reason = Some(format!("webrtc error: {err}"));
+                    break 'outer;
+                }
+            }
+        };
+
+        // 2. Flush any queued channel writes if SCTP buffer has room (one mutation, then re-drain).
+        if flush_any_pending_write(&mut rtc, &mut pending_writes) {
+            continue;
+        }
+
+        // 3. Enforce sustained ICE disconnect grace and periodic TURN refresh if active.
+        let now = Instant::now();
+        if let Some(since) = disconnected_since
+            && now.duration_since(since) >= CONNECTED_ICE_DISCONNECT_GRACE
+        {
+            close_reason = Some("webrtc ice disconnected".into());
+            break 'outer;
+        }
+        if let Some(alloc) = turn.as_ref()
+            && now >= next_turn_refresh
+        {
+            let pkt = alloc.build_refresh();
+            let _ = socket.send_to(&pkt, alloc.server_addr).await;
+            next_turn_refresh = now + TURN_REFRESH_INTERVAL;
+        }
+
+        let wait_dur = next_timeout.saturating_duration_since(now).max(Duration::from_millis(1)).min(Duration::from_millis(50));
+        let sleep = tokio::time::sleep(wait_dur);
+        tokio::pin!(sleep);
+
+        tokio::select! {
+            _ = &mut sleep => {
+                if let Err(err) = rtc.handle_input(Input::Timeout(Instant::now())) {
+                    close_reason = Some(format!("webrtc timeout error: {err}"));
+                    break 'outer;
+                }
+            }
+            recv_res = socket.recv_from(&mut recv_buf) => {
+                match recv_res {
+                    Ok((n, source)) if n > 0 => {
+                        let pkt = &recv_buf[..n];
+                        let now = Instant::now();
+                        // Unwrap TURN Data Indications if coming from our relay server.
+                        let (effective_src, effective_dst, effective_bytes): (SocketAddr, SocketAddr, &[u8]) =
+                            if let Some(alloc) = turn.as_ref()
+                                && source == alloc.server_addr
+                            {
+                                if let Some((peer_addr, inner)) = TurnAllocation::unwrap_data_indication(pkt) {
+                                    if let Ok(contents) = inner.as_slice().try_into() {
+                                        let receive = Receive {
+                                            proto: Protocol::Udp,
+                                            source: peer_addr,
+                                            destination: alloc.relayed_addr,
+                                            contents,
+                                        };
+                                        if let Err(err) = rtc.handle_input(Input::Receive(now, receive)) {
+                                            tracing::debug!("str0m TURN packet rejected: {err}");
+                                        }
+                                    }
+                                    continue 'outer;
+                                } else {
+                                    // TURN Allocate/Permission/Refresh response: ignored once active.
+                                    continue 'outer;
+                                }
+                            } else {
+                                let dst = if source.ip().is_loopback() {
+                                    SocketAddr::new(source.ip(), local_bound.port())
+                                } else {
+                                    local_receive_addr
+                                };
+                                (source, dst, pkt)
+                            };
+                        if let Ok(contents) = effective_bytes.try_into() {
+                            let receive = Receive {
+                                proto: Protocol::Udp,
+                                source: effective_src,
+                                destination: effective_dst,
+                                contents,
+                            };
+                            if let Err(err) = rtc.handle_input(Input::Receive(now, receive)) {
+                                tracing::debug!("str0m packet rejected: {err}");
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        // On Windows, ICMP Port Unreachable can surface as ConnectionReset on UDP sockets.
+                        if err.kind() != std::io::ErrorKind::ConnectionReset
+                            && err.kind() != std::io::ErrorKind::WouldBlock
+                        {
+                            tracing::debug!("UDP recv error: {err}");
+                        }
+                    }
+                }
+            }
+            cmd = cmd_rx.recv() => {
+                let Some(cmd) = cmd else {
+                    close_reason = Some("webrtc peer dropped".into());
+                    break 'outer;
+                };
+                match cmd {
+                    DriverCmd::AcceptAnswer { answer_sdp, reply } => {
+                        let res = match pending_offer.take() {
+                            None => Err("no pending SDP offer".into()),
+                            Some(pending) => match SdpAnswer::from_sdp_string(&answer_sdp) {
+                                Ok(answer) => rtc
+                                    .sdp_api()
+                                    .accept_answer(pending, answer)
+                                    .map_err(|e| format!("accept_answer failed: {e}")),
+                                Err(e) => Err(format!("invalid answer SDP: {e}")),
+                            },
+                        };
+                        let _ = reply.send(res);
+                    }
+                    DriverCmd::AddRemoteCandidate { candidate } => {
+                        let line = candidate.trim().strip_prefix("a=").unwrap_or(candidate.trim());
+                        if let Ok(c) = Candidate::from_sdp_string(line) {
+                            rtc.add_remote_candidate(c);
+                        }
+                    }
+                    DriverCmd::Send { id, binary, data, reply } => {
+                        let queue = pending_writes.entry(id).or_default();
+                        if queue.is_empty() {
+                            if let Some(mut ch) = rtc.channel(id) {
+                                match ch.write(binary, &data) {
+                                    Ok(true) => {
+                                        let _ = reply.send(Ok(()));
+                                    }
+                                    Ok(false) => {
+                                        queue.push_back(PendingWrite { binary, data, reply });
+                                    }
+                                    Err(e) => {
+                                        let _ = reply.send(Err(e.to_string()));
+                                    }
+                                }
+                            } else {
+                                queue.push_back(PendingWrite { binary, data, reply });
+                            }
+                        } else {
+                            queue.push_back(PendingWrite { binary, data, reply });
+                        }
+                    }
+                    DriverCmd::Close => {
+                        rtc.disconnect();
+                        close_reason = Some("closed locally".into());
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+
+    let reason = close_reason.unwrap_or_else(|| "webrtc closed".into());
+    closed_flag.store(true, Ordering::Release);
+    for (_, (_, _, ch_closed_tx)) in chan_senders {
+        let _ = ch_closed_tx.send(true);
+    }
+    for (_, queue) in pending_writes {
+        for pw in queue {
+            let _ = pw.reply.send(Err(reason.clone()));
+        }
+    }
+    let _ = closed_tx.send(Some(reason));
+    closed_notify.notify_waiters();
+}
+
+fn flush_pending_writes(rtc: &mut Rtc, pending: &mut HashMap<ChannelId, VecDeque<PendingWrite>>, cid: ChannelId) -> bool {
+    let Some(queue) = pending.get_mut(&cid) else { return false };
+    let Some(mut ch) = rtc.channel(cid) else { return false };
+    let Some(front) = queue.front() else { return false };
+    match ch.write(front.binary, &front.data) {
+        Ok(true) => {
+            if let Some(done) = queue.pop_front() {
+                let _ = done.reply.send(Ok(()));
+            }
+            true
+        }
+        Ok(false) => false,
+        Err(e) => {
+            if let Some(done) = queue.pop_front() {
+                let _ = done.reply.send(Err(e.to_string()));
+            }
+            true
+        }
+    }
+}
+
+fn flush_any_pending_write(rtc: &mut Rtc, pending: &mut HashMap<ChannelId, VecDeque<PendingWrite>>) -> bool {
+    let ids: Vec<ChannelId> = pending.iter().filter(|(_, q)| !q.is_empty()).map(|(id, _)| *id).collect();
+    for cid in ids {
+        if flush_pending_writes(rtc, pending, cid) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn closed_channel_wakes_a_receiver_even_while_the_driver_keeps_its_sender() {
+        let (peer, _) = RtcPeer::create_offer(&RtcPeerConfig::loopback(), &[DataChannelSpec::reliable("chat")]).await.unwrap();
+        let original = peer.channel_by_label("chat").await.unwrap();
+        let (_messages, receiver) = mpsc::channel(1);
+        let (_opened, open_rx) = watch::channel(true);
+        let (closed, closed_rx) = watch::channel(false);
+        let channel = RtcChannel {
+            id: original.id,
+            cmd_tx: original.cmd_tx.clone(),
+            state: Arc::new(ChannelState { label: "chat".into(), rx: Mutex::new(receiver), open_rx, closed_rx }),
+        };
+        let waiting = tokio::spawn({
+            let channel = channel.clone();
+            async move { channel.recv().await }
+        });
+        tokio::task::yield_now().await;
+        closed.send(true).unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(1), waiting).await.unwrap().unwrap().is_none());
+        assert!(channel.recv().await.is_none());
+        assert!(channel.wait_open().await.is_err(), "a previously open channel must stay closed");
+        peer.close();
+    }
+}

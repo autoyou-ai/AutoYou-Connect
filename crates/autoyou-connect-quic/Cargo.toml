@@ -1,0 +1,29 @@
+[package]
+name = "autoyou-connect-quic"
+description = "Direct RFC 9000 QUIC transport for AutoYou Connect built on noq with TLS 1.3 Ed25519 raw public keys."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+autoyou-connect-tls.workspace = true
+autoyou-connect-wire.workspace = true
+autoyou-connect-core.workspace = true
+thiserror.workspace = true
+noq.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+iroh-base.workspace = true
+data-encoding.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+autoyou-connect-auth.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

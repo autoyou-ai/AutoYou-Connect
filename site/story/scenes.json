@@ -1,0 +1,74 @@
+[
+  {
+    "id": "idea",
+    "seconds": 7,
+    "label": "BUILD LOCAL. SHARE THE WORKING APP.",
+    "title": "Build local.\nShare the\nworking app.",
+    "body": "Run a trusted web app locally.\nInvite people to open it through\ncompatible AutoYou software.",
+    "image": "creator-home.jpg",
+    "detail": "Actual Connect UI / isolated demo profiles"
+  },
+  {
+    "id": "host",
+    "seconds": 8,
+    "label": "01 / YOUR COMPUTER IS THE HOST",
+    "title": "Run it once.\nLet people\ntry it.",
+    "body": "The app stays on your computer.\nNormal peer sharing needs no cloud\napp deployment or public app domain.",
+    "image": "creator-home.jpg",
+    "detail": "No required app-hosting subscription. Other costs can apply."
+  },
+  {
+    "id": "invite",
+    "seconds": 7,
+    "label": "02 / INVITE PEOPLE YOU TRUST",
+    "title": "A private\ninvitation.\nA real connection.",
+    "body": "Share an invite privately.\nDefault: single-use, ten minutes.\nRevoke paired devices separately.",
+    "image": "creator-invite.jpg",
+    "detail": "Actual invite controls. This demo invitation is inactive."
+  },
+  {
+    "id": "open",
+    "seconds": 8,
+    "label": "03 / OPEN THE SHARED APP",
+    "title": "One connection.\nA working app.",
+    "body": "Your contact joins with compatible\nAutoYou software, then opens the app.\nNo project clone or app build.",
+    "image": "friend-apps.jpg",
+    "detail": "App origin settings and browser permissions can still matter."
+  },
+  {
+    "id": "play",
+    "seconds": 7,
+    "label": "04 / THE BROWSER IS THE STAGE",
+    "title": "Let someone\nplay what\nyou just built.",
+    "body": "Play a browser game you host.\nThis sample is single-player.\nIt is not native-game streaming.",
+    "image": "game-playing.jpg",
+    "detail": "Actual forwarded game / narrow Windows browser / looped excerpt"
+  },
+  {
+    "id": "together",
+    "seconds": 8,
+    "label": "05 / STAY IN THE SAME ROOM",
+    "title": "Try it.\nTalk about it.",
+    "body": "Chat and share files.\nCalls need support and permissions.\nAI uses your harness or AutoYou Server.",
+    "image": "friend-chat.jpg",
+    "detail": "Actual synthetic chat. No live call or AI session is depicted."
+  },
+  {
+    "id": "control",
+    "seconds": 7,
+    "label": "06 / MAKE ACCESS A CHOICE",
+    "title": "Choose the\naccess you give.",
+    "body": "Choose permissions. Revoke devices.\nOptional password and authenticator code.\nTransport features depend on the peer.",
+    "image": "device-permissions.jpg",
+    "detail": "Actual permission controls / security features are not a guarantee"
+  },
+  {
+    "id": "connect",
+    "seconds": 8,
+    "label": "AUTOYOU CONNECT / APACHE-2.0",
+    "title": "Build local.\nShare with\npeople you trust.",
+    "body": "No account for invite-based peers.\nDirect or encrypted relay, as needed.\nStart with Apache-2.0 Connect software.",
+    "image": null,
+    "detail": "Concept animation / paths and connection times vary"
+  }
+]

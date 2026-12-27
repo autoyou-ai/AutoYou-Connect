@@ -1,0 +1,71 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AutoYou Connect",
+  "version": "81.9.2",
+  "identifier": "me.autoyou.connect",
+  "build": {
+    "frontendDist": "../../crates/autoyou-connect-app/ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "AutoYou Connect",
+        "width": 1160,
+        "height": 760,
+        "minWidth": 420,
+        "minHeight": 540,
+        "center": true,
+        "visible": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:*; media-src 'self' blob: mediastream: http://127.0.0.1:* http://localhost:*; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "AutoYou Connect contributors",
+    "license": "Apache-2.0",
+    "licenseFile": "../../LICENSE",
+    "resources": {
+      "../../LICENSE": "LICENSE",
+      "../../NOTICE": "NOTICE",
+      "../../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
+      "../../vendor/dimpl/LICENSE-MIT.txt": "licenses/dimpl/LICENSE-MIT.txt",
+      "../../vendor/dimpl/LICENSE-APACHE.txt": "licenses/dimpl/LICENSE-APACHE.txt",
+      "../../docs/launch/dependencies.json": "licenses/dependencies.json"
+    },
+    "category": "Utility",
+    "shortDescription": "Private connections between your devices",
+    "longDescription": "Share apps, chat, send files and call between your devices and the people you invite. One invite link connects two devices. Everything you send between them is encrypted, and you do not need an account.",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "macOS": {
+      "entitlements": "entitlements.plist",
+      "minimumSystemVersion": "12.0"
+    },
+    "linux": {
+      "deb": { "depends": ["libayatana-appindicator3-1"] }
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": {
+        "installMode": "both",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "icons/installer-sidebar.bmp",
+        "headerImage": "icons/installer-header.bmp",
+        "uninstallerHeaderImage": "icons/installer-header.bmp"
+      }
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["autoyou-connect"] }
+    }
+  }
+}

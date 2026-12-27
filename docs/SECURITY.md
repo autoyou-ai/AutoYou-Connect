@@ -1,0 +1,83 @@
+# AutoYou Connect security model
+
+Connect follows zero-trust rules: no network position (LAN, VPN, loopback,
+relay) earns trust, every request is authenticated and authorised on its
+own, permissions are least-privilege and revocable, and nothing in the path
+needs to be trusted.
+
+## Properties
+
+| Rule | How Connect meets it |
+|---|---|
+| Strong device identity | One Ed25519 key per device. Both direct `noq` QUIC (`autoyou-connect-quic`) and Iroh (`autoyou-connect-iroh`) authenticate peers with RFC 7250 TLS 1.3 raw public keys and RFC 5705 exporter binding; WebRTC signs both DTLS fingerprints. |
+| No relay trusted for payload | The `autoyou-connect://` link names the host key (any `quic://` hint in the ticket is validated to name the identical host key). Relays and routers carry encrypted transport payloads and may observe connection metadata. Invite-delivery channels receive a bearer enrollment credential: deliver it privately and verify its source. Key pinning does not make an attacker-supplied invite trustworthy. |
+| Explicit enrollment | A device pairs only by redeeming a link secret (single-use by default, enforced against both wall-clock and monotonic `Instant` deadlines), plus the password and authenticator code when the host requires them, plus optional operator approval (`Approver`). |
+| Per-request authorization | Every frame is checked for the admitted generation, grant expiry and the lane's scope before it is parsed; envelopes also need their message-type scope (input control needs `control` in addition to `media`). |
+| Least privilege | Default scopes: chat, browser, files, media, peer. `control` (remote input) and `proxy` (internet through the host) are never default; the proxy additionally refuses loopback, private, CGNAT, link-local, NAT64 (`64:ff9b::`), 6to4 (`2002::`), Teredo (`2001:0::`), and discard (`100::`) destinations unless the operator enables LAN access. Only operator-registered services are reachable. |
+| Continuous verification | Optional password + code on every session (`--strict`); generations and authorization epochs advance monotonically even across re-pairing and are persisted before use, so a replayed or stale session is rejected; ping keeps liveness and RTT visible. |
+| Immediate revocation | Revoking a device or changing its scopes disconnects its live sessions at once; rotating the link secret retires every shared link. |
+| Bounded resources & key hygiene | End-to-end inbound byte permits (`OwnedSemaphorePermit` held until application dequeue), pre-admission frame/size budgets, per-lane payload limits checked before allocation, bounded reordering with FIFO tombstones, credit flow control, attempt limiting with exponential lockout, `Zeroizing` buffers on seeds/passwords/PBKDF2 keys, trusted-origin-only loopback CORS, and strict Tauri WebView CSP. |
+
+## Mapping to AutoYou security modes and tiers
+
+| Connect mode | AutoYou security mode | Notes |
+|---|---|---|
+| `invite` (default) | `normal` | Single-use, 10-minute link secret; key pinned afterwards. |
+| `link` | `normal` | Reusable link secret; rotate to revoke. |
+| `password` | `secure` | Argon2id (19 MiB, t=2) SCRAM-style mutual proof. |
+| `password_totp` | `secure_professional` | Plus RFC 6238 code, replay-protected, rate limited. |
+
+AutoYou's Security Tier A uses CPace because its pairing messages cross
+untrusted chat channels. Connect reaches the same guarantee differently: the
+password proof is sent only after the host's key (from the link) has been
+authenticated on the channel, and it is bound to that channel's exporter, so
+a network attacker never sees anything to guess against. The host stores a
+verifier, never the password.
+
+## The desktop app and spaces
+
+* **One process, two roles.** The app hosts and joins with the same device
+  key. Hosts it joined are reconnected automatically; a host that removed the
+  device is never retried (the UI asks for a new invite), and a deliberate
+  Disconnect is remembered.
+* **Spaces are relayed by their host.** Members' messages go to the host,
+  which names the sender itself and forwards to the others; a member cannot
+  claim another member's name. Members see each other's names only, never
+  each other's keys or addresses, and connect to nobody but the host.
+* **Links never act silently.** A clicked `autoyou-connect://connect` link opens the
+  Join dialog with a preview; joining needs a click. The app registers the
+  `autoyou` scheme only when no other app handles it, so it never takes the
+  AutoYou app's links.
+* **UI surfaces.** In the desktop app the UI talks to the engine over Tauri
+  IPC, with no local port. The loopback dashboard (CLI, Linux calls) binds
+  127.0.0.1 only, requires a per-run token kept in the URL fragment, rejects
+  non-loopback `Host` headers (DNS rebinding), and sends `no-store`,
+  `nosniff`, `no-referrer` and `DENY` framing headers. All user-supplied text
+  is inserted as text, never as HTML.
+* **Opening URLs.** The desktop app opens only loopback URLs (forwarded apps,
+  the Linux call page) in the system browser.
+
+## Shared agents
+
+- Nothing is shared by default, and pairing alone allows no agent. The owner
+  picks agents per device; six security and administration agents can never be
+  picked.
+- The owner sees the whole text of a request before approving it. Control and
+  text-direction characters are removed first. One approval runs one request once.
+- A device can have five requests waiting. Requests are limited to 4000 characters.
+- Tickets are signed with a key in `pap-signing.key` (owner-only file mode). A
+  changed or unsigned ticket is refused, and five wrong PINs end a ticket.
+- Agents run on the connected AutoYou server under its own sharing rules, so a
+  mistake here cannot give a device more than that server's owner allowed.
+
+## Known limits
+
+* Anyone holding a `link`-mode link can enrol until it is rotated: use
+  `password`/`password_totp` or an `Approver` for links that travel widely.
+* `identity.key` is a file protected by OS file permissions (owner-only on
+  Unix, the user profile on Windows). Sealing it with the OS keystore
+  (DPAPI, Keychain, Android Keystore) belongs in the platform adapters.
+* `public` mode uses Iroh's public relays to reach peers behind NAT; they
+  forward encrypted packets only. Use `direct` or your own relay to avoid them.
+* Dashboard calls use the browsers' WebRTC; with no ICE servers configured
+  only directly reachable addresses are tried.

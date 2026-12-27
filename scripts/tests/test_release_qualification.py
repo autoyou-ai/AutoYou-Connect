@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Release qualification rejects wrong architectures, altered payloads and mixed builds."""
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import struct
+import sys
+import tarfile
+import tempfile
+import unittest
+
+
+SPEC = importlib.util.spec_from_file_location("connect_release", Path(__file__).resolve().parents[1] / "release.py")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+release = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(release)
+
+
+def executable(kind: str, arm: bool) -> bytes:
+    header = bytearray(128)
+    if kind == "elf":
+        header[:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<H", header, 18, 183 if arm else 62)
+    elif kind == "pe":
+        header[:2] = b"MZ"
+        struct.pack_into("<I", header, 60, 64)
+        header[64:68] = b"PE\0\0"
+        struct.pack_into("<H", header, 68, 0xAA64 if arm else 0x8664)
+    else:
+        header[:4] = b"\xcf\xfa\xed\xfe"
+        struct.pack_into("<I", header, 4, 0x0100000C if arm else 0x01000007)
+    return bytes(header)
+
+
+class Qualification(unittest.TestCase):
+    def test_machine_headers_identify_all_six_native_targets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / "synthetic-binary"
+            for kind, os_name in [("elf", "linux"), ("pe", "windows"), ("macho", "macos")]:
+                for arm in [False, True]:
+                    binary.write_bytes(executable(kind, arm))
+                    self.assertEqual(release.binary_identity(binary), (os_name, "arm64" if arm else "x64"))
+            for broken in [b"", b"MZ" + bytes(126), bytes(128)]:
+                binary.write_bytes(broken)
+                with self.assertRaises(ValueError):
+                    release.binary_identity(binary)
+
+    def fixture(self, root: Path, target="x86_64-unknown-linux-gnu"):
+        artifact = root / "AutoYou-Connect-1.2.3-Ubuntu-x86_64.tar.gz"
+        binary = executable("elf", False)
+        binary_digest = hashlib.sha256(binary).hexdigest()
+        entries = {"autoyou-connect": binary, "autoyou-connect-desktop": binary}
+        entries.update({name: (release.ROOT / source).read_bytes() for name, source in release.release_payload.LEGAL.items()})
+        def tar_bytes(debian=False):
+            output = io.BytesIO()
+            with tarfile.open(fileobj=output, mode="w:gz") as archive:
+                for name, data in entries.items():
+                    prefix = ("usr/bin/" if name.startswith("autoyou-connect") else "usr/share/doc/autoyou-connect/") if debian else "AutoYou-Connect-1.2.3/"
+                    info = tarfile.TarInfo(prefix + name)
+                    info.size, info.mode = len(data), 0o755
+                    archive.addfile(info, io.BytesIO(data))
+            return output.getvalue()
+        artifact.write_bytes(tar_bytes())
+        deb = root / "AutoYou-Connect-1.2.3-Ubuntu-x86_64.deb"
+        data = tar_bytes(True)
+        header = f"{'data.tar.gz/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(data):<10}`\n".encode("ascii")
+        deb.write_bytes(b"!<arch>\n" + header + data + (b"\n" if len(data) % 2 else b""))
+        for primary in [artifact, deb]:
+            digest = hashlib.sha256(primary.read_bytes()).hexdigest()
+            primary.with_name(primary.name + ".sha256").write_text(digest + "  " + primary.name + "\n")
+            primary.with_name(primary.name + ".sbom.json").write_text(json.dumps({
+                "bomFormat": "CycloneDX", "specVersion": "1.6", "metadata": {"component": {
+                    "version": "1.2.3", "hashes": [{"alg": "SHA-256", "content": digest}]}}}))
+        receipt = {"schema_version": 1, "product": "AutoYou Connect", "version": "1.2.3", "revision": "b" * 40,
+                   "target": target, "binaries": {name: {"bytes": 128, "sha256": binary_digest} for name in ["cli", "desktop"]},
+                   "qualification": {"cli": {"result": "passed", "binary_sha256": binary_digest, "version": "autoyou-connect 1.2.3", "checks": sorted(release.CLI_CHECKS)},
+                                     "desktop_startup": {"result": "passed", "binary_sha256": binary_digest, "version": "1.2.3", "os": "linux", "ui_ready": True, "main_window": True}},
+                   "assets": [{"name": path.name, "bytes": path.stat().st_size, "sha256": release.sha256(path)} for path in sorted(root.iterdir())]}
+        path = root / "synthetic.receipt.json"
+        path.write_text(json.dumps(receipt))
+        return artifact, path, receipt
+
+    def test_exact_payload_and_matrix_qualify_but_replaced_bytes_do_not(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            artifact, _, _ = self.fixture(root)
+            result = release.verify_set(root, "b" * 40, {"x86_64-unknown-linux-gnu"}, "1.2.3")
+            self.assertEqual(result["result"], "passed")
+            artifact.write_bytes(b"Altered archive contents")
+            with self.assertRaises(ValueError):
+                release.verify_set(root, "b" * 40, {"x86_64-unknown-linux-gnu"}, "1.2.3")
+
+    def test_missing_target_wrong_revision_and_unqualified_files_stop_promotion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.fixture(root)
+            for targets, revision in [(set(release.TARGETS), "b" * 40), ({"x86_64-unknown-linux-gnu"}, "c" * 40), (set(), "b" * 40)]:
+                with self.assertRaises(ValueError):
+                    release.verify_set(root, revision, targets, "1.2.3")
+            (root / "identity.key").write_text("Synthetic state must not be distributed")
+            with self.assertRaises(ValueError):
+                release.verify_set(root, "b" * 40, {"x86_64-unknown-linux-gnu"}, "1.2.3")
+
+    def test_path_traversal_and_forged_startup_proof_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, path, receipt = self.fixture(root)
+            original = json.loads(json.dumps(receipt))
+            receipt["assets"][0]["name"] = "../synthetic.tar.gz"
+            path.write_text(json.dumps(receipt))
+            with self.assertRaises(ValueError):
+                release.verify_set(root, "b" * 40, {"x86_64-unknown-linux-gnu"}, "1.2.3")
+            original["qualification"]["desktop_startup"]["binary_sha256"] = "d" * 64
+            path.write_text(json.dumps(original))
+            with self.assertRaises(ValueError):
+                release.verify_set(root, "b" * 40, {"x86_64-unknown-linux-gnu"}, "1.2.3")
+
+    def test_missing_notices_or_different_inner_executable_stop_qualification(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            artifact, _, receipt = self.fixture(root)
+            release.verify_payloads(root, receipt)
+            receipt["binaries"]["desktop"]["sha256"] = "e" * 64
+            with self.assertRaisesRegex(ValueError, "packaged executable"):
+                release.verify_payloads(root, receipt)
+            receipt["binaries"]["desktop"]["sha256"] = receipt["binaries"]["cli"]["sha256"]
+            receipt["assets"] = [item for item in receipt["assets"] if not item["name"].endswith(".sbom.json")]
+            with self.assertRaisesRegex(ValueError, "checksum and SBOM"):
+                release.verify_payloads(root, receipt)
+
+
+if __name__ == "__main__":
+    unittest.main()

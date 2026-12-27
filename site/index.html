@@ -1,0 +1,83 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AutoYou Connect | Your localhost. Their browser.</title>
+  <meta name="description" content="Open-source peer connectivity for your local web app or browser game. Chat, send files and call over encrypted connections. No AutoYou account needed for invite-based pairing.">
+  <meta name="theme-color" content="#f5f1e8">
+  <link rel="canonical" href="https://www.autoyou.me/autoyou-connect/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Your localhost. Their browser. | AutoYou Connect">
+  <meta property="og:description" content="Build something on your computer. Let a friend use it in their browser. Private connections, without an AutoYou account.">
+  <meta property="og:image" content="https://www.autoyou.me/autoyou-connect/assets/localhost-hero.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/connect-icon.png" type="image/png">
+  <link rel="stylesheet" href="connect.css">
+  <script src="connect.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top wrap">
+    <a class="brand" href="#" aria-label="AutoYou Connect home"><img src="assets/connect-icon.png" width="36" height="36" alt=""><span>AutoYou <strong>Connect</strong></span></a>
+    <nav aria-label="Main navigation"><a href="#how">How it works</a><a href="#harnesses">For builders</a><a href="#trust">Privacy</a><a class="small-button" href="#start">Get Connect</a></nav>
+  </header>
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="headline">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span> LOCAL IDEAS. SHARED POSSIBILITIES.</p>
+        <h1 id="headline">Your localhost.<br><span>Their browser.</span></h1>
+        <p class="lead">That app you just built? Your friend can use it.<br class="wide"> That browser game? They can play it.</p>
+        <p class="hero-detail">Connect your computers over the internet, then open the shared app in a regular browser. Keep the app running on your own machine.</p>
+        <div class="actions"><a class="button primary" href="#start">Make a connection <span aria-hidden="true">+</span></a><a class="text-link" href="story/">Watch the real-app story</a></div>
+        <p class="micro">Both people run Connect. Invite-based connections need no AutoYou account.</p>
+      </div>
+      <figure class="hero-art"><img src="assets/localhost-hero.png" width="1536" height="1024" alt="Concept illustration of two computers sharing the same browser game over a violet connection."><figcaption>One local app. A whole new place to play.</figcaption></figure>
+    </section>
+    <div class="promise-bar wrap" aria-label="Connection features"><span>NO AUTOYOU ACCOUNT</span><span>END-TO-END ENCRYPTED TRANSPORT</span><span>PEER CONNECTIONS</span><span>OPEN SOURCE / APACHE-2.0</span></div>
+
+    <section class="section wrap" id="how" aria-labelledby="how-title">
+      <div class="section-head"><p class="eyebrow">01 / THE SHORT VERSION</p><h2 id="how-title">From "try this"<br>to actually trying it.</h2><p>No deployment project just to show a friend. Share the local web app you choose.</p></div>
+      <ol class="steps">
+        <li><span class="step-number" aria-hidden="true">1</span><h3>Run it locally.</h3><p>Start your web app or browser game, then add its localhost address in Connect's Sharing screen.</p><code>http://127.0.0.1:3000</code></li>
+        <li><span class="step-number" aria-hidden="true">2</span><h3>Invite one person.</h3><p>Send your Connect invite privately. Your friend joins in Connect. The default invite is single-use and expires after ten minutes.</p><span class="pill">An invite enrolls a device</span></li>
+        <li><span class="step-number" aria-hidden="true">3</span><h3>Open. Click. Play.</h3><p>They select your shared app and open its local forward in their browser. Keep both computers awake and Connect running.</p><span class="pill mint">Their browser. Your app.</span></li>
+      </ol>
+      <p class="footnote">Works with shared HTTP/HTTPS apps, WebSockets and browser games. Apps with fixed origins, redirects or special browser permissions may need configuration. This is app forwarding, not native game streaming.</p>
+    </section>
+
+    <section class="together" aria-labelledby="together-title">
+      <div class="wrap together-grid">
+        <figure><img src="assets/conversations.png" width="1536" height="1024" loading="lazy" alt="Concept illustration of two computers exchanging conversation bubbles over a private connection."></figure>
+        <div><p class="eyebrow">02 / STAY IN THE SAME ROOM</p><h2 id="together-title">A connection.<br>Not another account.</h2><p class="lead">The app is only the beginning.</p><p>Chat while you build. Send a file. Start a voice or video call. Invite-based connections work without an AutoYou account or a Connect subscription.</p><ul class="feature-list"><li>Chat and file transfers</li><li>Voice, video and screen sharing</li><li>Device permissions and revocation</li></ul><p class="footnote">Calls need camera/microphone permission and a supported web runtime. Linux calls open in the local browser dashboard. Internet access, relay operation and optional AI providers can have their own costs.</p></div>
+      </div>
+    </section>
+
+    <section class="section wrap" id="harnesses" aria-labelledby="harness-title">
+      <div class="section-head horizontal"><div><p class="eyebrow">FOR THE WAY YOU BUILD</p><h2 id="harness-title">Bring your harness.<br>Keep your model.</h2></div><p>Use Connect's CLI and local MCP adapter from a compatible coding harness. Local models and API providers stay in your harness, or in your connected AutoYou Server.</p></div>
+      <div class="harnesses" aria-label="MCP configuration examples"><span>Codex</span><span>Claude Code</span><span>Google Antigravity</span><span>OpenCode</span><span>Other stdio MCP clients</span></div>
+      <div class="terminal"><div class="terminal-top"><span>ONE LOCAL PROCESS. STANDARD MCP.</span><button type="button" class="copy" data-copy="mcp-command">Copy command</button></div><pre><code id="mcp-command">autoyou-connect mcp</code></pre><p>Ask your harness: "Share my app on port 3000 and make a private invite."</p></div>
+      <p class="footnote">MCP is available in this source checkout. Packaged downloads may lag. Setup examples follow each provider's MCP documentation; an example is not certification of every harness version. Connect does not include an AI model or collect your model API keys.</p>
+      <a class="text-link" href="https://github.com/autoyou-ai/AutoYou/blob/main/AutoYou-Connect/docs/HARNESSES.md">Harness setup and tool reference</a>
+    </section>
+
+    <section class="trust wrap" id="trust" aria-labelledby="trust-title">
+      <div><p class="eyebrow">PRIVACY, IN PLAIN LANGUAGE</p><h2 id="trust-title">Your app stays home.<br>Your choices stay yours.</h2><p>Connect encrypts traffic between its endpoints. Direct paths are used where the network permits; an encrypted relay path may be needed. A relay forwards traffic and can observe connection metadata.</p><p>Your friend receives the app content you share. Share only an app you trust, protect its sensitive features, and revoke devices when access should end. Expiring an invite does not remove a device that already paired.</p><a class="text-link" href="https://github.com/autoyou-ai/AutoYou/blob/main/AutoYou-Connect/docs/SECURITY.md">Read the security model</a></div>
+      <div class="truth-cards"><article><span class="truth-label">ACCOUNT-FREE PATH</span><h3>Invites, not sign-ups.</h3><p>Pair Connect peers without an AutoYou account. Optional Cloud Pair is a separate account-based service.</p></article><article><span class="truth-label">SELECTIVE SHARING</span><h3>One app at a time.</h3><p>Share the web origin you choose. Do not expose a developer console, secret files or an admin panel by accident.</p></article></div>
+    </section>
+
+    <section class="section wrap" id="start" aria-labelledby="start-title">
+      <div class="section-head"><p class="eyebrow">SMALL BEGINNING. REAL CONNECTION.</p><h2 id="start-title">Build it. Invite them.</h2><p>Start with a supported desktop, or build the CLI from source. Check the package's platform and signing notes before installing.</p></div>
+      <div class="platforms"><a href="https://www.autoyou.me/download.php?id=rust-connect-windows"><strong>Windows</strong><span>x64 desktop package</span></a><a href="https://www.autoyou.me/download.php?id=rust-connect-macos"><strong>macOS</strong><span>Apple Silicon package</span></a><a href="https://www.autoyou.me/download.php?id=rust-connect-linux"><strong>Linux</strong><span>Ubuntu x86_64 package</span></a><a href="https://github.com/autoyou-ai/AutoYou/tree/main/AutoYou-Connect"><strong>Source + CLI</strong><span>Build and inspect it</span></a></div>
+      <p class="footnote">Website package downloads currently require sign-in. Building and using invite-based connections does not. Mobile shells, FFI bindings and a Chrome companion exist in source; they are not a promise of desktop feature parity or support for every device.</p>
+      <details class="build"><summary>Try the localhost game from source</summary><p>With Python and a built <code>autoyou-connect</code> CLI on your PATH, run these from the repository root in separate terminals:</p><pre><code>python -m http.server 3000 --bind 127.0.0.1 --directory autoyou-website/autoyou-connect/demo
+autoyou-connect host --share game=http://127.0.0.1:3000</code></pre><p>Send the invite privately. Your friend joins with Connect and opens <strong>game</strong>. This sample runs separately in each browser; it is not a multiplayer server. Stop the host process when finished.</p></details>
+      <aside class="license-note"><strong>Open source, Apache-2.0.</strong> Use, modify and redistribute original Connect software, including commercially, under its license. Third-party components, campaign illustrations, trademarks and hosted services retain separate terms. Existing packages retain their accompanying license until rebuilt. <a href="LICENSE.txt">Read the license</a> and <a href="NOTICE.txt">notices</a>.</aside>
+    </section>
+    <section class="final-cta wrap"><p>Something good is running on your computer.</p><h2>Let someone in on it.</h2><a class="button primary" href="#how">See the three steps <span aria-hidden="true">+</span></a></section>
+  </main>
+  <footer class="wrap"><a class="brand" href="#"><img src="assets/connect-icon.png" width="28" height="28" alt=""><span>AutoYou Connect</span></a><p>Concept artwork, not application screenshots. No analytics or third-party scripts on this page.</p><a href="https://www.autoyou.me/">AutoYou home</a></footer>
+  <p id="copy-status" class="sr-only" role="status" aria-live="polite"></p>
+</body>
+</html>

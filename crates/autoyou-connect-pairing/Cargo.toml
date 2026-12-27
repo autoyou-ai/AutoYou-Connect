@@ -1,0 +1,51 @@
+[package]
+name = "autoyou-connect-pairing"
+description = "Pure-Rust AutoYou pairing protocol suite: CPace (cpace1), PAKE1 (pake1), Auto Pair, Local Pair, Telegram Link (Bot API 10.0), Cloud Pair, and Bluetooth Pair (BLE GATT) — both client and server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+autoyou-connect-tls.workspace = true
+autoyou-connect-wire.workspace = true
+autoyou-connect-auth.workspace = true
+autoyou-connect-webrtc.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+zeroize.workspace = true
+subtle.workspace = true
+ring.workspace = true
+aes.workspace = true
+cipher.workspace = true
+aes-gcm.workspace = true
+blake2.workspace = true
+chacha20poly1305.workspace = true
+curve25519-dalek.workspace = true
+x25519-dalek.workspace = true
+sha2.workspace = true
+sha2-11.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+uuid.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+webpki-roots = "1.0.12"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+btleplug.workspace = true
+ble-peripheral-rust.workspace = true
+
+[lints]
+workspace = true

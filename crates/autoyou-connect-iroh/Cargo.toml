@@ -1,0 +1,27 @@
+[package]
+name = "autoyou-connect-iroh"
+description = "AutoYou Connect over Iroh QUIC: direct, hole-punched or relayed, with no signaling server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+autoyou-connect-tls.workspace = true
+noq.workspace = true
+autoyou-connect-wire.workspace = true
+autoyou-connect-core.workspace = true
+iroh.workspace = true
+iroh-base.workspace = true
+iroh-tickets.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
