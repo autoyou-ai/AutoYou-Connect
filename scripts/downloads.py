@@ -142,7 +142,7 @@ Windows and macOS may warn you or block installation. Keep your system protectio
 2. Select **Invite someone** and send the link privately. The default invite works once within ten minutes.
 3. On the other computer, choose **Join**, paste the link and select **Connect**. Open the host's **Apps** tab and click **Open**.
 
-Keep the app and both copies of Connect running. Choose **Stop sharing** to take the app offline for your guest. To end their pairing, use **Devices > Remove device**. Sharing a web app does not grant desktop control.
+Keep the app and both copies of Connect running. Choose **Stop sharing** to take the app offline for your guest. To end their pairing, use **Devices > Permissions > Remove device**. Reset any reusable link they know too. Sharing a web app does not grant desktop control.
 
 <details>
 <summary>Portable versions and command-line tools</summary>

@@ -40,7 +40,8 @@ notarization. Your computer may warn you or block installation.
 ## Share your first app
 
 Suppose you're making a browser game. You can already play it at
-`http://127.0.0.1:3000`. Here's how a friend can try it.
+`http://127.0.0.1:3000`. [Watch the one-minute walkthrough](https://autoyou-ai.github.io/AutoYou-Connect/story/)
+or follow along with a friend.
 
 1. **On your computer**, choose **Share an app**. Enter `game` and the address
    above, then click **Share**. Use your own app's address if it differs.
@@ -53,13 +54,15 @@ Suppose you're making a browser game. You can already play it at
 <img src="site/assets/open-game.png" alt="The guest's Apps tab shows game with its Open button" width="615">
 
 **When you're done**, choose **Stop sharing** under **Sharing**. To prevent a
-paired device from reconnecting, go to **Devices** and choose **Remove device**.
-The invite expires on its own. The pairing lasts until you remove it.
+paired device from reconnecting, open **Devices**, choose **Permissions** next
+to its name, then **Remove device**. Reset any reusable link they know too.
+An expired invite does not end a pairing.
 
 <details>
 <summary>Try the included game if you don't have an app running</summary>
 
-With Git and Python 3 installed, run these commands on the host.
+[Play Local Rally](https://autoyou-ai.github.io/AutoYou-Connect/demo/) in your browser first.
+To share your own copy, run these commands on the host with Git and Python 3 installed.
 Use `python` in place of `python3` on Windows if needed.
 
 ```sh
