@@ -591,18 +591,18 @@
         { icon: 'link', title: 'Invite someone (link or QR code)', sub: '⌘I', run: openInvite },
         { icon: 'join', title: 'Join a device or server', sub: '⌘J', run: () => openJoin('') },
         { icon: 'agent', title: 'Personal Agents', sub: 'Share and approve', run: () => go('/agents') },
-        { icon: 'qr', title: 'Invite a device to your agents (QR code)', sub: 'Personal Agents', run: () => { agentsTab = 'offline'; go('/agents'); } },
+        S.role === 'client' ? null : { icon: 'qr', title: 'Invite a device to your agents (QR code)', sub: 'Personal Agents', run: () => { agentsTab = 'offline'; go('/agents'); } },
         { icon: 'shield', title: 'Pause all shared agents', sub: 'Safety', run: async () => {
           try { const r = await api('pap-kill-switch'); toast('Paused ' + plural(r.disabled_count || 0, 'shared agent') + '.'); refresh(true); }
           catch (e) { toast(e.message, { error: true }); }
         } },
         { icon: 'link', title: 'Ways to connect', sub: platform.store ? 'Telegram, Local, Auto, Bluetooth' : 'Telegram, Local, Auto, Cloud, Bluetooth', run: () => go('/pairing') },
-        { icon: 'apps', title: 'Share an app or your internet connection', sub: 'Sharing', run: () => { shareFocus = true; go('/sharing'); } },
+        S.role === 'client' ? null : { icon: 'apps', title: 'Share an app or your internet connection', sub: 'Sharing', run: () => { shareFocus = true; go('/sharing'); } },
         { icon: 'bolt', title: 'Role: Both (host and join)', sub: S.role === 'both' ? 'Active' : 'Switch', run: () => api('role', { role: 'both' }).then(() => refresh(true)) },
         { icon: 'server', title: 'Role: Host only', sub: S.role === 'host' ? 'Active' : 'Switch', run: () => api('role', { role: 'host' }).then(() => refresh(true)) },
         { icon: 'devices', title: 'Role: Join only', sub: S.role === 'client' ? 'Active' : 'Switch', run: () => api('role', { role: 'client' }).then(() => refresh(true)) },
         { icon: 'settings', title: 'Settings', sub: '⌘,', run: () => go('/settings') },
-      ];
+      ].filter(Boolean);
       let filtered = entries;
       let idx = 0;
       const draw = () => {
@@ -718,11 +718,11 @@
         S.role === 'client' ? null : button('Share an app', { kind: 'ghost', size: 'lg', iconName: 'apps', onclick: () => { shareFocus = true; go('/sharing'); } })),
       connectionMap(),
       activeTunnelsSection(),
-      h('div', { class: 'columns section' },
+      h('div', { class: S.role === 'client' ? 'section' : 'columns section' },
         h('div', {}, h('h2', { text: 'Connections' }),
           h('p', { class: 'muted', style: 'margin-bottom:12px', text: 'Devices, spaces and servers you connect with.' }),
           connectionList(items)),
-        h('div', {}, h('h2', { text: 'Shared from this device' }),
+        S.role === 'client' ? null : h('div', {}, h('h2', { text: 'Shared from this device' }),
           h('p', { class: 'muted', style: 'margin-bottom:12px', text: 'Apps your paired devices can open.' }),
           appList())),
     ]);
@@ -1922,24 +1922,30 @@
       roleSeg));
 
     const current = S.settings.network;
-    let choice = current === 'public' ? 'public' : current === 'direct' ? 'direct' : current === 'quic' ? 'quic' : 'relay';
+    const options = [['public', 'Anywhere'], ['direct', 'Same network'], ['quic', 'Direct only (advanced)'], ['relay', 'My own relay']];
+    // A temporary or command-line profile can be restricted to this computer.
+    // Only show that selection when active. It is not a custom relay address.
+    if (current === 'loopback') options.unshift(['loopback', 'This computer only']);
+    let choice = options.some(([id]) => id === current) ? current : 'relay';
     const relay = h('input', { class: 'input', placeholder: 'https://relay.example.com', value: choice === 'relay' ? current : '', 'aria-label': 'Relay address' });
     const desc = h('p', { class: 'muted', style: 'margin-top:8px' });
     const seg = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Network' });
     const netText = {
+      loopback: 'Invite links only work on this computer. Choose another setting to connect with other computers.',
       public: 'Devices connect directly when they can. When they can\'t, a relay passes along the encrypted data, which it cannot read.',
       direct: 'Invite links use no relay, so they usually work only on the same network or over a VPN. This does not change the other ways to connect.',
       quic: 'Devices connect straight to this one and no relay is used. This is lighter for the computer, but it only works on the same network, over a VPN, or when your router is set to let connections in.',
       relay: 'Uses a relay server you run yourself. It passes along the encrypted data, which it cannot read.',
     };
     const drawNet = () => {
-      seg.replaceChildren(...[['public', 'Anywhere'], ['direct', 'Same network'], ['quic', 'Direct only (advanced)'], ['relay', 'My own relay']].map(([value, label]) =>
+      seg.replaceChildren(...options.map(([value, label]) =>
         h('button', { type: 'button', 'aria-pressed': String(choice === value), onclick: () => { choice = value; drawNet(); } }, label)));
+      saveNet.disabled = choice === 'loopback';
       desc.textContent = netText[choice];
       relay.classList.toggle('hidden', choice !== 'relay');
     };
-    drawNet();
     const saveNet = button('Save', { kind: 'primary', size: 'sm' });
+    drawNet();
     const restartNote = h('div', { class: 'banner hidden', style: 'margin-top:12px' }, h('div', { class: 'body', text: 'Restart AutoYou Connect to use the new network setting.' }),
       platform.desktop ? button('Restart now', { kind: 'primary', size: 'sm', onclick: () => native('restart') }) : null);
     saveNet.onclick = () => busy(saveNet, async () => {

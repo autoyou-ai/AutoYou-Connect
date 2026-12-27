@@ -20,9 +20,7 @@ use crate::files::{
 use aes::Aes128;
 use aes::cipher::{BlockDecrypt, KeyInit, generic_array::GenericArray};
 use autoyou_connect::wire::{auth::b64, call::CallEvent, now_ms};
-use autoyou_connect_webrtc::{
-    DataChannelSpec, DtlsNegotiated, DtlsPolicy, IceServerSpec, RtcChannel, RtcMessage, RtcPeer, RtcPeerConfig,
-};
+use autoyou_connect_webrtc::{DataChannelSpec, DtlsNegotiated, IceServerSpec, RtcChannel, RtcMessage, RtcPeer, RtcPeerConfig};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD},
@@ -382,6 +380,16 @@ fn is_loopback_or_private_host(host: &str) -> bool {
         Ok(IpAddr::V6(v6)) => v6.is_loopback(),
         Err(_) => false,
     }
+}
+
+/// The signaling address need not be an ICE candidate. A server on this
+/// computer may only advertise its interface addresses. Use normal host
+/// gathering (including loopback), without contacting STUN or TURN for it.
+fn server_rtc_config(host: &str, mut ice_servers: Vec<IceServerSpec>) -> RtcPeerConfig {
+    if host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|addr| addr.is_loopback()) {
+        ice_servers.clear();
+    }
+    RtcPeerConfig { ice_servers, ..RtcPeerConfig::default() }
 }
 
 struct ParsedUrl {
@@ -856,12 +864,7 @@ impl ServerSession {
         }
 
         let parsed_host = parse_http_url(&base_url).ok().map(|u| u.host).unwrap_or_default();
-        let udp_addrs = if parsed_host == "127.0.0.1" || parsed_host.eq_ignore_ascii_case("localhost") {
-            vec!["127.0.0.1:0".to_string()]
-        } else {
-            vec!["0.0.0.0:0".to_string()]
-        };
-        let rtc_cfg = RtcPeerConfig { ice_servers, udp_addrs, dtls_policy: DtlsPolicy::AutoPrefer13 };
+        let rtc_cfg = server_rtc_config(&parsed_host, ice_servers);
         let (peer, local_sdp) =
             RtcPeer::create_offer(&rtc_cfg, &[DataChannelSpec::reliable(CHAT_CHANNEL_LABEL)]).await.map_err(|e| {
                 let message = "This device couldn't get ready to connect. Check your network connection, then try again.";
@@ -3050,6 +3053,21 @@ mod tests {
     use super::*;
     use aes::Aes128;
     use aes::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
+
+    #[test]
+    fn local_server_addresses_do_not_restrict_ice_to_the_signaling_socket() {
+        let helper = || IceServerSpec {
+            urls: vec!["stun:stun.example.org:3478".into()],
+            username: String::new(),
+            credential: String::new(),
+        };
+        for host in ["127.0.0.1", "127.0.0.2", "LOCALHOST", "::1"] {
+            let cfg = server_rtc_config(host, vec![helper()]);
+            assert_eq!(cfg.udp_addrs, ["0.0.0.0:0"]);
+            assert!(cfg.ice_servers.is_empty());
+        }
+        assert_eq!(server_rtc_config("server.example.org", vec![helper()]).ice_servers.len(), 1);
+    }
 
     #[tokio::test]
     async fn silent_peer_times_out_even_when_its_transport_stays_open() {
