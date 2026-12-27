@@ -41,7 +41,7 @@ pub const PEER_INVITATION_CLOCK_SKEW_SECONDS: i64 = 60;
 pub const PEER_MAX_SIGNALING_BYTES: usize = 1024 * 1024;
 pub const PEER_MAX_ENVELOPE_BYTES: usize = 512 * 1024;
 pub const PEER_TRANSFER_LINK_MAX_BYTES: usize = 64 * 1024;
-pub const PEER_HANDSHAKE_WAIT_SECONDS: u64 = 180;
+pub const PEER_HANDSHAKE_WAIT_SECONDS: u64 = autoyou_connect_webrtc::rtc_peer::PEER_LINK_WAIT.as_secs();
 
 pub const COMMAND_OFFER: &str = "/peerpair";
 pub const COMMAND_ANSWER: &str = "/peerpair_answer";
@@ -896,7 +896,8 @@ impl PeerLinkEngine {
             dtls_policy: DtlsPolicy::AutoPrefer13,
         };
 
-        let (peer, answer_sdp) = RtcPeer::accept_offer(&rtc_cfg, &offer.offer.sdp).await.map_err(PeerLinkError::WebRtc)?;
+        let (peer, answer_sdp) =
+            RtcPeer::accept_peer_link_offer(&rtc_cfg, &offer.offer.sdp).await.map_err(PeerLinkError::WebRtc)?;
         let peer = Arc::new(peer);
 
         for cand in &offer.candidates {
@@ -1010,7 +1011,7 @@ impl PeerLinkEngine {
             udp_addrs: if loopback_only { vec!["127.0.0.1:0".into()] } else { vec!["0.0.0.0:0".into()] },
             dtls_policy: DtlsPolicy::AutoPrefer13,
         };
-        let (peer, offer_sdp) = RtcPeer::create_offer(&rtc_cfg, &[DataChannelSpec::reliable(CHAT_CHANNEL_LABEL)])
+        let (peer, offer_sdp) = RtcPeer::create_peer_link_offer(&rtc_cfg, &[DataChannelSpec::reliable(CHAT_CHANNEL_LABEL)])
             .await
             .map_err(PeerLinkError::WebRtc)?;
         let peer = Arc::new(peer);
@@ -1207,6 +1208,16 @@ mod tests {
 
     #[tokio::test]
     async fn peer_link_end_to_end_webrtc_dtls13_loopback() {
+        round_trip(Duration::ZERO).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "real 45-second copy and paste delay, exercised in Linux CI"]
+    async fn peer_link_delayed_manual_reply() {
+        round_trip(Duration::from_secs(45)).await;
+    }
+
+    async fn round_trip(reply_delay: Duration) {
         let host_engine = PeerLinkEngine::new();
         let (tx, mut rx) = mpsc::channel(4);
 
@@ -1226,6 +1237,9 @@ mod tests {
             Err(PeerLinkError::ReplayedInvitation)
         ));
 
+        if !reply_delay.is_zero() {
+            tokio::time::sleep(reply_delay).await;
+        }
         let client_res = PeerLinkEngine::complete_answer(&answer_url, created.pending, Duration::from_secs(15))
             .await
             .expect("complete answer");

@@ -21,7 +21,7 @@ use sha2_11::Sha256;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use str0m_proto::crypto::dtls::{DtlsCert, DtlsImplError, DtlsInstance, DtlsOutput, DtlsProvider, ProtocolVersion};
 use str0m_proto::crypto::{
     AeadAes128Gcm, AeadAes128GcmCipher, AeadAes256Gcm, AeadAes256GcmCipher, Aes128CmSha1_80Cipher, CryptoError, CryptoProvider,
@@ -235,26 +235,36 @@ pub fn generate_dtls_certificate() -> Option<DtlsCert> {
 /// Pure-Rust `str0m` crypto provider with `dimpl` DTLS 1.3 + DTLS 1.2 support.
 pub fn crypto_provider() -> Arc<CryptoProvider> {
     static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
-    PROVIDER
-        .get_or_init(|| {
-            static SRTP: PureRustSrtpProvider = PureRustSrtpProvider;
-            static SHA1_HMAC: PureRustSha1HmacProvider = PureRustSha1HmacProvider;
-            static SHA1: PureRustSha1Provider = PureRustSha1Provider;
-            static SHA256: PureRustSha256Provider = PureRustSha256Provider;
-            static DTLS: AutoYouDtlsProvider = AutoYouDtlsProvider;
-            Arc::new(CryptoProvider {
-                srtp_provider: &SRTP,
-                sha1_hmac_provider: &SHA1_HMAC,
-                sha1_provider: &SHA1,
-                sha256_provider: &SHA256,
-                dtls_provider: &DTLS,
-            })
-        })
-        .clone()
+    static DTLS: AutoYouDtlsProvider = AutoYouDtlsProvider { handshake_timeout: None };
+    PROVIDER.get_or_init(|| provider(&DTLS)).clone()
+}
+
+/// Peer Link waits while a person carries the reply back to the first device.
+/// The library's default 40 seconds can expire before the answer arrives.
+pub(crate) fn peer_link_provider() -> Arc<CryptoProvider> {
+    static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
+    static DTLS: AutoYouDtlsProvider = AutoYouDtlsProvider { handshake_timeout: Some(crate::rtc_peer::PEER_LINK_WAIT) };
+    PROVIDER.get_or_init(|| provider(&DTLS)).clone()
+}
+
+fn provider(dtls: &'static AutoYouDtlsProvider) -> Arc<CryptoProvider> {
+    static SRTP: PureRustSrtpProvider = PureRustSrtpProvider;
+    static SHA1_HMAC: PureRustSha1HmacProvider = PureRustSha1HmacProvider;
+    static SHA1: PureRustSha1Provider = PureRustSha1Provider;
+    static SHA256: PureRustSha256Provider = PureRustSha256Provider;
+    Arc::new(CryptoProvider {
+        srtp_provider: &SRTP,
+        sha1_hmac_provider: &SHA1_HMAC,
+        sha1_provider: &SHA1,
+        sha256_provider: &SHA256,
+        dtls_provider: dtls,
+    })
 }
 
 #[derive(Debug)]
-struct AutoYouDtlsProvider;
+struct AutoYouDtlsProvider {
+    handshake_timeout: Option<Duration>,
+}
 
 impl DtlsProvider for AutoYouDtlsProvider {
     fn generate_certificate(&self) -> Option<DtlsCert> {
@@ -273,6 +283,9 @@ impl DtlsProvider for AutoYouDtlsProvider {
 
         let dimpl_cert = dimpl::DtlsCertificate { certificate: cert.certificate.clone(), private_key: cert.private_key.clone() };
         let mut builder = dimpl::Config::builder().use_server_cookie(false);
+        if let Some(timeout) = self.handshake_timeout {
+            builder = builder.handshake_timeout(timeout);
+        }
         if let Some(mtu) = mtu {
             builder = builder.mtu(mtu);
         }

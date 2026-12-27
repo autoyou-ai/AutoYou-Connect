@@ -21,12 +21,15 @@ use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
+use str0m_proto::crypto::CryptoProvider;
 use tokio::net::UdpSocket;
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 const STUN_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 const TURN_ALLOC_TIMEOUT: Duration = Duration::from_millis(2000);
 const TURN_REFRESH_INTERVAL: Duration = Duration::from_secs(240);
+/// Shared by the manual Peer Link signaling and transport deadlines.
+pub const PEER_LINK_WAIT: Duration = Duration::from_secs(180);
 /// Keep newly-created manual copy/paste WebRTC handshakes (Peer Link / Auto Pair)
 /// alive long enough for a person to paste the answer back on the other device.
 const HANDSHAKE_ICE_GRACE: Duration = Duration::from_secs(120);
@@ -275,10 +278,25 @@ impl RtcPeer {
         channels: &[DataChannelSpec],
         tracks: &[MediaTrackSpec],
     ) -> Result<(Self, String, Vec<Mid>), String> {
+        Self::offer(config, channels, tracks, crypto_provider()).await
+    }
+
+    /// Start the outgoing half of a manually exchanged Peer Link.
+    pub async fn create_peer_link_offer(config: &RtcPeerConfig, channels: &[DataChannelSpec]) -> Result<(Self, String), String> {
+        let (peer, sdp, _) = Self::offer(config, channels, &[], crate::crypto::peer_link_provider()).await?;
+        Ok((peer, sdp))
+    }
+
+    async fn offer(
+        config: &RtcPeerConfig,
+        channels: &[DataChannelSpec],
+        tracks: &[MediaTrackSpec],
+        provider: Arc<CryptoProvider>,
+    ) -> Result<(Self, String, Vec<Mid>), String> {
         if tracks.len() > 8 {
             return Err("Too many native media tracks".into());
         }
-        let (mut rtc, socket, turn, local_candidates, tracker) = init_rtc(config, !tracks.is_empty()).await?;
+        let (mut rtc, socket, turn, local_candidates, tracker) = init_rtc(config, !tracks.is_empty(), provider).await?;
         let mut sdp_api = rtc.sdp_api();
         let mids: Vec<Mid> =
             tracks.iter().map(|track| sdp_api.add_media(track.kind, track.direction, None, None, None)).collect();
@@ -296,6 +314,15 @@ impl RtcPeer {
     /// Accept a remote SDP Offer, generate the SDP Answer with local + STUN/TURN candidates,
     /// and start the background `str0m` DTLS 1.3 driver task.
     pub async fn accept_offer(config: &RtcPeerConfig, offer_sdp: &str) -> Result<(Self, String), String> {
+        Self::answer(config, offer_sdp, crypto_provider()).await
+    }
+
+    /// Use the same manual reply window on the answering device.
+    pub async fn accept_peer_link_offer(config: &RtcPeerConfig, offer_sdp: &str) -> Result<(Self, String), String> {
+        Self::answer(config, offer_sdp, crate::crypto::peer_link_provider()).await
+    }
+
+    async fn answer(config: &RtcPeerConfig, offer_sdp: &str, provider: Arc<CryptoProvider>) -> Result<(Self, String), String> {
         if offer_sdp.len() > 256 * 1024
             || offer_sdp.lines().filter(|line| line.starts_with("m=audio ") || line.starts_with("m=video ")).count() > 8
         {
@@ -303,7 +330,7 @@ impl RtcPeer {
         }
         let offer = SdpOffer::from_sdp_string(offer_sdp).map_err(|e| format!("invalid offer SDP: {e}"))?;
         let has_media = offer_sdp.lines().any(|line| line.starts_with("m=audio ") || line.starts_with("m=video "));
-        let (mut rtc, socket, turn, local_candidates, tracker) = init_rtc(config, has_media).await?;
+        let (mut rtc, socket, turn, local_candidates, tracker) = init_rtc(config, has_media, provider).await?;
         let answer = rtc.sdp_api().accept_offer(offer).map_err(|e| format!("accept_offer failed: {e}"))?;
         let sdp = answer.to_sdp_string();
         let peer = spawn_driver(rtc, socket, turn, local_candidates, tracker, None, Vec::new());
@@ -455,6 +482,7 @@ impl RtcPeer {
 async fn init_rtc(
     config: &RtcPeerConfig,
     media: bool,
+    provider: Arc<CryptoProvider>,
 ) -> Result<(Rtc, UdpSocket, Option<TurnAllocation>, Vec<String>, DtlsVersionTracker), String> {
     let loopback_only = config.is_loopback_only();
     let bind_addr = if loopback_only {
@@ -469,7 +497,7 @@ async fn init_rtc(
     let tracker = DtlsVersionTracker::register(&cert);
     let now = Instant::now();
     let mut rtc_cfg = RtcConfig::new()
-        .set_crypto_provider(crypto_provider())
+        .set_crypto_provider(provider)
         .set_dtls_cert(cert)
         .set_dtls_version(config.dtls_policy.to_str0m())
         .set_fingerprint_verification(true)

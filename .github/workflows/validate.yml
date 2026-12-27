@@ -28,6 +28,11 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: '1.91.0'
         run: python scripts/validate.py
+      - name: Check a delayed Peer Link reply over loopback
+        if: runner.os == 'Linux'
+        env:
+          RUSTUP_TOOLCHAIN: '1.91.0'
+        run: AUTOYOU_TEST_ROOT="$(mktemp -d)" cargo test --locked -p autoyou-connect-pairing --lib peer_link_delayed_manual_reply -- --ignored
       - name: Check desktop control and system audio with virtual devices
         if: runner.os == 'Linux'
         env:
