@@ -97,6 +97,14 @@ impl Packetizer {
     }
 }
 
+// WASAPI can report a gap and immediately deliver the next loopback packet.
+// A missed buffer is recoverable. Keep failures such as device loss terminal.
+fn stream_error(cancel: &AtomicBool, error: cpal::Error) {
+    if error.kind() != cpal::ErrorKind::Xrun {
+        cancel.store(true, Ordering::Release);
+    }
+}
+
 // The audio callback never waits for the network and keeps at most 100 ms queued.
 pub fn record(cancel: Arc<AtomicBool>) -> Result<(Stream, Receiver<Packet>), String> {
     let (device, config) = monitor()?;
@@ -109,7 +117,7 @@ pub fn record(cancel: Arc<AtomicBool>) -> Result<(Stream, Receiver<Packet>), Str
         .build_input_stream(
             config,
             move |data: &[f32], _| packetizer.push(data, channels, rate, &tx),
-            move |_| cancel.store(true, Ordering::Release),
+            move |error| stream_error(&cancel, error),
             Some(std::time::Duration::from_secs(2)),
         )
         .map_err(|_| "System audio capture failed. Check output format and permissions.")?;
@@ -145,7 +153,7 @@ pub fn play(cancel: Arc<AtomicBool>) -> Result<(Stream, SyncSender<Packet>), Str
                     phase %= rate;
                 }
             },
-            move |_| cancel.store(true, Ordering::Release),
+            move |error| stream_error(&cancel, error),
             Some(std::time::Duration::from_secs(2)),
         )
         .map_err(|_| "Could not open the audio output")?;
@@ -163,6 +171,18 @@ pub fn from_pcm(data: &[u8]) -> Option<Packet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missed_audio_buffer_preserves_the_share_but_device_loss_ends_it() {
+        let cancel = AtomicBool::new(false);
+        stream_error(&cancel, cpal::ErrorKind::Xrun.into());
+        assert!(!cancel.load(Ordering::Acquire));
+        stream_error(&cancel, cpal::ErrorKind::DeviceNotAvailable.into());
+        assert!(cancel.load(Ordering::Acquire));
+        stream_error(&cancel, cpal::ErrorKind::Xrun.into());
+        assert!(cancel.load(Ordering::Acquire));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "Run scripts/test_desktop_audio.sh with a private null sink"]
