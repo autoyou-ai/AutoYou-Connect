@@ -30,9 +30,26 @@ def check_remote_assets(document: dict, files: dict[str, Path]) -> set[str]:
             raise ValueError("The release contains an unexpected or duplicate asset")
         path = files[name]
         if asset.get("size") != path.stat().st_size or asset.get("digest") != "sha256:" + release.sha256(path):
-            raise ValueError("Remote release asset does not match the qualified bytes")
+            raise ValueError("Remote release asset does not match the qualified bytes: " + name)
         found.add(name)
     return found
+
+
+def release_for_tag(repository: str, tag: str):
+    current = api(f"repos/{repository}/releases/tags/{tag}", missing_ok=True)
+    if current is not None:
+        return current
+    # The tag endpoint returns published releases. Authenticated listing also
+    # includes drafts, which must be resumed by ID without creating a duplicate.
+    matches = []
+    for page in range(1, 21):
+        documents = api(f"repos/{repository}/releases?per_page=100&page={page}")
+        matches.extend(document for document in documents if document.get("tag_name") == tag)
+        if len(documents) < 100:
+            if len(matches) > 1:
+                raise ValueError("Multiple releases use the expected tag")
+            return matches[0] if matches else None
+    raise ValueError("Release listing exceeds the bounded draft lookup")
 
 
 def release_notes(directory: Path, repository: str, tag: str) -> str:
@@ -98,20 +115,20 @@ def publish(directory: Path, revision: str, repository: str):
             obj = api(f"repos/{repository}/git/tags/{obj['sha']}")["object"]
         if obj["type"] != "commit" or obj["sha"] != revision:
             raise ValueError("The release tag points to a different source revision")
-    current = api(f"repos/{repository}/releases/tags/{tag}", missing_ok=True)
+    current = release_for_tag(repository, tag)
     if current is not None and not current.get("draft"):
         raise ValueError("This release is already published; existing releases are not replaced")
     with tempfile.TemporaryDirectory(prefix="ayc-publish-") as temporary:
         temporary = Path(temporary)
         inventory = temporary / "QUALIFICATION.json"
-        inventory.write_text(json.dumps(qualification, indent=2) + "\n", encoding="utf-8")
+        inventory.write_text(json.dumps(qualification, indent=2) + "\n", encoding="utf-8", newline="\n")
         files = {path.name: path for path in directory.iterdir()}
         files[inventory.name] = inventory
         sums = temporary / "SHA256SUMS"
-        sums.write_text("".join(release.sha256(path) + "  " + name + "\n" for name, path in sorted(files.items())), encoding="utf-8")
+        sums.write_text("".join(release.sha256(path) + "  " + name + "\n" for name, path in sorted(files.items())), encoding="utf-8", newline="\n")
         files[sums.name] = sums
         notes = temporary / "notes.md"
-        notes.write_text(release_notes(directory, repository, tag), encoding="utf-8")
+        notes.write_text(release_notes(directory, repository, tag), encoding="utf-8", newline="\n")
         if current is not None:
             present = check_remote_assets(current, files)
         else:
@@ -121,14 +138,18 @@ def publish(directory: Path, revision: str, repository: str):
         if current is None:
             subprocess.run(["gh", "release", "create", tag, "--repo", repository, "--verify-tag", "--draft",
                             "--title", "AutoYou Connect " + source_version, "--notes-file", str(notes)], check=True)
+            current = release_for_tag(repository, tag)
+        if current is None or current.get("tag_name") != tag or not current.get("draft"):
+            raise ValueError("GitHub did not return the expected draft release")
+        release_id = current["id"]
         missing = [str(path) for name, path in sorted(files.items()) if name not in present]
         if missing:
             subprocess.run(["gh", "release", "upload", tag, "--repo", repository, *missing], check=True)
-        staged = api(f"repos/{repository}/releases/tags/{tag}")
+        staged = api(f"repos/{repository}/releases/{release_id}")
         if check_remote_assets(staged, files) != set(files):
             raise ValueError("Not every qualified asset reached the draft release")
-        subprocess.run(["gh", "release", "edit", tag, "--repo", repository, "--draft=false", "--latest"], check=True)
-        published = api(f"repos/{repository}/releases/tags/{tag}")
+        api(f"repos/{repository}/releases/{release_id}", "-X", "PATCH", "-F", "draft=false", "-f", "make_latest=true")
+        published = api(f"repos/{repository}/releases/{release_id}")
         if published.get("draft") or not published.get("published_at") or check_remote_assets(published, files) != set(files):
             raise ValueError("GitHub did not confirm the complete published release")
         return published["html_url"]
