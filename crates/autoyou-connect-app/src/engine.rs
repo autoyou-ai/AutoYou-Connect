@@ -30,7 +30,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -211,8 +211,6 @@ pub struct Engine {
     incoming_paired_rx: Mutex<Option<mpsc::Receiver<IncomingPairedSession>>>,
     /// PAP requests waiting for an answer, each with the only peer or server that may give it.
     pap_waiters: Mutex<HashMap<String, (String, tokio::sync::oneshot::Sender<Value>)>>,
-    /// Connected servers that said they run shared agents for this device.
-    pap_servers: Mutex<BTreeSet<String>>,
     settings: Mutex<UiSettings>,
     sessions: Mutex<BTreeMap<u64, Live>>,
     servers: Mutex<BTreeMap<String, SavedServer>>,
@@ -270,7 +268,6 @@ impl Engine {
             pap,
             incoming_paired_rx: Mutex::new(Some(incoming_rx)),
             pap_waiters: Mutex::new(HashMap::new()),
-            pap_servers: Mutex::new(BTreeSet::new()),
             settings: Mutex::new(settings),
             sessions: Mutex::new(BTreeMap::new()),
             servers: Mutex::new(servers),
@@ -556,7 +553,7 @@ impl Engine {
             });
         }
         if self.pap.is_enabled() {
-            let bind_env = self.build_pap_offline_bind_envelope("pap_offline_bind");
+            let bind_env = self.build_pap_offline_bind_envelope("pap_offline_bind", &remote);
             let p_bind = peer.clone();
             tokio::spawn(async move {
                 let _ = p_bind.send_envelope(&bind_env).await;
@@ -779,7 +776,7 @@ impl Engine {
         }
     }
 
-    fn build_pap_offline_bind_envelope(&self, event_name: &str) -> Envelope {
+    fn build_pap_offline_bind_envelope(&self, event_name: &str, remote: &str) -> Envelope {
         Envelope::new(
             MessageType::PeerControl,
             json!({
@@ -788,20 +785,16 @@ impl Engine {
                 "poppy_version": autoyou_connect::wire::pap::PAP_PROTOCOL_VERSION,
                 "peer_name": self.my_name(),
                 "host_fingerprint": self.pap.host_fingerprint(),
-                "shared_agents": self.pap.shared_agent_summaries(),
+                "shared_agents": self.pap.for_peer(remote),
             }),
         )
     }
 
     /// Push fresh shared-agent capabilities to every live Connect peer after policy changes.
     pub fn broadcast_pap_offline_bind(&self) {
-        if !self.pap.is_enabled() {
-            return;
-        }
-        let env = self.build_pap_offline_bind_envelope("pap_offline_bind");
-        let peers: Vec<_> = lock(&self.sessions).values().map(|live| live.peer.clone()).collect();
-        for peer in peers {
-            let msg = env.clone();
+        let peers: Vec<_> = lock(&self.sessions).values().map(|live| (live.remote.clone(), live.peer.clone())).collect();
+        for (remote, peer) in peers {
+            let msg = self.build_pap_offline_bind_envelope("pap_offline_bind", &remote);
             tokio::spawn(async move {
                 let _ = peer.send_envelope(&msg).await;
             });
@@ -810,7 +803,9 @@ impl Engine {
 
     /// Name this device to a server, so its owner can choose which agents the device may use.
     async fn bind_pap_to_server(&self, server: &ServerSession) {
-        lock(&self.pap_servers).remove(&server.id);
+        if self.pap.set_offers(&server.id, &[]) {
+            self.broadcast_pap_offline_bind();
+        }
         self.send_pap_server_bind(server).await;
     }
 
@@ -870,7 +865,9 @@ impl Engine {
     /// Give up on everything a closed connection still had to answer.
     fn pap_connection_closed(&self, source: &str) {
         lock(&self.pap_waiters).retain(|_, (expected, _)| expected != source);
-        lock(&self.pap_servers).remove(source);
+        if self.pap.set_offers(source, &[]) {
+            self.broadcast_pap_offline_bind();
+        }
     }
 
     async fn pap_wait(
@@ -890,11 +887,10 @@ impl Engine {
     }
 
     /// Connected servers that can run shared agents for this device.
-    fn pap_agent_servers(&self) -> Vec<(String, Arc<ServerSession>)> {
-        let ready = lock(&self.pap_servers);
+    fn pap_agent_servers(&self, agent: &str) -> Vec<(String, Arc<ServerSession>)> {
         lock(&self.live_servers)
             .iter()
-            .filter(|(id, _)| ready.contains(*id))
+            .filter(|(id, _)| self.pap.offers(id, agent))
             .map(|(id, l)| (id.clone(), l.server.clone()))
             .collect()
     }
@@ -903,7 +899,13 @@ impl Engine {
     async fn run_pap_agent(&self, run: &PermittedRun, peer_name: &str) -> (u16, Value) {
         let mut answer =
             (503, json!({"error": "agent_unavailable", "message": "No connected AutoYou server could run this agent."}));
-        for (server_id, server) in self.pap_agent_servers() {
+        if run.agent_name == crate::local_model::NAME {
+            return match self.pap.ask_model(&run.prompt, Some(&run.peer_id)).await {
+                Ok(text) => (200, json!({"text":text})),
+                Err(e) => (503, json!({"error":e.code,"message":"Local AI did not answer. Ask the owner to check their model."})),
+            };
+        }
+        for (server_id, server) in self.pap_agent_servers(&run.agent_name) {
             let (request_id, rx) = self.pap_waiter(&server_id);
             let request = json!({
                 "request_id": request_id,
@@ -986,8 +988,15 @@ impl Engine {
             return;
         }
         if event_name == "pap_offline_bound" {
-            let added_server = payload["agent_invoke"] == true && lock(&self.pap_servers).insert(source_id.to_string());
-            let shared = payload.get("shared_agents").and_then(Value::as_array).cloned().unwrap_or_default();
+            let shared = if payload["agent_invoke"] == true {
+                payload["shared_agents"].as_array().cloned().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let added_server = self.pap.set_offers(source_id, &shared);
+            if added_server {
+                self.broadcast_pap_offline_bind();
+            }
             let host_name = lock(&self.servers).get(source_id).map(|s| s.name.clone()).unwrap_or_else(|| source_id.to_string());
             let changed = self.pap.record_peer_binding(source_id, &host_name, "webrtc-dtls13-pq", shared);
             if added_server || changed {
@@ -1164,7 +1173,7 @@ impl Engine {
                     && self.pap.is_enabled()
                     && let Some((_, peer)) = self.session_for(remote)
                 {
-                    let ack = self.build_pap_offline_bind_envelope("pap_offline_bind_ack");
+                    let ack = self.build_pap_offline_bind_envelope("pap_offline_bind_ack", remote);
                     tokio::spawn(async move {
                         let _ = peer.send_envelope(&ack).await;
                     });
@@ -1205,7 +1214,11 @@ impl Engine {
                     &intent,
                     &action,
                     approval_id.as_deref(),
-                    !self.pap_agent_servers().is_empty(),
+                    if agent_name.trim().eq_ignore_ascii_case(crate::local_model::NAME) {
+                        self.pap.local_model().is_some()
+                    } else {
+                        !self.pap_agent_servers(&agent_name.trim().to_ascii_lowercase()).is_empty()
+                    },
                 );
                 let reply_payload = match outcome {
                     InvokeEvalOutcome::Allowed(run) => {
@@ -1267,7 +1280,10 @@ impl Engine {
                     )
                 };
                 let mut reply = match outcome {
-                    Ok(rec) => json!({"paired": true, "allowed_agents": rec.allowed_agents}),
+                    Ok(rec) => {
+                        self.broadcast_pap_offline_bind();
+                        json!({"paired": true, "allowed_agents": rec.allowed_agents})
+                    }
                     Err(error) => json!({"paired": false, "error": error.code, "message": error.message}),
                 };
                 reply["event"] = json!("pap_ticket_result");
@@ -2222,6 +2238,7 @@ impl Engine {
             if let Some(live) = lock(&self.live_servers).remove(host) {
                 live.server.close("disconnected by the user");
             }
+            self.pap_connection_closed(host);
             lock(&self.statuses)
                 .insert(host.to_string(), HostStatus { status: "paused", attempt: 0, next_at: Instant::now(), error: None });
             self.emit(json!({"type": "state"}));

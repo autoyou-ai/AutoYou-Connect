@@ -1,28 +1,18 @@
 // Copyright (c) 2026 OpenStorey LLC. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Personal Agent Protocol (Poppy v1.0) offline pairing & safe `autoyou_agents`
-//! sharing manager for AutoYou Connect (`autoyou-connect-app`).
-//!
-//! Persists all state atomically inside `state_dir/pap.json` (honoring
-//! `AUTOYOU_TEST_ROOT`), enforces strict default-deny + four-tier safety rules
-//! identical to `AutoYou-Server/shared/pap/agent_sharing.py`, mints & verifies
-//! signed single-use offline pairing tickets (`aypap1.` + `ConnectTicket.pap`),
-//! tracks connected PAP peers and pending Operations v3 approvals, enforces
-//! per-peer sliding-window rate limits, applies Spec §10.2 DLP redaction, and
-//! maintains a bounded sanitized audit trail.
-//!
-//! Connect has no agents of its own. This module decides whether a paired
-//! device may use one; the engine then runs it on a connected AutoYou server.
+//! Personal Agent Protocol. Tickets, device grants and explicit approvals control access to
+//! owner-configured local inference and capabilities announced by live server sessions.
+//! Discovery is transient. Stored permissions never make an offline provider available.
 
 use crate::engine::ApiError;
+use crate::local_model::{Model, NAME as LOCAL};
 use autoyou_connect::wire::{
     now_ms,
     pap::{
-        BUILTIN_AGENT_CATALOG, MAX_SHARED_PROMPT_CHARS, PAP_OFFLINE_PROTOCOL, PAP_PROTOCOL_VERSION, PapAccessMode,
-        PapOfflineTicket, PapSafetyTier, PapTicketMetadata, classify_agent_tier, clean_request_text, detect_mutating_intent,
-        ed25519_jwk, fingerprint_endpoint, fingerprint_public_key, is_valid_agent_name, never_shareable_reason,
-        sanitize_pap_value, scrub_pap_text,
+        MAX_SHARED_PROMPT_CHARS, PAP_OFFLINE_PROTOCOL, PAP_PROTOCOL_VERSION, PapAccessMode, PapOfflineTicket, PapSafetyTier,
+        PapTicketMetadata, classify_agent_tier, clean_request_text, detect_mutating_intent, ed25519_jwk, fingerprint_endpoint,
+        fingerprint_public_key, is_valid_agent_name, never_shareable_reason, sanitize_pap_value, scrub_pap_text,
     },
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -124,10 +114,20 @@ fn read_ticket(raw: &str) -> Result<PapOfflineTicket, ApiError> {
 
 /// The everyday name of an agent, as the app shows it: `Notes` for `notes_agent`, `My helper` for `my_helper`.
 pub fn agent_label(agent_name: &str) -> String {
-    if let Some((_, label, _)) = BUILTIN_AGENT_CATALOG.iter().find(|(name, _, _)| *name == agent_name) {
-        return label.strip_suffix(" Agent").unwrap_or(label).to_string();
+    if agent_name == LOCAL {
+        return "Local AI".into();
     }
-    let words = agent_name.strip_suffix("_agent").unwrap_or(agent_name).replace('_', " ");
+    if let Some(name) = agent_name.strip_suffix("_agent") {
+        return name
+            .split('_')
+            .map(|part| {
+                let mut it = part.chars();
+                it.next().map(|c| c.to_uppercase().chain(it).collect::<String>()).unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    let words = agent_name.replace('_', " ");
     let mut letters = words.chars();
     letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default()
 }
@@ -301,8 +301,10 @@ impl Default for PapSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 struct PapPersistedState {
+    #[serde(default)]
+    local_model: Option<Model>,
     #[serde(default)]
     settings: PapSettings,
     #[serde(default)]
@@ -354,6 +356,9 @@ pub struct PapManager {
     host_fingerprint: String,
     state: Mutex<PapPersistedState>,
     approvals: Mutex<BTreeMap<String, PendingPapApproval>>,
+    // Only authenticated server bind replies can populate this map. No persisted peer advertisements.
+    offers: Mutex<BTreeMap<String, Vec<String>>>,
+    inference: tokio::sync::Semaphore,
     rate_buckets: Mutex<HashMap<(String, String), VecDeque<Instant>>>,
 }
 
@@ -371,6 +376,8 @@ impl PapManager {
             host_fingerprint,
             state: Mutex::new(persisted),
             approvals: Mutex::new(BTreeMap::new()),
+            offers: Mutex::new(BTreeMap::new()),
+            inference: tokio::sync::Semaphore::new(1),
             rate_buckets: Mutex::new(HashMap::new()),
         }
     }
@@ -428,39 +435,119 @@ impl PapManager {
         json!(snap)
     }
 
-    /// Build the full 49-agent sharing matrix (default-deny).
-    pub fn sharing_matrix(&self) -> Vec<Value> {
-        let st = lock(&self.state);
-        let mut out = Vec::with_capacity(BUILTIN_AGENT_CATALOG.len());
-        for (name, label, tier) in BUILTIN_AGENT_CATALOG {
-            let saved = st.agent_shares.get(*name);
-            let pol = saved.cloned().unwrap_or_else(|| AgentSharePolicy::default_for(name));
-            let shareable = *tier != PapSafetyTier::NeverShareable;
-            let enabled = shareable && pol.enabled;
-            out.push(json!({
-                "agent_name": name,
-                "display_name": label,
-                "tier": tier.as_str(),
-                "shareable": shareable,
-                "blocked_reason": never_shareable_reason(name).unwrap_or_default(),
-                "enabled": enabled,
-                "effectively_shared": enabled,
-                "access_mode": if !shareable { "disabled" } else { pol.access_mode.as_str() },
-                "require_signed_in": pol.require_signed_in,
-                "require_offline_pair": pol.require_offline_pair,
-                "allowed_peers": pol.allowed_peers,
-                "rate_limit_rpm": if !shareable { 0 } else { pol.rate_limit_rpm },
-                "max_response_bytes": if !shareable { 0 } else { pol.max_response_bytes },
-                "redact_pii": pol.redact_pii,
-                "custom_boundary": pol.custom_boundary,
-                "require_user_approver": *tier == PapSafetyTier::HighRiskGated,
-            }));
+    pub(crate) fn set_offers(&self, server: &str, advertised: &[Value]) -> bool {
+        let mut agents: Vec<_> = advertised
+            .iter()
+            .filter_map(|v| v["agent_name"].as_str().or_else(|| v["name"].as_str()).or_else(|| v.as_str()))
+            .map(|name| name.trim().to_ascii_lowercase())
+            .filter(|s| s != LOCAL && is_valid_agent_name(s) && classify_agent_tier(s) != PapSafetyTier::NeverShareable)
+            .take(128)
+            .collect();
+        agents.sort();
+        agents.dedup();
+        let mut offers = lock(&self.offers);
+        if agents.is_empty() {
+            return offers.remove(server).is_some();
         }
-        out
+        if offers.get(server) == Some(&agents) {
+            return false;
+        }
+        offers.insert(server.to_owned(), agents);
+        true
+    }
+
+    pub(crate) fn offers(&self, server: &str, agent: &str) -> bool {
+        lock(&self.offers).get(server).is_some_and(|v| v.iter().any(|name| name == agent))
+    }
+
+    pub(crate) fn local_model(&self) -> Option<Model> {
+        lock(&self.state).local_model.clone()
+    }
+
+    pub(crate) fn configure_model(&self, model: Option<Model>) -> Result<(), ApiError> {
+        let mut st = lock(&self.state);
+        if st.local_model == model {
+            return Ok(());
+        }
+        let mut next = st.clone();
+        next.local_model = model;
+        next.agent_shares.remove(LOCAL);
+        next.issued_tickets.retain(|_, t| !t.allowed_agents.iter().any(|a| a == LOCAL));
+        for peer in next.peers.values_mut() {
+            peer.allowed_agents.retain(|a| a != LOCAL);
+            peer.granted_scopes.retain(|s| s != "agent:connect_local_model:read");
+        }
+        let bytes = serde_json::to_vec_pretty(&next).map_err(|_| ApiError::invalid("Could not save model settings."))?;
+        autoyou_connect::auth::store::write_atomic(&self.state_dir.join("pap.json"), &bytes)
+            .map_err(|_| ApiError::new("storage", "Could not save model settings."))?;
+        *st = next;
+        drop(st);
+        lock(&self.approvals).retain(|_, a| a.agent_name != LOCAL);
+        Ok(())
+    }
+
+    pub(crate) async fn ask_model(&self, question: &str, peer: Option<&str>) -> Result<String, ApiError> {
+        let _slot = self
+            .inference
+            .try_acquire()
+            .map_err(|_| ApiError::new("model_busy", "The local model is busy. Try again shortly."))?;
+        let current = || {
+            let st = lock(&self.state);
+            if let Some(id) = peer
+                && !(st.settings.enabled
+                    && st.agent_shares.get(LOCAL).is_some_and(|p| p.enabled)
+                    && st.peers.get(id).is_some_and(|p| !p.revoked && p.allowed_agents.iter().any(|a| a == LOCAL)))
+            {
+                return None;
+            }
+            st.local_model.clone()
+        };
+        let model = current().ok_or_else(|| ApiError::new("unavailable", "Local AI is unavailable."))?;
+        let text = model.ask(question).await?;
+        if current().as_ref() != Some(&model) {
+            return Err(ApiError::new("revoked", "Local AI settings changed. Ask again."));
+        }
+        Ok(text)
+    }
+
+    /// Enabled offline entries stay visible to their owner so they can be turned off.
+    pub fn sharing_matrix(&self) -> Vec<Value> {
+        let live: std::collections::BTreeSet<_> = lock(&self.offers).values().flatten().cloned().collect();
+        let st = lock(&self.state);
+        let mut names = live.clone();
+        names.extend(st.agent_shares.iter().filter(|(_, p)| p.enabled).map(|(name, _)| name.clone()));
+        if st.local_model.is_some() {
+            names.insert(LOCAL.to_owned());
+        }
+        names.into_iter().filter_map(|name|{
+            let tier=classify_agent_tier(&name);
+            if tier==PapSafetyTier::NeverShareable{return None}
+            let local=name==LOCAL;
+            let available=if local{st.local_model.is_some()}else{live.contains(&name)};
+            let pol=st.agent_shares.get(&name).cloned().unwrap_or_else(||AgentSharePolicy::default_for(&name));
+            Some(json!({
+                "agent_name": name, "display_name":agent_label(&name), "tier":tier.as_str(), "shareable": true,
+                "source":if local {"local"} else {"server"}, "available":available,
+                "enabled":pol.enabled, "effectively_shared": st.settings.enabled && available && pol.enabled,
+                "access_mode":pol.access_mode.as_str(), "require_signed_in":pol.require_signed_in,
+                "require_offline_pair":true, "allowed_peers":pol.allowed_peers, "rate_limit_rpm":pol.rate_limit_rpm,
+                "max_response_bytes":pol.max_response_bytes, "redact_pii":pol.redact_pii, "custom_boundary":pol.custom_boundary,
+                "require_user_approver":tier==PapSafetyTier::HighRiskGated
+            }))
+        }).collect()
     }
 
     pub fn shared_agent_summaries(&self) -> Vec<Value> {
-        self.sharing_matrix().into_iter().filter(|row| row["effectively_shared"].as_bool() == Some(true)).collect()
+        self.sharing_matrix().into_iter().filter(|row|row["effectively_shared"]==true)
+          .map(|row|json!({"agent_name":row["agent_name"],"display_name":row["display_name"],"tier":row["tier"],"access_mode":row["access_mode"]})).collect()
+    }
+
+    /// Live device announcements expose only the capabilities granted to this peer.
+    pub(crate) fn for_peer(&self, id: &str) -> Vec<Value> {
+        let Some(allowed) = lock(&self.state).peers.get(id).filter(|p| !p.revoked).map(|p| p.allowed_agents.clone()) else {
+            return Vec::new();
+        };
+        self.shared_agent_summaries().into_iter().filter(|row| allowed.iter().any(|name| row["agent_name"] == *name)).collect()
     }
 
     pub fn shared_agent_names(&self) -> Vec<String> {
@@ -475,7 +562,7 @@ impl PapManager {
         let offline_only = st.settings.offline_first;
         let require_approval = st.settings.require_approval_for_writes;
         drop(st);
-        let shared = self.shared_agent_names();
+        let shared = self.shared_agent_names().into_iter().take(24).collect();
         Some(PapTicketMetadata {
             version: PAP_PROTOCOL_VERSION.into(),
             protocol: PAP_OFFLINE_PROTOCOL.into(),
@@ -516,6 +603,9 @@ impl PapManager {
         }
 
         let mut st = lock(&self.state);
+        if norm == LOCAL && enabled == Some(true) && st.local_model.is_none() {
+            return Err(ApiError::invalid("Choose a local model first."));
+        }
         let mut pol = st.agent_shares.get(&norm).cloned().unwrap_or_else(|| AgentSharePolicy::default_for(&norm));
         if let Some(en) = enabled {
             pol.enabled = en;
@@ -869,7 +959,7 @@ impl PapManager {
         if !entry.revoked {
             let next_name: String = peer_name.chars().take(96).collect();
             let next_transport: String = transport_mode.chars().take(64).collect();
-            let next_advertised: Vec<Value> = advertised_agents.into_iter().take(49).map(|v| sanitize_pap_value(&v)).collect();
+            let next_advertised: Vec<Value> = advertised_agents.into_iter().take(128).map(|v| sanitize_pap_value(&v)).collect();
             let changed = is_new
                 || entry.peer_name != next_name
                 || entry.transport_mode != next_transport
@@ -1132,11 +1222,11 @@ impl PapManager {
             };
         }
         if !can_run {
-            self.append_audit(peer_id, &norm, "offline_peer", intent_label, "failed", "no_connected_server", prompt);
+            self.append_audit(peer_id, &norm, "offline_peer", intent_label, "failed", "agent_unavailable", prompt);
             return InvokeEvalOutcome::Denied {
                 status_code: 503,
                 error: "agent_unavailable",
-                message: "The other device can't run its agents right now. Ask its owner to connect its AutoYou server.".into(),
+                message: "This agent is unavailable on the other device. Ask the owner to reconnect it.".into(),
             };
         }
 
@@ -1341,6 +1431,7 @@ impl PapManager {
     pub fn full_status(&self) -> Value {
         let mut s = self.summary();
         if let Some(obj) = s.as_object_mut() {
+            obj.insert("local_model".into(), json!(self.local_model().map(|m| m.name)));
             obj.insert("agents".into(), Value::Array(self.sharing_matrix()));
             obj.insert("approvals".into(), json!(self.list_approvals()));
             obj.insert("audit".into(), json!(self.audit_log(60)));

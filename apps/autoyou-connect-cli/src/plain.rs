@@ -3,7 +3,7 @@
 
 //! What the status commands print for a person. `--json` prints every detail for scripts instead.
 
-use autoyou_connect::wire::pap::BUILTIN_AGENT_CATALOG;
+use autoyou_connect::wire::pap::{is_valid_agent_name, never_shareable_reason};
 use autoyou_connect_app::pap::agent_label;
 use serde_json::Value;
 
@@ -34,7 +34,8 @@ fn agents(names: &[Value]) -> String {
 
 pub fn is_agent(id: &str) -> bool {
     // An empty name clears a list, as in `pap allow --agents ""`.
-    id.trim().is_empty() || BUILTIN_AGENT_CATALOG.iter().any(|(name, _, _)| name.eq_ignore_ascii_case(id.trim()))
+    let id = id.trim().to_ascii_lowercase();
+    id.is_empty() || (is_valid_agent_name(&id) && never_shareable_reason(&id).is_none())
 }
 
 pub fn name(name: Option<&str>) -> &str {
@@ -182,6 +183,9 @@ pub fn allowed_agents(result: &Value) -> Vec<String> {
 }
 
 pub fn shared_agents(result: &Value) -> Vec<String> {
+    if list(result, "agents").is_empty() {
+        return vec!["No agents available. Set up Local AI or join a server in Personal Agents.".into()];
+    }
     list(result, "agents")
         .iter()
         .map(|agent| {
@@ -189,6 +193,7 @@ pub fn shared_agents(result: &Value) -> Vec<String> {
             let state = match text(agent, "access_mode") {
                 _ if agent["shareable"] == false => "is never shared",
                 _ if agent["enabled"] != true => "not shared",
+                _ if agent["available"] == false => "offline",
                 "read_only" => "shared, can only read",
                 "ask_before_write" => "shared, asks you before changes",
                 _ => "shared, asks you every time",
@@ -204,7 +209,7 @@ pub fn agents_paused(result: &Value) -> Vec<String> {
 
 pub fn agents_status(status: &Value) -> Vec<String> {
     let shared: Vec<Value> =
-        list(status, "agents").iter().filter(|a| a["enabled"] == true).map(|a| a["agent_name"].clone()).collect();
+        list(status, "agents").iter().filter(|a| a["effectively_shared"] == true).map(|a| a["agent_name"].clone()).collect();
     let mut lines = vec![
         format!("You share: {}", agents(&shared)),
         format!("Waiting for your approval: {}", count(status["pending_approvals_count"].as_u64().unwrap_or(0), "request")),
@@ -300,7 +305,9 @@ mod tests {
         assert_eq!(activity_line(&event, 2 * 60_000), "2 minutes ago: Notes: make a change, not allowed");
         assert_eq!(agents_paused(&json!({"disabled_count": 1})), ["Paused 1 shared agent."]);
         assert_eq!(bluetooth_devices(&json!({"targets": []})).len(), 1);
-        assert!(is_agent(" Notes_Agent") && is_agent("") && !is_agent("nosuch_agent"));
+        assert!(
+            is_agent(" Notes_Agent") && is_agent("") && is_agent("custom_helper") && !is_agent("admin_agent") && !is_agent("*")
+        );
     }
 
     #[test]

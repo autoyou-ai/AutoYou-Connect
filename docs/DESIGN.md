@@ -113,10 +113,10 @@ Home (interactive constellation map + node inspector, Invite / Join / Share an a
 active transfer shelf, Ready to open, connections, shared apps) ·
 Conversation (Chat with media/voice/file attachments, Apps or, for a server, Web
 pages, Files history & Downloads export, People; status banner with the next
-step) · Personal Agents (Shared agents, Invites, Approvals, Paired devices,
+step) · Personal Agents (My agents, Devices and questions, Invites, Approvals,
 Activity) · Ways to connect (Agent invite, Telegram Link, Local Pair, Auto Pair,
-Cloud Pair, Bluetooth Pair, Peer Link) · Sharing (Who can join, Space, Shared apps with
-detection, Internet access, What new devices can do) · Devices (permissions per device, remove) · Settings (name,
+Cloud Pair, Bluetooth Pair, Peer Link) · Sharing (Shared apps with on-demand detection, Space, Personal Agents,
+Who can join, What new devices can do, Internet access) · Devices (permissions per device, remove) · Settings (name,
 role, network, calls, appearance, startup, about) · First-run setup · Dialogs:
 invite (QR, copy, expiry), join (invite link or server invite with a preview,
 password, code), search, media lightbox, incoming call, authenticator

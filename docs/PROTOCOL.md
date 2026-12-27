@@ -167,14 +167,22 @@ In addition to `autoyou/pair/1` answers, `autoyou-connect-app` speaks the live
 
 ## Shared agents (Personal Agent Protocol) — **Connect**
 
-Connect has no agents of its own. A paired device asks for one with
-`peer_control`; this device checks its own rules, asks its owner when needed,
-and runs the request on an AutoYou server it is connected to. With no such
-server the answer is `503 agent_unavailable`.
+A new installation offers no agents. A paired device asks through
+`peer_control`. Connect checks the device grant, the sharing policy and
+any required approval. A server agent needs a live server that explicitly
+listed its name in `shared_agents`. Disconnecting withdraws its offer.
+An offline policy alone cannot route a request.
+
+The reserved name `connect_local_model` routes only to the owner's configured
+Ollama port on IPv4 loopback. The host chooses a local GGUF chat model and may
+supply system instructions. Connect checks the model digest and capabilities
+before each run. Each request starts a separate text conversation with no
+tools. The owner must approve each remote question. Peers cannot set the
+port, model or system message. Local requests never fall back to a server.
 
 | Event | Direction | Meaning |
 | --- | --- | --- |
-| `pap_offline_bind`, `pap_offline_bind_ack` | both | Names the device and the agents it shares. Grants nothing. |
+| `pap_offline_bind`, `pap_offline_bind_ack` | both | Names the device and currently available agents granted to this peer. Grants nothing. |
 | `pap_ticket_redeem` → `pap_ticket_result` | visitor → host | `{request_id, ticket, pin}` → `{paired, allowed_agents}` or `{paired: false, error, message}`. |
 | `pap_agent_invoke` → `pap_agent_result` | both | `{request_id, agent_name, prompt, intent, action, approval_id?}` → `{status_code, body}`. |
 | `pap_approval_result` | host → asker | The owner's answer. Send the same request again with `approval_id` to run it. |
@@ -192,7 +200,7 @@ PINs end a ticket.
 
 **To the server.** After connecting, Connect sends `pap_offline_bind` with its
 public key inside `voice_call_control`. A server that can run agents for it
-answers `pap_offline_bound` with `agent_invoke: true`. Connect then forwards
+answers `pap_offline_bound` with `agent_invoke: true` and its available `shared_agents`. Connect forwards
 permitted requests as `pap_agent_invoke` with `on_behalf_of` and
 `on_behalf_of_id`. The server applies its own sharing rules to this device as
 well, and its owner chooses the device's agents on the AutoYou dashboard.

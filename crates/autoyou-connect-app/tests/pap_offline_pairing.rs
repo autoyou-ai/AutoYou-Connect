@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! End-to-end Rust integration tests for AutoYou-Connect as the Offline Pairing
-//! Protocol for Personal Agent Protocol (PAP / Poppy v1.0) and safe 49-agent sharing.
+//! Protocol for Personal Agent Protocol (PAP / Poppy v1.0) and default-deny, capability-based sharing.
 //!
 //! Runs two real `AutoYou-Connect` engines over loopback transport with all state
 //! isolated inside `AUTOYOU_TEST_ROOT` (or temp dir).
@@ -44,11 +44,11 @@ async fn offline_pap_agent_sharing_scopes_and_kill_switch_over_real_link() {
     let host = engine(&host_dir, "Synthetic Mac Host").await;
     let guest = engine(&guest_dir, "Synthetic Peer Device").await;
 
-    // 1. Default-deny matrix: 49 agents listed, 0 shared by default.
+    // 1. A standalone installation has no server catalog or configured local model.
     let matrix = dispatch(&host, "pap-agent-shares", &json!({})).await.unwrap();
     assert_eq!(matrix["policy"], "default_deny");
     let rows = matrix["agents"].as_array().unwrap();
-    assert!(rows.len() >= 49);
+    assert!(rows.is_empty());
     assert_eq!(rows.iter().filter(|r| r["effectively_shared"] == true).count(), 0);
 
     // 2. Hard-blocked agents refuse opt-in.
@@ -74,10 +74,7 @@ async fn offline_pap_agent_sharing_scopes_and_kill_switch_over_real_link() {
     let link = invite["link"].as_str().unwrap().to_string();
     let preview = dispatch(&guest, "preview", &json!({"link": link})).await.unwrap();
     assert_eq!(preview["pap"]["protocol"], "autoyou-offline-pair/1.0");
-    let shared_in_ticket: Vec<&str> =
-        preview["pap"]["shared_agents"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(shared_in_ticket.contains(&"page_agent"));
-    assert!(shared_in_ticket.contains(&"notes_agent"));
+    assert!(preview["pap"].get("shared_agents").is_none(), "offline policies are not live capabilities");
 
     // 5. Guest joins host over real loopback transport.
     let joined = dispatch(&guest, "join", &json!({"link": link})).await.unwrap();
@@ -187,25 +184,9 @@ async fn offline_pap_agent_sharing_scopes_and_kill_switch_over_real_link() {
     })
     .await;
 
-    // Live policy broadcast: enabling an additional agent updates online peers without reconnecting.
-    dispatch(
-        &host,
-        "pap-set-agent-share",
-        &json!({"agent_name": "education_agent", "enabled": true, "access_mode": "read_only"}),
-    )
-    .await
-    .unwrap();
-    until("guest receives live advertised agent update without reconnecting", || {
-        guest.state()["pap"]["offline_peers"].as_array().is_some_and(|peers| {
-            peers.iter().any(|p| {
-                p["peer_id"] == host_id
-                    && p["advertised_agents"]
-                        .as_array()
-                        .is_some_and(|agents| agents.iter().any(|a| a["agent_name"] == "education_agent"))
-            })
-        })
-    })
-    .await;
+    // Offline settings can be prepared, but cannot be offered until a provider is available.
+    dispatch(&host, "pap-set-agent-share", &json!({"agent_name":"education_agent","enabled":true})).await.unwrap();
+    assert_eq!(host.state()["pap"]["shared_agents_count"], 0);
 
     let ks = dispatch(&host, "pap-kill-switch", &json!({})).await.unwrap();
     assert!(ks["disabled_count"].as_u64().unwrap() >= 2);
@@ -317,4 +298,97 @@ async fn signed_ticket_pairs_over_the_link_with_pin_limit_and_anti_replay() {
     for d in [host_dir, guest_dir] {
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+/// Exercise the same owner and peer paths as two installations, with an isolated Ollama API.
+#[tokio::test(flavor = "multi_thread")]
+async fn local_chat_is_explicit_scoped_and_approved_once() {
+    use bytes::Bytes;
+    use http_body_util::{BodyExt, Full};
+    use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
+    use hyper_util::rt::TokioIo;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    let service = tokio::spawn(async move {
+        while let Ok((socket, _)) = socket.accept().await {
+            let calls = calls.clone();
+            tokio::spawn(async move {
+                let route = service_fn(move |request: Request<Incoming>| {
+                    let calls = calls.clone();
+                    async move {
+                        let path = request.uri().path().to_string();
+                        let bytes = request.collect().await.unwrap().to_bytes();
+                        let reply = match path.as_str() {
+                            "/api/tags" => json!({"models":[
+                                {"name":"bit:tiny","size":77,"digest":"a".repeat(64),"details":{"format":"gguf"}},
+                                {"name":"net:tiny","size":77,"digest":"b".repeat(64),"remote_host":"example.invalid","details":{"format":"gguf"}},
+                                {"name":"net:cloud","size":77,"digest":"c".repeat(64),"details":{"format":"gguf"}}]}),
+                            "/api/show" => json!({"capabilities":["completion"],"details":{"format":"gguf"}}),
+                            "/api/chat" => {
+                                let q: Value = serde_json::from_slice(&bytes).unwrap();
+                                assert_eq!(q["model"], "bit:tiny");
+                                assert_eq!(
+                                    q["messages"],
+                                    json!([{"role":"system","content":"Use short replies."},{"role":"user","content":"Say hello"}])
+                                );
+                                assert!(q.get("tools").is_none() && q["stream"] == false);
+                                calls.fetch_add(1, Ordering::SeqCst);
+                                json!({"done":true,"message":{"role":"assistant","content":"Hello, world!"}})
+                            }
+                            _ => panic!("unexpected endpoint"),
+                        };
+                        Ok::<_, std::convert::Infallible>(Response::new(Full::new(Bytes::from(reply.to_string()))))
+                    }
+                });
+                let _ = http1::Builder::new().serve_connection(TokioIo::new(socket), route).await;
+            });
+        }
+    });
+    let host = engine(&root("model-host"), "Captain Cache").await;
+    let guest = engine(&root("model-guest"), "Bug Whisperer").await;
+    let name = "connect_local_model";
+    let enable = json!({"agent_name":name,"enabled":true,"access_mode":"read_only"});
+    assert!(dispatch(&host, "pap-set-agent-share", &enable).await.is_err());
+    let available = dispatch(&host, "pap-local-models", &json!({"port":port})).await.unwrap();
+    assert_eq!(available["models"].as_array().unwrap().len(), 1);
+    let mut save = json!({"model":{"port":port,"digest":"f".repeat(64),"name":"bit:tiny","instructions":"Use short replies."}});
+    assert!(dispatch(&host, "pap-local-save", &save).await.is_err());
+    save["model"]["digest"] = json!("a".repeat(64));
+    dispatch(&host, "pap-local-save", &save).await.unwrap();
+    assert_eq!(host.state()["pap"]["shared_agents_count"], 0);
+    let settings = dispatch(&host, "pap-set-agent-share", &enable).await.unwrap();
+    assert_eq!(settings["access_mode"], "ask_every_call");
+    let ticket = dispatch(&host, "pap-invite", &json!({})).await.unwrap();
+    assert_eq!(ticket["allowed_agents"], json!([name]));
+    let joined = dispatch(&guest, "pap-redeem-ticket", &json!({"ticket":ticket["ticket"]})).await.unwrap();
+    let id = joined["conversation"].clone();
+    until("live offer", || guest.state()["pap"]["offline_peers"].to_string().contains(name)).await;
+    let info = guest.state()["pap"].to_string();
+    assert!(!info.contains("short replies") && !info.contains("bit:tiny"));
+    let mut q = json!({"agent_name":name,"peer_id":id,"prompt":"Say hello"});
+    let challenge = dispatch(&guest, "pap-peer-invoke", &q).await.unwrap();
+    assert_eq!(challenge["body"]["error"], "approval_required", "{challenge}");
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    let key = challenge["body"]["operation"]["operation_id"].clone();
+    dispatch(&host, "pap-decide-approval", &json!({"approval_id":key,"decision":"approved"})).await.unwrap();
+    q["approval_id"] = key;
+    let reply = dispatch(&guest, "pap-peer-invoke", &q).await.unwrap();
+    assert_eq!(reply["body"]["text"], "Hello, world!", "{reply}");
+    assert_eq!(dispatch(&guest, "pap-peer-invoke", &q).await.unwrap()["status_code"], 409);
+    save["model"]["instructions"] = json!("Use longer replies.");
+    dispatch(&host, "pap-local-save", &save).await.unwrap();
+    assert_eq!(host.state()["pap"]["shared_agents_count"], 0);
+    until("withdrawn live offer", || !guest.state()["pap"]["offline_peers"].to_string().contains(name)).await;
+    dispatch(&host, "pap-set-agent-share", &enable).await.unwrap();
+    assert_eq!(dispatch(&guest, "pap-peer-invoke", &q).await.unwrap()["body"]["error"], "offline_grant_scope_denied");
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    dispatch(&host, "pap-local-save", &json!({"remove":true})).await.unwrap();
+    assert!(host.pap.sharing_matrix().is_empty());
+    for engine in [&guest, &host] {
+        engine.node.shutdown().await;
+    }
+    service.abort();
 }

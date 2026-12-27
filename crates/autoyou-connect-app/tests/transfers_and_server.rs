@@ -503,7 +503,9 @@ async fn run_mock_datachannel(dc: RtcChannel, state: Arc<MockServerState>) {
                     state.pap_messages.lock().unwrap().push(payload.clone());
                 }
                 let reply = match event {
-                    "pap_offline_bind" => json!({"event": "pap_offline_bound", "agent_invoke": true, "shared_agents": []}),
+                    "pap_offline_bind" => {
+                        json!({"event": "pap_offline_bound", "agent_invoke": true, "shared_agents": [{"agent_name":"page_agent"},{"agent_name":"notes_agent"},{"agent_name":"admin_agent"},{"agent_name":"connect_local_model"},{"agent_name":"custom_helper"}]})
+                    }
                     "pap_agent_invoke" => json!({
                         "event": "pap_agent_result",
                         "request_id": payload["request_id"],
@@ -1017,6 +1019,8 @@ async fn shared_agents_run_on_the_connected_server_and_each_approval_runs_once()
     let link = build_encrypted_otp_envelope(&format!("http://{srv_addr}"), otp, password);
     dispatch(&host, "join", &json!({"link": link, "password": password})).await.unwrap();
 
+    until("discover only live shareable agents", || host.pap.sharing_matrix().len() == 3).await;
+    assert!(host.pap.sharing_matrix().iter().any(|a| a["agent_name"] == "custom_helper" && a["access_mode"] == "ask_every_call"));
     for agent in ["page_agent", "notes_agent"] {
         dispatch(&host, "pap-set-agent-share", &json!({"agent_name": agent, "enabled": true})).await.unwrap();
     }

@@ -708,7 +708,7 @@
           h('div', { style: 'display:flex;align-items:center;gap:10px;flex-wrap:wrap' },
             h('h1', { text: S.me.name }),
             h('span', { class: 'chip ok', text: roleInfo.sub }),
-            papSummary.enabled ? h('span', { class: 'chip signal', text: papSummary.shared_agents_count ? plural(papSummary.shared_agents_count, 'agent') + ' shared' : 'No agents shared' }) : null),
+            papSummary.enabled && papSummary.shared_agents_count ? h('span', { class: 'chip signal', text: plural(papSummary.shared_agents_count, 'agent') + ' shared' }) : null),
           h('p', { class: 'muted', text: statusDesc }))),
       pendingPapBanner,
       h('div', { class: 'actions' },
@@ -720,10 +720,10 @@
       activeTunnelsSection(),
       h('div', { class: 'columns section' },
         h('div', {}, h('h2', { text: 'Connections' }),
-          h('p', { class: 'muted', style: 'margin-bottom:12px', text: 'Your AutoYou servers, spaces you joined, and devices connected to you.' }),
+          h('p', { class: 'muted', style: 'margin-bottom:12px', text: 'Devices, spaces and servers you connect with.' }),
           connectionList(items)),
         h('div', {}, h('h2', { text: 'Shared from this device' }),
-          h('p', { class: 'muted', style: 'margin-bottom:12px', text: 'Apps on this device that devices you allow can open.' }),
+          h('p', { class: 'muted', style: 'margin-bottom:12px', text: 'Apps your paired devices can open.' }),
           appList())),
     ]);
     main.append(page);
@@ -766,7 +766,7 @@
   function connectionList(items) {
     const list = h('ul', { class: 'list' });
     if (!items.length) {
-      list.append(h('li', { class: 'list-empty' }, 'No connections yet. Invite a device, or join one with an invite from it or from your AutoYou server.'));
+      list.append(h('li', { class: 'list-empty' }, 'Invite someone or join with a private link.'));
       return list;
     }
     for (const c of items) {
@@ -1304,7 +1304,7 @@
       for (const f of picker.files || []) await sendBrowserFile(c.id, f);
       picker.value = '';
     };
-    const head = h('div', { style: 'max-width:780px;margin:0 auto 14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap' },
+    const head = h('div', { style: 'max-width:100%;margin:0 auto 14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap' },
       h('p', { class: 'muted', text: 'Files are encrypted on the way. Verified means that the whole file arrived unchanged.' }),
       button('Send files or media', { kind: 'primary', size: 'sm', iconName: 'paperclip', disabled: offline, onclick: () => picker.click() }),
       picker);
@@ -1316,7 +1316,7 @@
         h('p', { text: 'Drag and drop files anywhere into this window, paste screenshots, or record a voice note.' })));
       return;
     }
-    const list = h('ul', { class: 'list', style: 'max-width:780px;margin:0 auto' });
+    const list = h('ul', { class: 'list', style: 'max-width:100%;margin:0 auto' });
     for (const t of items) {
       const pct = t.size ? Math.min(100, Math.round(((t.transferred || 0) / t.size) * 100)) : 0;
       list.append(h('li', { class: 'row' },
@@ -1625,7 +1625,7 @@
       body.append(h('div', { class: 'empty' }, h('h2', { text: 'No shared apps' }), h('p', { text: c.name + ' has not shared any apps yet.' })));
       return;
     }
-    const list = h('ul', { class: 'list', style: 'max-width:780px;margin:0 auto' });
+    const list = h('ul', { class: 'list', style: 'max-width:100%;margin:0 auto' });
     for (const app of c.apps) {
       const isWorkspace = c.server && app === 'web-workspace';
       const internet = isInternet(app);
@@ -1654,7 +1654,7 @@
   }
 
   function renderPeople(c, body) {
-    const list = h('ul', { class: 'list', style: 'max-width:780px;margin:0 auto' });
+    const list = h('ul', { class: 'list', style: 'max-width:100%;margin:0 auto' });
     if (!c.members.length) list.append(h('li', { class: 'list-empty' }, 'Nobody else is here right now.'));
     for (const m of c.members) {
       const me = m.id === S.me.id;
@@ -1681,7 +1681,13 @@
         h('div', { class: 'body' }, h('strong', { text: 'This device is set to Join only. ' }), 'Nobody can connect to it, except with a Peer Link invitation that you accept or make.'),
         button('Change to Both', { kind: 'primary', size: 'sm', onclick: () => api('role', { role: 'both' }).then(() => refresh(true)) })));
     }
-    page.append(securitySection(), spaceSection(), appsSection(), internetSection(), defaultsSection());
+    const more = h('section', { class: 'section' },
+      h('h2', { text: 'Personal Agents' }),
+      h('p', { class: 'muted', text: 'Give selected devices access to a local model or an agent shared by your server.' }),
+      button('Manage agents', { iconName: 'agent', onclick: () => go('/agents') }));
+    page.append(h('div', { class: 'sharing-layout' },
+      h('div', {}, appsSection(), spaceSection(), more),
+      h('div', {}, securitySection(), defaultsSection(), internetSection())));
     main.append(page);
     if (shareFocus) {
       shareFocus = false;
@@ -1797,10 +1803,10 @@
       try { detected = await api('detect-apps'); drawFound(); } catch (error) { toast(error.message, { error: true }); }
     });
     drawFound();
-    if (detected === null) setTimeout(() => scan.click(), 0);
+    // Look for local apps only when the owner asks.
     append(section, [list,
-      h('div', { class: 'field', style: 'margin-top:16px' }, h('span', { class: 'label', text: 'Found on this computer' }), found, h('div', {}, scan)),
-      h('div', { class: 'field', style: 'margin-top:16px' }, h('span', { class: 'label', text: 'Or add one yourself' }),
+      h('div', { class: 'field', style: 'margin-top:16px' }, h('span', { class: 'label', text: 'On this computer' }), found, h('div', {}, scan)),
+      h('div', { class: 'field', style: 'margin-top:16px' }, h('span', { class: 'label', text: 'Share by address' }),
         h('div', { class: 'input-row' }, h('label', { class: 'visually-hidden', for: 'share-name', text: 'Name' }), name,
           h('label', { class: 'visually-hidden', for: 'share-target', text: 'Address' }), target, share),
         h('span', { class: 'hint', text: 'Use the address you open the app with, such as http://localhost:3000, or just the number at the end (3000).' })),
@@ -1976,6 +1982,9 @@
         h('div', { class: 'hint', text: 'Identifies this device in Connect invite links. Cloud Pair uses the computer IDs in your AutoYou account.' })),
           button('Copy', { size: 'sm', iconName: 'copy', onclick: () => copy(S.me.id, 'Connect device ID') })),
         h('li', { class: 'row' }, h('div', { class: 'body' }, h('div', { class: 'title', text: 'Version' }), h('div', { class: 'meta', text: [platform.version, OS_TEXT[S.settings.os] || S.settings.os].filter(Boolean).join(' · ') || '—' }))))));
+    const sections = [...page.querySelectorAll(':scope > .section')];
+    const grid = h('div', { class: 'settings-layout' }, sections);
+    page.append(grid);
     main.append(page);
   }
 
@@ -2014,6 +2023,21 @@
     }
   }
 
+  document.addEventListener('keydown', (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || !event.target.matches?.('button[role="tab"]')) return;
+    const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+    if (!keys.includes(event.key)) return;
+    const group = event.target.closest('[role="tablist"]');
+    if (!group) return;
+    const tabs = Array.from(group.querySelectorAll('button[role="tab"]:not(:disabled)'));
+    const i = tabs.indexOf(event.target);
+    const n = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+      (i + (event.key === 'ArrowLeft' ? -1 : 1) + tabs.length) % tabs.length;
+    event.preventDefault();
+    tabs[n].click();
+    document.querySelector('#main [role="tablist"] [aria-selected="true"]')?.focus();
+  });
+
   function renderPairing(main) {
     const page = h('div', { class: 'page' });
     const refreshBtn = button('Refresh', { size: 'sm', iconName: 'refresh' });
@@ -2033,13 +2057,13 @@
       ['peer_link', 'Peer Link'],
     ].filter(([id]) => !(platform.store && id === 'cloud'));
     if (!tabs.some(([id]) => id === pairingTab)) pairingTab = 'offline_pap';
-    const tabBar = h('div', { class: 'segmented', role: 'tablist', style: 'margin-bottom:16px' });
+    const tabBar = h('div', { class: 'segmented subnav', role: 'tablist', 'aria-label': 'Ways to connect' });
     const bodyBox = h('div', {});
     const drawTabs = () => {
       tabBar.replaceChildren(...tabs.map(([id, label]) =>
         h('button', {
-          type: 'button', role: 'tab', 'aria-pressed': String(pairingTab === id),
-          onclick: () => { pairingTab = id; drawTabs(); drawTabBody(); },
+          type: 'button', role: 'tab', 'aria-selected': String(pairingTab === id),
+          onclick: () => { pairingTab = id; drawTabs(); drawTabBody(); tabBar.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true }); },
         }, label)));
     };
 
@@ -2607,8 +2631,8 @@
   }
 
   // ----- Personal Agents (the Personal Agent Protocol, PAP, in code and docs) -----
+  const LOCAL_MODEL = 'connect_local_model';
   let agentsTab = 'shares';
-  let agentsTierFilter = 'all';
   let agentsSearch = '';
   let papFullCache = null;
   let lastOfflineInvite = null;
@@ -2699,6 +2723,7 @@
 
   /** The agent's everyday name. Ids such as notes_agent stay inside the app. */
   function agentName(id) {
+    if (id === LOCAL_MODEL) return 'Local AI';
     const known = ((papFullCache && papFullCache.agents) || []).find((a) => a.agent_name === id);
     return ((known && known.display_name) || sentence(String(id || '').replace(/_agent$/, ''))).replace(/ agent$/i, '');
   }
@@ -2784,7 +2809,7 @@
         const linkIn = h('input', { class: 'input', readonly: true, 'aria-label': 'Agent invite link', value: lastOfflineInvite.deep_link || lastOfflineInvite.ticket || '', onfocus: (e) => e.target.select() });
         const sharedDesc = (lastOfflineInvite.allowed_agents || []).length
           ? 'It may use: ' + agentNames(lastOfflineInvite.allowed_agents)
-          : 'No agents shared yet. Share one first, then allow it for this device under Paired devices.';
+          : 'No agents shared yet. Share one first, then allow it under Devices and questions.';
         outBox.append(qr,
           h('p', { class: 'subtle', style: 'text-align:center;margin:4px 0', text: sharedDesc }),
           h('div', { class: 'input-row' }, linkIn, button('Copy', { kind: 'primary', size: 'sm', iconName: 'copy', onclick: () => copy(linkIn.value, 'Invite') })));
@@ -2861,6 +2886,81 @@
     return wrap;
   }
 
+  async function editLocalModel(reload) {
+    let model;
+    try { ({ model } = await api('pap-local-settings')); }
+    catch (err) { toast(err.message, { error: true }); return; }
+    dialog((box, d) => {
+      const port = h('input', { type: 'number', min: 1024, max: 65535, class: 'input', id: 'ai-port', value: model?.port || 11434 });
+      const find = button('Find models', { iconName: 'search' });
+      const models = h('select', { class: 'input', id: 'ai-model' });
+      const instructions = h('textarea', { class: 'input', id: 'ai-system', maxlength: 2000, rows: 4,
+        placeholder: 'For example, explain the answer in three short steps.' });
+      instructions.value = model?.instructions || '';
+      const status = h('p', { class: 'subtle', role: 'status' });
+      const save = button('Save model', { kind: 'primary' });
+      let choices = [];
+      const populate = (items) => {
+        choices = items;
+        models.replaceChildren(...items.map((item, i) => h('option', { value: String(i), selected: item.name === model?.name }, item.name)));
+        models.disabled = save.disabled = !items.length;
+        if (!items.length) models.append(h('option', {}, 'Find a local model first'));
+      };
+      populate(model ? [model] : []);
+      port.oninput = () => { populate([]); status.textContent = ''; };
+      find.onclick = () => busy(find, async () => {
+        const requested = Number(port.value);
+        populate([]);
+        status.textContent = 'Checking Ollama on this computer...';
+        try {
+          const { models: found } = await api('pap-local-models', { port: requested });
+          if (Number(port.value) !== requested) return;
+          populate(found);
+          status.textContent = found.length ? 'Choose a local chat model.' : 'No local GGUF models found. Install a chat model in Ollama first.';
+        } catch (err) { status.textContent = err.message; }
+      });
+      save.onclick = () => busy(save, async () => {
+        const pick = choices[Number(models.value)];
+        if (!pick) return;
+        try {
+          await api('pap-local-save', { model: { name: pick.name, digest: pick.digest, port: Number(port.value), instructions: instructions.value.trim() } });
+          d.close(); toast('Local model saved.'); await reload();
+        } catch (err) { status.textContent = err.message; }
+      });
+      const remove = button('Remove model', { kind: 'danger', onclick: async () => {
+        if (!await confirmDialog({ title: 'Remove Local AI?', body: 'This clears the saved instructions and stops sharing. The model stays in Ollama.', confirm: 'Remove', danger: true })) return;
+        try { await api('pap-local-save', { remove: true }); d.close(); await reload(); }
+        catch (err) { status.textContent = err.message; }
+      } });
+      append(box, [
+        dialogHead('Local AI', 'Use a chat model already installed in Ollama on this computer. Only text is sent to the model.', d),
+        h('div', { class: 'field' }, h('label', { for: 'ai-port', text: 'Ollama port on 127.0.0.1' }), h('div', { class: 'input-row' }, port, find)),
+        h('div', { class: 'field' }, h('label', { for: 'ai-model', text: 'Model' }), models, status),
+        h('div', { class: 'field' }, h('label', { for: 'ai-system', text: 'System instructions (optional)' }), instructions,
+          h('p', { class: 'hint', text: 'Saved on this computer. Leave out secrets. The model may repeat these instructions in an answer.' })),
+        h('p', { class: 'subtle', style: 'margin-top:12px', text: model ? 'Changing these settings turns off sharing and clears device access to Local AI.' : 'Saving lets you try the model privately. Sharing starts off.' }),
+        h('div', { class: 'dialog-foot' }, model ? remove : null, button('Cancel', { onclick: () => d.close() }), save)
+      ]);
+    }, { label: 'Local AI' });
+  }
+
+  function tryLocalModel() {
+    dialog((box, d) => {
+      const input = h('textarea', { class: 'input', maxlength: 4000, id: 'ai-question', placeholder: 'What would you like to ask?' });
+      const result = h('div', { class: 'model-answer', role: 'status' });
+      const ask = button('Ask model', { kind: 'primary', iconName: 'send' });
+      ask.onclick = () => busy(ask, async () => {
+        if (!input.value.trim()) { input.focus(); return; }
+        result.textContent = 'Waiting for the local model...';
+        try { result.textContent = (await api('pap-local-test', { prompt: input.value.trim() })).text; }
+        catch (err) { result.textContent = err.message; }
+      });
+      append(box, [dialogHead('Try Local AI', 'Only you see this test. Each question starts a new conversation.', d),
+        h('div', { class: 'field' }, h('label', { for: 'ai-question', text: 'Question' }), input),
+        h('div', { class: 'dialog-foot' }, ask), result]);
+    }, { label: 'Try Local AI' });
+  }
+
   function renderAgents(main) {
     const page = h('div', { class: 'page' });
     const refreshBtn = button('Refresh', { size: 'sm', iconName: 'refresh' });
@@ -2876,31 +2976,26 @@
       }
     };
 
-    const heroBox = h('div', { class: 'pap-hero' });
+    const heroBox = h('div', { class: 'page-head' });
     const tabs = [
-      ['shares', 'Shared agents'],
-      ['offline', 'Invites'],
-      ['approvals', 'Approvals'],
-      ['peers', 'Paired devices'],
-      ['audit', 'Activity'],
+      ['shares', 'My agents'], ['peers', 'Devices and questions'], ['offline', 'Invites'],
+      ['approvals', 'Approvals'], ['audit', 'Activity']
     ];
-    const tabBar = h('div', { class: 'segmented', role: 'tablist' });
+    const tabBar = h('div', { class: 'segmented', role: 'tablist', 'aria-label': 'Personal Agents' });
     const bodyBox = h('div', {});
+    const selectTab = (id) => {
+      agentsTab = id;
+      drawTabs();
+      drawBody();
+      tabBar.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
+    };
 
     const drawHero = () => {
       const p = papFullCache || S.pap || {};
-      const pendingCount = (p.approvals || []).filter((a) => a.status === 'pending').length || Number(p.pending_approvals_count || 0);
       heroBox.replaceChildren(
-        h('div', { class: 'pap-hero-top' },
-          h('div', {},
-            h('h1', { style: 'margin:0', text: 'Personal Agents' }),
-            h('p', { class: 'muted', style: 'margin:6px 0 0', text: 'Let devices you trust ask your AutoYou agents. Nothing is shared until you turn it on, and high-risk agents ask you every time.' })),
-          h('div', { class: 'btn-row' }, refreshBtn, killBtn)),
-        h('div', { class: 'pap-kpi-grid' },
-          h('div', { class: 'pap-kpi' }, h('span', { class: 'pap-kpi-val', text: String(p.shared_agents_count || 0) }), h('span', { class: 'pap-kpi-label', text: 'Shared agents' })),
-          h('div', { class: 'pap-kpi' }, h('span', { class: 'pap-kpi-val', style: pendingCount ? 'color:var(--danger)' : '', text: String(pendingCount) }), h('span', { class: 'pap-kpi-label', text: 'Waiting for you' })),
-          h('div', { class: 'pap-kpi' }, h('span', { class: 'pap-kpi-val', text: String(p.offline_peers_count || 0) }), h('span', { class: 'pap-kpi-label', text: 'Paired devices' })),
-          h('div', { class: 'pap-kpi' }, h('span', { class: 'pap-kpi-val mono', style: 'font-size:15px', text: securityCode(p.host_fingerprint) }), h('span', { class: 'pap-kpi-label', text: 'Security code of this device' }))));
+        h('div', {}, h('h1', { text: 'Personal Agents' }),
+          h('p', { class: 'muted', text: 'Ask a paired device a question or choose what it can ask here.' })),
+        h('div', { class: 'btn-row' }, refreshBtn, (p.agents || []).some((a) => a.enabled) ? killBtn : null));
     };
 
     const drawTabs = () => {
@@ -2908,8 +3003,8 @@
       const pendingCount = (p.approvals || []).filter((a) => a.status === 'pending').length || Number(p.pending_approvals_count || 0);
       tabBar.replaceChildren(...tabs.map(([id, label]) =>
         h('button', {
-          type: 'button', role: 'tab', 'aria-pressed': String(agentsTab === id),
-          onclick: () => { agentsTab = id; drawTabs(); drawBody(); },
+          type: 'button', role: 'tab', 'aria-selected': String(agentsTab === id),
+          onclick: () => selectTab(id),
         }, id === 'approvals' && pendingCount > 0 ? `${label} (${pendingCount})` : label)));
     };
 
@@ -2922,83 +3017,79 @@
       }
 
       if (agentsTab === 'shares') {
-        const allAgents = p.agents || [];
-        const filterBar = h('div', { class: 'pap-filter-bar' });
-        const searchIn = h('input', {
-          class: 'input', type: 'search', value: agentsSearch,
-          placeholder: 'Search agents', 'aria-label': 'Search agents',
-          oninput: (e) => { agentsSearch = e.target.value; drawList(); },
-        });
-        const tierSeg = h('div', { class: 'segmented' });
-        const tiers = [
-          ['all', 'All'],
-          ['shared', 'Shared'],
-          ...Object.entries(TIER_LABELS),
-        ];
-        const listBox = h('div', { class: 'pap-scroll-list' });
-        const drawTierSeg = () => {
-          tierSeg.replaceChildren(...tiers.map(([id, label]) =>
-            h('button', {
-              type: 'button', 'aria-pressed': String(agentsTierFilter === id),
-              onclick: () => { agentsTierFilter = id; drawTierSeg(); drawList(); },
-            }, label)));
+        const entries = p.agents || [];
+        const local = entries.find((a) => a.source === 'local');
+        const remote = entries.filter((a) => a.source === 'server');
+        const paired = (p.offline_peers || []).filter((a) => !String(a.peer_id).startsWith('server:'));
+        const shared = entries.filter((a) => a.effectively_shared);
+        const canHost = S.role !== 'client';
+        const reload = async () => { lastOfflineInvite = null; await loadPapFull(); await refresh(); };
+        const heading = (symbol, title) => h('h2', { class: 'source-title' }, icon(symbol), title);
+        const selectPeer = button('Manage devices', { iconName: 'devices', onclick: () => selectTab('peers') });
+        const invite = button('Invite a device', { iconName: 'link', onclick: () => selectTab('offline') });
+        const access = (a) => {
+          const name = agentName(a.agent_name);
+          const toggle = h('input', { type: 'checkbox', checked: a.enabled, disabled: !a.enabled && (!canHost || !a.available || !p.enabled), 'aria-label': 'Share ' + name });
+          const gated = a.tier === 'high_risk_gated';
+          const mode = gated ? null : h('select', { class: 'input', 'aria-label': 'Access for ' + name },
+            ...Object.entries(ACCESS_MODE_LABELS).map(([val, label]) => h('option', { value: val, selected: a.access_mode === val }, label)));
+          const save = async () => {
+            toggle.disabled = true;
+            if (mode) mode.disabled = true;
+            try {
+              await api('pap-set-agent-share', { agent_name: a.agent_name, enabled: toggle.checked, access_mode: mode?.value || 'ask_every_call' });
+              await reload();
+            } catch (err) { toast(err.message, { error: true }); await loadPapFull(); }
+          };
+          if (mode) mode.onchange = save;
+          toggle.onchange = save;
+          const owners = paired.filter((pr) => (pr.allowed_agents || []).includes(a.agent_name));
+          return h('div', { class: 'agent-access' },
+            h('label', { class: 'toggle' }, toggle, h('strong', { text: a.enabled ? 'Sharing on' : 'Share' })),
+            mode || h('span', { class: 'subtle', text: 'Ask me every time' }),
+            a.enabled ? h('span', { class: 'subtle', text: !a.available ? 'Offline' : owners.length ? plural(owners.length, 'device') + ' allowed' : 'No devices allowed yet' }) : null);
         };
-        const drawList = () => {
-          listBox.replaceChildren();
-          const q = agentsSearch.trim().toLowerCase();
-          const rows = allAgents.filter((a) => {
-            if (agentsTierFilter === 'shared' && !a.enabled) return false;
-            if (!['all', 'shared'].includes(agentsTierFilter) && a.tier !== agentsTierFilter) return false;
-            if (q && !(a.agent_name + ' ' + a.display_name + ' ' + (TIER_LABELS[a.tier] || '')).toLowerCase().includes(q)) return false;
-            return true;
-          });
-          if (!rows.length) {
-            listBox.append(h('div', { class: 'list-empty', text: 'No agents found.' }));
-            return;
-          }
-          for (const a of rows) {
-            const locked = !a.shareable;
-            const row = h('div', { class: 'pap-agent-row' + (locked ? ' locked' : '') });
-            const info = h('div', { style: 'min-width:210px;flex:1' },
-              h('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap' },
-                h('strong', { text: agentName(a.agent_name) }),
-                h('span', { class: 'pap-tier-pill ' + a.tier, text: TIER_LABELS[a.tier] || a.tier })),
-              locked
-                ? h('div', { class: 'meta', style: 'margin-top:3px', text: a.blocked_reason || 'This agent can only be used on this device.' })
-                : h('div', { class: 'meta', style: 'margin-top:3px', text: `Up to ${plural(a.rate_limit_rpm, 'request')} a minute${a.require_offline_pair ? ' · Only for paired devices' : ''}` }));
-            const controls = h('div', { class: 'pap-agent-controls' });
-            if (locked) {
-              controls.append(h('span', { class: 'chip', text: 'Only on this device' }));
-            } else {
-              const modeSel = h('select', { class: 'input', 'aria-label': 'What other devices can do with ' + agentName(a.agent_name), disabled: a.tier === 'high_risk_gated' },
-                ...Object.entries(ACCESS_MODE_LABELS).map(([val, lbl]) =>
-                  h('option', { value: val, selected: a.access_mode === val }, lbl)));
-              modeSel.onchange = async () => {
-                try {
-                  await api('pap-set-agent-share', { agent_name: a.agent_name, access_mode: modeSel.value });
-                  toast(`${agentName(a.agent_name)}: ${ACCESS_MODE_LABELS[modeSel.value]}`);
-                  await loadPapFull();
-                } catch (e) { toast(e.message, { error: true }); await loadPapFull(); }
-              };
-              const toggleChk = h('input', { type: 'checkbox', checked: Boolean(a.enabled), 'aria-label': 'Share ' + agentName(a.agent_name) });
-              toggleChk.onchange = async () => {
-                try {
-                  await api('pap-set-agent-share', { agent_name: a.agent_name, enabled: toggleChk.checked, access_mode: modeSel.value });
-                  toast((toggleChk.checked ? 'Sharing ' : 'Stopped sharing ') + agentName(a.agent_name) + '.');
-                  await loadPapFull();
-                  refresh();
-                } catch (e) { toggleChk.checked = !toggleChk.checked; toast(e.message, { error: true }); }
-              };
-              controls.append(modeSel, h('label', { class: 'toggle', style: 'margin:0' }, toggleChk, h('span', { class: 'title', text: a.enabled ? 'Shared' : 'Off' })));
-            }
-            row.append(info, controls);
-            listBox.append(row);
-          }
-        };
-        drawTierSeg();
-        drawList();
-        filterBar.append(searchIn, tierSeg);
-        bodyBox.append(filterBar, listBox);
+        const localBox = h('section', { class: 'pap-panel agent-source' },
+          heading('bolt', 'Local AI'),
+          h('p', { class: 'muted', text: local ? 'Ollama on this computer answers one question at a time. You approve each request.' :
+            'Have a model in Ollama? Choose one, give it instructions and try it here. You can use it without an AutoYou server.' }),
+          local ? h('strong', { class: 'model-name', text: p.local_model }) : null,
+          h('div', { class: 'btn-row' },
+            local ? button('Try privately', { kind: 'primary', iconName: 'chat', onclick: tryLocalModel }) : null,
+            button(local ? 'Edit model' : 'Set up Local AI', { kind: local ? '' : 'primary', iconName: local ? 'settings' : 'plus', onclick: () => editLocalModel(reload) })),
+          local ? access(local) : h('p', { class: 'source-note' }, icon('lock', 'icon sm'), 'No model connected. Sharing is off.'));
+        const serverBox = h('section', { class: 'pap-panel agent-source' },
+          heading('server', 'Server agents'),
+          h('p', { class: 'muted', text: remote.length ? 'Only agents the server makes available to this device can answer requests.' :
+            'Connect to an AutoYou server and ask its owner to grant this device access. Available agents will appear here.' }),
+          h('div', { class: 'btn-row' }, S.role !== 'host' ? button('Join a server', { iconName: 'join', onclick: () => openJoin() }) :
+            button('Review role', { iconName: 'settings', onclick: () => go('/settings') })),
+          h('p', { class: 'source-note' }, icon('agent', 'icon sm'), remote.some((a) => a.available) ?
+            plural(remote.filter((a) => a.available).length, 'agent') + ' available' : 'No server agents available'));
+        const support = h('section', { class: 'pap-panel agent-access-summary' },
+          h('div', {}, heading('shield', 'Device access'),
+            h('p', { class: 'muted', text: !canHost ? 'To share with other devices, change your role to Both or Host.' : shared.length ?
+              'Allow agents for each paired device, or send an agent invite with the current selection.' :
+              'Nothing is shared. Turn on sharing for an agent, then choose which devices can use it.' })),
+          h('div', { class: 'btn-row' }, selectPeer, canHost && shared.length ? invite : null));
+        bodyBox.append(h('div', { class: 'agent-sources' }, localBox, serverBox), support);
+        if (remote.length) {
+          const list = h('div', { class: 'pap-scroll-list' });
+          const drawList = () => {
+            const rows = remote.filter((a) => agentName(a.agent_name).toLowerCase().includes(agentsSearch.toLowerCase()));
+            list.replaceChildren(...rows.map((a) => h('div', { class: 'pap-agent-row' },
+              h('strong', { text: agentName(a.agent_name) }),
+              h('span', { class: 'pap-tier-pill ' + a.tier, text: TIER_LABELS[a.tier] || 'Approval required' }), access(a))));
+            if (!rows.length) list.append(h('p', { class: 'list-empty', text: 'No agents match your search.' }));
+          };
+          if (remote.length > 5) bodyBox.append(h('input', { class: 'input agent-search', type: 'search', value: agentsSearch,
+            placeholder: 'Search server agents', 'aria-label': 'Search server agents', oninput: (e) => { agentsSearch = e.target.value; drawList(); } }));
+          else agentsSearch = '';
+          drawList();
+          bodyBox.append(list);
+        }
+        if (entries.length) bodyBox.append(h('details', { class: 'advanced' }, h('summary', { text: 'Request limits per device' }),
+          h('ul', {}, entries.map((a) => h('li', { text: agentName(a.agent_name) + ' - ' + plural(a.rate_limit_rpm, 'request') + ' per minute' })))));
       } else if (agentsTab === 'offline') {
         bodyBox.append(buildOfflinePapPairingPanel());
       } else if (agentsTab === 'approvals') {
@@ -3047,13 +3138,13 @@
         const peers = p.offline_peers || [];
         const list = h('ul', { class: 'list' });
         if (!peers.length) {
-          list.append(h('li', { class: 'list-empty', text: 'No paired devices yet. Create an invite here, or use one from another device.' }));
+          list.append(h('li', { class: 'list-empty', text: 'No paired devices yet. Open Invites to create or use an agent invite.' }));
         }
-        const shared = (p.agents || []).filter((a) => a.enabled);
+        const shared = (p.agents || []).filter((a) => a.effectively_shared);
         for (const peer of peers) {
           // A connected server is not a device that asks for agents here.
           const agentPicks = String(peer.peer_id).startsWith('server:') ? null : h('div', { class: 'chip-row', role: 'group', 'aria-label': 'Agents ' + (peer.peer_name || 'this device') + ' may use', style: 'align-items:center;margin-top:8px' },
-            shared.length ? h('span', { class: 'subtle', text: 'Select the agents it may use:' }) : null,
+            shared.length ? h('span', { class: 'subtle', text: 'Allow access to' }) : null,
             ...shared.map((a) => {
               const allowed = (peer.allowed_agents || []).includes(a.agent_name);
               const pick = h('input', { type: 'checkbox', checked: allowed });
@@ -3064,8 +3155,8 @@
               };
               return h('label', { class: 'check-chip' }, pick, agentName(a.agent_name));
             }),
-            shared.length ? null : h('span', { class: 'subtle', text: 'Share an agent first, then allow it for this device here.' }));
-          const adv = (peer.advertised_agents || []).map((a) => a.agent_name || a.name).filter(Boolean);
+            shared.length ? null : h('span', { class: 'subtle', text: 'To grant access here, turn on an agent in My agents first.' }));
+          const adv = (findConnection(peer.peer_id)?.status === 'online' ? peer.advertised_agents || [] : []).map((a) => a.agent_name || a.name).filter(Boolean);
           list.append(h('li', { class: 'row' },
             avatar(peer.peer_name || peer.peer_id, peer.peer_id),
             h('div', { class: 'body' },
@@ -3080,17 +3171,17 @@
             } })));
         }
         // Ask an agent that another device shares
-        const offered = [...new Set(peers.flatMap((pr) => (pr.advertised_agents || []).map((a) => a.agent_name || a.name)).filter(Boolean))];
-        // People type "Notes"; the other device expects notes_agent.
-        const agentId = (typed) => [...offered, ...(p.agents || []).map((a) => a.agent_name)]
-          .find((id) => [id, agentName(id)].some((name) => name.toLowerCase() === typed.toLowerCase())) || typed;
-        const peerSel = h('select', { class: 'input', 'aria-label': 'Device', onchange: (e) => { papTestPeerId = e.target.value; } },
-          ...peers.map((pr) => h('option', { value: pr.peer_id, selected: papTestPeerId === pr.peer_id }, pr.peer_name || pr.peer_id)));
-        const agentIn = h('input', {
-          class: 'input', value: papTestAgent, list: 'pap-known-agents',
-          'aria-label': 'Agent', placeholder: 'Agent, for example Notes',
-          oninput: (e) => { papTestAgent = e.target.value; },
-        });
+        const providers = peers.filter((pr) => pr.advertised_agents?.length && findConnection(pr.peer_id)?.status === 'online');
+        const peerSel = h('select', { class: 'input', 'aria-label': 'Device' },
+          ...providers.map((pr) => h('option', { value: pr.peer_id, selected: papTestPeerId === pr.peer_id }, pr.peer_name || pr.peer_id)));
+        const agentIn = h('select', { class: 'input', 'aria-label': 'Agent', onchange: (e) => { papTestAgent = e.target.value; } });
+        const showAgents = () => {
+          const provider = providers.find((pr) => pr.peer_id === peerSel.value);
+          const names = (provider?.advertised_agents || []).map((a) => a.agent_name || a.name).filter(Boolean);
+          agentIn.replaceChildren(...names.map((id) => h('option', { value: id, selected: papTestAgent === id }, agentName(id))));
+        };
+        peerSel.onchange = () => { papTestPeerId = peerSel.value; showAgents(); };
+        showAgents();
         const promptIn = h('input', {
           class: 'input', value: papTestPrompt,
           'aria-label': 'Your question', placeholder: 'What do you want to ask?',
@@ -3132,14 +3223,13 @@
             toast('Choose a device, then enter an agent and your question.', { error: true }); return;
           }
           try {
-            await invoke({ peer_id: peerSel.value, agent_name: agentId(agentIn.value.trim()), prompt: promptIn.value.trim() });
+            await invoke({ peer_id: peerSel.value, agent_name: agentIn.value, prompt: promptIn.value.trim() });
           } catch (e) { toast(e.message, { error: true }); }
         });
         bodyBox.append(list,
-          peers.length ? h('div', { class: 'pap-panel', style: 'margin-top:14px' },
+          providers.length ? h('div', { class: 'pap-panel', style: 'margin-top:16px' },
             h('h2', { style: 'margin:0', text: 'Ask a shared agent' }),
             h('p', { class: 'muted', style: 'margin:0', text: 'Ask an agent that another device shares with you.' }),
-            h('datalist', { id: 'pap-known-agents' }, offered.map((id) => h('option', { value: agentName(id) }))),
             h('div', { class: 'input-row' }, peerSel, agentIn),
             h('div', { class: 'input-row' }, promptIn, sendBtn),
             outPre) : null);
@@ -3165,7 +3255,9 @@
 
     const loadPapFull = async (refreshBindings = false) => {
       try {
-        papFullCache = await api('pap-status', refreshBindings ? { refresh: true } : {});
+        const next = await api('pap-status', refreshBindings ? { refresh: true } : {});
+        if (!page.isConnected) return;
+        papFullCache = next;
         drawHero();
         drawTabs();
         drawBody();
@@ -3174,7 +3266,7 @@
     refreshBtn.onclick = () => busy(refreshBtn, () => loadPapFull(true));
     drawHero();
     drawTabs();
-    page.append(heroBox, h('div', { style: 'margin:16px 0 12px' }, tabBar), bodyBox);
+    page.append(heroBox, h('div', { class: 'subnav' }, tabBar), bodyBox);
     main.append(page);
     loadPapFull();
   }
@@ -3207,7 +3299,7 @@
       h('strong', { text: title }), h('small', { text: description }));
       choices.append(choose);
     }
-    return h('section', { class: 'section' }, h('h2', { text: 'Appearance' }),
+    return h('section', { class: 'section appearance' }, h('h2', { text: 'Appearance' }),
       h('p', { class: 'muted', text: 'System follows light or dark mode on this device. If no preference is available, it uses light.' }),
       choices);
   }

@@ -67,8 +67,20 @@ verifier, never the password.
 - A device can have five requests waiting. Requests are limited to 4000 characters.
 - Tickets are signed with a key in `pap-signing.key` (owner-only file mode). A
   changed or unsigned ticket is refused, and five wrong PINs end a ticket.
-- Agents run on the connected AutoYou server under its own sharing rules, so a
-  mistake here cannot give a device more than that server's owner allowed.
+- Server agents also require a live offer from a connected server. The server
+  enforces its own grants. Connect does not ship an inventory of installed agents.
+- Local AI is optional. Choose a trusted local Ollama service. Connect talks to
+  127.0.0.1 on the owner's chosen port. It checks for local GGUF models and
+  rejects remote model markers. The owner controls the runtime and its network
+  access. For offline use, disable Ollama cloud features and verify the runtime.
+- Local instructions are stored in `pap.json` in the profile. Models may repeat
+  them. Never include passwords, keys or confidential information. An approved
+  question goes to the selected model. The owner can read requests. Activity
+  may retain short previews. A model's answer may be inaccurate.
+- Changing or removing the local model clears its agent grants, pending local
+  approvals and outstanding agent tickets that include it. An embedded Connect
+  invite has its own lifetime. Remove a paired device separately to end its
+  other permissions.
 
 ## Known limits
 

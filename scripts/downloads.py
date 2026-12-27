@@ -136,6 +136,12 @@ def release_notes(directory: Path, repository: str, tag: str) -> str:
 
 Windows and macOS may warn you or block installation. Keep your system protections enabled.
 
+## What changed
+
+The window now adapts to the space you give it. **Settings > Appearance** follows your computer or lets you pick one of six themes. Try the [interactive preview](https://autoyou-ai.github.io/AutoYou-Connect/#appearance).
+
+**Personal Agents** starts empty. Connect to a server that offers agents or choose **Set up Local AI** to use a local chat model in Ollama. Test it privately before sharing. You decide which devices can ask questions and approve each local AI request.
+
 ## Share a desktop
 
 Pair the computers first. Open the other device and choose **Share desktop**. Pick one display and choose **Invite to view**. Your guest selects **View desktop**. Sharing starts windowed. **Full screen** or **F11** hides the viewer controls. **Esc** brings them back and releases input. **Stop sharing** on the host ends the session.

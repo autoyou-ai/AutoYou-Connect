@@ -6,6 +6,10 @@ on:
         description: Source ref to freeze for all native jobs
         required: true
         default: main
+      apple_retry:
+        description: Rebuild only Apple silicon on macOS 26 if a hosted runner was unavailable
+        type: boolean
+        default: false
       publish:
         description: Publish the qualified GitHub release
         type: boolean
@@ -15,23 +19,26 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: connect-release-${{ github.ref }}
+  group: connect-release-${{ github.ref }}-${{ inputs.apple_retry || false }}
   cancel-in-progress: false
 jobs:
   source:
     runs-on: ubuntu-24.04
     outputs:
       revision: ${{ steps.identity.outputs.revision }}
+      platforms: ${{ steps.identity.outputs.platforms }}
       version: ${{ steps.identity.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.ref }}
       - id: identity
+        env:
+          APPLE_RETRY: ${{ inputs.apple_retry || false }}
         shell: bash
         run: |
           python3 - <<'PY'
-          import os, pathlib, re, subprocess, sys
+          import json, os, pathlib, re, subprocess, sys
           sys.path.insert(0, 'scripts')
           import release
           version = release.version()
@@ -40,7 +47,20 @@ jobs:
           if os.environ['GITHUB_REF_TYPE'] == 'tag' and os.environ['GITHUB_REF_NAME'] != 'v' + version:
               raise SystemExit('Tag and source version differ')
           revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          runners = {
+              'x86_64-pc-windows-msvc': 'windows-2025',
+              'aarch64-pc-windows-msvc': 'windows-11-arm',
+              'aarch64-apple-darwin': 'macos-15',
+              'x86_64-apple-darwin': 'macos-15-intel',
+              'x86_64-unknown-linux-gnu': 'ubuntu-24.04',
+              'aarch64-unknown-linux-gnu': 'ubuntu-24.04-arm',
+          }
+          assert set(runners) == set(release.TARGETS)
+          if os.environ['APPLE_RETRY'] == 'true':
+              runners = {'aarch64-apple-darwin': 'macos-26'}
+          platforms = [{'os': runner, 'target': target} for target, runner in runners.items()]
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('platforms=' + json.dumps(platforms), file=output)
               output.write(f'revision={revision}\nversion={version}\n')
           PY
   native:
@@ -49,19 +69,7 @@ jobs:
       fail-fast: false
       max-parallel: 6
       matrix:
-        include:
-          - os: windows-2025
-            target: x86_64-pc-windows-msvc
-          - os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-          - os: macos-15
-            target: aarch64-apple-darwin
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
+        include: ${{ fromJSON(needs.source.outputs.platforms) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -137,7 +145,7 @@ jobs:
           retention-days: 14
   publish:
     needs: [source, native]
-    if: github.repository == 'autoyou-ai/AutoYou-Connect' && (startsWith(github.ref, 'refs/tags/v') || inputs.publish)
+    if: github.repository == 'autoyou-ai/AutoYou-Connect' && !inputs.apple_retry && (startsWith(github.ref, 'refs/tags/v') || inputs.publish)
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -77,72 +77,30 @@ impl PapAccessMode {
     }
 }
 
-/// Built-in AutoYou agents paired with their immutable safety tier and friendly label.
-pub const BUILTIN_AGENT_CATALOG: &[(&str, &str, PapSafetyTier)] = &[
-    // Tier 1: Public safe
-    ("page_agent", "Page Agent", PapSafetyTier::PublicSafe),
-    ("profile_agent", "Profile", PapSafetyTier::PublicSafe),
-    ("website_agent", "Website Agent", PapSafetyTier::PublicSafe),
-    ("education_agent", "Education Agent", PapSafetyTier::PublicSafe),
-    ("games_agent", "Games", PapSafetyTier::PublicSafe),
-    ("skills_agent", "Skills Agent", PapSafetyTier::PublicSafe),
-    // Tier 2: Personal scoped
-    ("notes_agent", "Notes Agent", PapSafetyTier::PersonalScoped),
-    ("tasks_agent", "Tasks Agent", PapSafetyTier::PersonalScoped),
-    ("reminders_agent", "Reminders", PapSafetyTier::PersonalScoped),
-    ("diary_agent", "Diary", PapSafetyTier::PersonalScoped),
-    ("memory_agent", "Memory Agent", PapSafetyTier::PersonalScoped),
-    ("organizer_agent", "Organizer Agent", PapSafetyTier::PersonalScoped),
-    ("prompts_agent", "Prompts Agent", PapSafetyTier::PersonalScoped),
-    ("music_agent", "Music", PapSafetyTier::PersonalScoped),
-    ("media_agent", "Media", PapSafetyTier::PersonalScoped),
-    ("media_generation_agent", "Media Generation Agent", PapSafetyTier::PersonalScoped),
-    ("internet_agent", "Internet Agent", PapSafetyTier::PersonalScoped),
-    ("assistant_agent", "Assistant Agent", PapSafetyTier::PersonalScoped),
-    ("hosting_agent", "Hosting Agent", PapSafetyTier::PersonalScoped),
-    ("app_builder_agent", "App Builder", PapSafetyTier::PersonalScoped),
-    // Tier 3: High-risk gated
-    ("files_agent", "Files Agent", PapSafetyTier::HighRiskGated),
-    ("browser_agent", "Browser Agent", PapSafetyTier::HighRiskGated),
-    ("proxy_agent", "Web Access Agent", PapSafetyTier::HighRiskGated),
-    ("location_agent", "Location Agent", PapSafetyTier::HighRiskGated),
-    ("backup_agent", "Backup Agent", PapSafetyTier::HighRiskGated),
-    ("voice_training_agent", "Voice Training Agent", PapSafetyTier::HighRiskGated),
-    ("model_picker_agent", "Model Picker Agent", PapSafetyTier::HighRiskGated),
-    ("hermes_agent", "Hermes Agent", PapSafetyTier::HighRiskGated),
-    ("openclaw_agent", "OpenClaw Agent", PapSafetyTier::HighRiskGated),
-    ("data_collector_agent", "Data Collector Agent", PapSafetyTier::HighRiskGated),
-    ("fine_tuning_agent", "Fine Tuning Agent", PapSafetyTier::HighRiskGated),
-    ("donation_agent", "Donation Agent", PapSafetyTier::HighRiskGated),
-    ("earnings_agent", "Earnings Agent", PapSafetyTier::HighRiskGated),
-    ("ads_watching_agent", "Ads Watching Agent", PapSafetyTier::HighRiskGated),
-    ("build_prompt_agent", "Prompt Builder", PapSafetyTier::HighRiskGated),
-    ("agent_builder_agent", "Agent Builder Agent", PapSafetyTier::HighRiskGated),
-    ("coding_agent", "Coding Agent", PapSafetyTier::HighRiskGated),
-    ("pi_agent", "Pi Agent", PapSafetyTier::HighRiskGated),
-    ("cli_agent", "Command Line Agent", PapSafetyTier::HighRiskGated),
-    ("claude_cli_agent", "Claude Command Line Agent", PapSafetyTier::HighRiskGated),
-    ("codex_desktop_agent", "Codex Desktop Agent", PapSafetyTier::HighRiskGated),
-    ("claude_desktop_agent", "Claude Desktop Agent", PapSafetyTier::HighRiskGated),
-    ("antigravity_agent", "Antigravity Agent", PapSafetyTier::HighRiskGated),
-    // Tier 4: Hard-blocked (never shareable)
-    ("admin_agent", "Admin Agent", PapSafetyTier::NeverShareable),
-    ("mac_security_agent", "macOS Security Agent", PapSafetyTier::NeverShareable),
-    ("win_security_agent", "Windows Security Agent", PapSafetyTier::NeverShareable),
-    ("remote_desktop_agent", "Remote Desktop Agent", PapSafetyTier::NeverShareable),
-    ("client_browser_control_agent", "In-App Browser Agent", PapSafetyTier::NeverShareable),
-    ("pap_agent", "Personal Agents", PapSafetyTier::NeverShareable),
-];
-
-/// Classify any built-in or custom agent name into its immutable PAP safety tier.
-/// Unknown agents always fail safe to [`PapSafetyTier::HighRiskGated`].
+/// Compatibility rules for the wire protocol. These never populate the UI or grant access.
+/// A remote endpoint cannot classify itself as safe. Unknown capabilities require approval.
 pub fn classify_agent_tier(agent_name: &str) -> PapSafetyTier {
-    let norm = agent_name.trim().to_ascii_lowercase();
-    BUILTIN_AGENT_CATALOG
-        .iter()
-        .find(|(name, _, _)| *name == norm)
-        .map(|(_, _, tier)| *tier)
-        .unwrap_or(PapSafetyTier::HighRiskGated)
+    match agent_name.trim().to_ascii_lowercase().as_str() {
+        name if never_shareable_reason(name).is_some() => PapSafetyTier::NeverShareable,
+        "page_agent" | "profile_agent" | "website_agent" | "education_agent" | "games_agent" | "skills_agent" => {
+            PapSafetyTier::PublicSafe
+        }
+        "notes_agent"
+        | "tasks_agent"
+        | "reminders_agent"
+        | "diary_agent"
+        | "memory_agent"
+        | "organizer_agent"
+        | "prompts_agent"
+        | "music_agent"
+        | "media_agent"
+        | "media_generation_agent"
+        | "internet_agent"
+        | "assistant_agent"
+        | "hosting_agent"
+        | "app_builder_agent" => PapSafetyTier::PersonalScoped,
+        _ => PapSafetyTier::HighRiskGated,
+    }
 }
 
 pub fn never_shareable_reason(agent_name: &str) -> Option<&'static str> {
@@ -606,7 +564,7 @@ mod tests {
         assert_eq!(classify_agent_tier("page_agent"), PapSafetyTier::PublicSafe);
         assert_eq!(classify_agent_tier("cli_agent"), PapSafetyTier::HighRiskGated);
         assert_eq!(classify_agent_tier("custom_unknown_agent"), PapSafetyTier::HighRiskGated);
-        assert_eq!(BUILTIN_AGENT_CATALOG.len(), 49);
+        assert_eq!(classify_agent_tier("new_capability"), PapSafetyTier::HighRiskGated);
     }
 
     /// Written by AutoYou Server; `test_pap_offline_ticket_vector.py` there holds the same text.

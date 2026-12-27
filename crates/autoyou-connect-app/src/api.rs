@@ -561,6 +561,29 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
             )
         }
         // ---------- Personal Agent Protocol (Poppy v1.0) & Offline Pairing ----------
+        "pap-local-settings" => Ok(json!({"model":engine.pap.local_model()})),
+        "pap-local-models" => {
+            let port = body["port"]
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .ok_or_else(|| ApiError::invalid("Enter a local Ollama port."))?;
+            Ok(json!({"models":crate::local_model::models(port).await?}))
+        }
+        "pap-local-save" => {
+            let config: Option<crate::local_model::Model> = if body["remove"] == true {
+                None
+            } else {
+                let model: crate::local_model::Model =
+                    serde_json::from_value(body["model"].clone()).map_err(|_| ApiError::invalid("Choose a local model."))?;
+                model.verify().await?;
+                Some(model)
+            };
+            engine.pap.configure_model(config)?;
+            engine.broadcast_pap_offline_bind();
+            engine.emit(json!({"type":"state"}));
+            Ok(json!({"ok":true}))
+        }
+        "pap-local-test" => Ok(json!({"text":engine.pap.ask_model(&text(body,"prompt"),None).await?})),
         "pap-status" => {
             if body.get("refresh").and_then(Value::as_bool) == Some(true) {
                 engine.refresh_pap_server_bindings();
@@ -656,6 +679,7 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
         }
         "pap-revoke-peer" => {
             let removed = engine.pap.revoke_peer(&text(body, "peer_id"));
+            engine.broadcast_pap_offline_bind();
             engine.emit(json!({"type": "state"}));
             Ok(json!({"revoked": removed}))
         }

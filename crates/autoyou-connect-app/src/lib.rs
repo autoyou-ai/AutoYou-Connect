@@ -13,6 +13,7 @@ pub mod engine;
 pub mod files;
 #[cfg(target_os = "linux")]
 pub mod linux;
+mod local_model;
 pub mod pairing_manager;
 pub mod pap;
 pub mod qr;
