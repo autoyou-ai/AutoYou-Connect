@@ -195,7 +195,7 @@ async fn handle_lan_http(
     let raw_body = String::from_utf8_lossy(&body_bytes).trim().to_string();
 
     // Unauthenticated LAN requests require CPace unless loopback + host explicitly in Normal mode.
-    let require_cpace_only = !(peer_addr.ip().is_loopback() && !host.config_snapshot().security_mode.needs_password());
+    let require_cpace_only = !peer_addr.ip().is_loopback() || host.config_snapshot().security_mode.needs_password();
 
     let command = match path.as_str() {
         "/api/autopair_hello" => {

@@ -178,7 +178,9 @@ EOF
 
 printf '%s\n' "$deb_depends" >"$tar_stage/RUNTIME-DEPENDENCIES.txt"
 tar -C "$work" -czf "$out/$tar_name" "AutoYou-Connect-$version"
-dpkg-deb --build --root-owner-group "$deb_root" "$out/$deb_name"
+# XZ keeps offline payload verification portable to Python 3.12 and older
+# supported Debian tooling; dpkg's host-dependent default can be Zstandard.
+dpkg-deb --build --root-owner-group -Zxz "$deb_root" "$out/$deb_name"
 
 cd "$out"
 sha256sum "$deb_name" >"$deb_name.sha256"

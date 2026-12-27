@@ -18,8 +18,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn temp_dir(name: &str) -> PathBuf {
+    static NEXT_ROOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = NEXT_ROOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let base = std::env::var_os("AUTOYOU_TEST_ROOT").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join(format!("ayc-http-{name}-{}-{}", std::process::id(), autoyou_connect_wire::now_ms()))
+    base.join(format!("ayc-http-{name}-{}-{}-{sequence}", std::process::id(), autoyou_connect_wire::now_ms()))
 }
 
 /// The "already built" app: GET /hello and POST /echo.

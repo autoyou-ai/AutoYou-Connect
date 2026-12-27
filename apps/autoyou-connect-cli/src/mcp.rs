@@ -85,7 +85,7 @@ impl Server {
         if !request.is_object()
             || request["jsonrpc"] != "2.0"
             || method.is_none()
-            || (!notification && !(id.is_string() || id.is_i64() || id.is_u64()))
+            || !(notification || id.is_string() || id.is_i64() || id.is_u64())
         {
             return Some(error(Value::Null, -32600, "Invalid JSON-RPC request"));
         }

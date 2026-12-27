@@ -839,7 +839,7 @@ impl BlePeripheralHost {
     pub fn stop(&self) {
         {
             let mut lock = self.runtime.active.lock().unwrap_or_else(|p| p.into_inner());
-            if !lock.as_ref().is_some_and(|a| a.generation == self.generation) {
+            if lock.as_ref().is_none_or(|a| a.generation != self.generation) {
                 return;
             }
             *lock = None;

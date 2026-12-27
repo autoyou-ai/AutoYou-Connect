@@ -28,8 +28,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const FAST_KDF: KdfParams = KdfParams { m_kib: 8 * 1024, t: 1, p: 1 };
 
 fn temp_dir(name: &str) -> PathBuf {
+    static NEXT_ROOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = NEXT_ROOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let base = std::env::var_os("AUTOYOU_TEST_ROOT").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let unique = format!("ayc-core-{name}-{}-{}", std::process::id(), autoyou_connect_core::wire::now_ms());
+    let unique = format!("ayc-core-{name}-{}-{}-{sequence}", std::process::id(), autoyou_connect_core::wire::now_ms());
     base.join(unique)
 }
 

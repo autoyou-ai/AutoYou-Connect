@@ -2036,7 +2036,7 @@ impl Engine {
                     lock(&eng.pending_calls).remove(&session_num);
                     {
                         let mut visitors = lock(&eng.live_host_sctp);
-                        if !visitors.get(&vid_close).is_some_and(|visitor| visitor.session_num == session_num) {
+                        if visitors.get(&vid_close).is_none_or(|visitor| visitor.session_num != session_num) {
                             return;
                         }
                         visitors.remove(&vid_close);
@@ -2183,7 +2183,7 @@ impl Engine {
     /// Old readers can finish after a replacement session has been installed.
     fn remove_server_session(&self, id: &str, session_num: u64) -> bool {
         let mut servers = lock(&self.live_servers);
-        if !servers.get(id).is_some_and(|server| server.session_num == session_num) {
+        if servers.get(id).is_none_or(|server| server.session_num != session_num) {
             return false;
         }
         servers.remove(id);

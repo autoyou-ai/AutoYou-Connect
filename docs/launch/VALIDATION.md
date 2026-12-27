@@ -107,7 +107,18 @@ The subsequent documentation receipt does not change compiled sources.
   including separate failed and stale NSIS cases). Four shell packagers passed
   syntax checks. Maintainer-memory validation passed.
 
-No package was installed, submitted, pushed or published during this preparation.
-The bundled three-OS CI workflow is prepared source, not a completed remote CI
-run. Native macOS/Linux builds, physical mobile devices, real media permissions,
-cross-machine WAN/relay and specific harness clients still need acceptance.
+The initial preparation record above predates the standalone public repository.
+Current source and live CI results are available at
+[AutoYou-Connect](https://github.com/autoyou-ai/AutoYou-Connect) and its
+[Actions page](https://github.com/autoyou-ai/AutoYou-Connect/actions).
+[Native release qualification](../NATIVE_RELEASES.md) requires matching source
+commits, tested executable hashes, archive contents, license resources and
+GitHub attestations across all six native targets before download publication.
+
+Subsequent local checks built a Windows NSIS installer and portable ZIP, ran
+the shipped Windows CLI and desktop startup smoke, and installed the Ubuntu
+24.04 DEB in a minimal container without network access. Its CLI and WSLg
+desktop startup smoke passed. These use disposable profiles and synthetic
+identities. They do not prove physical audio/capture/input or mobile/WAN
+interoperability. See [native desktop status](../NATIVE_DESKTOP.md) for the
+implemented Rust transport/control layer and remaining product integration.

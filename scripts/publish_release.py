@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from urllib.parse import quote
 
 import release
 
@@ -34,18 +35,61 @@ def check_remote_assets(document: dict, files: dict[str, Path]) -> set[str]:
     return found
 
 
+def release_notes(directory: Path, repository: str, tag: str) -> str:
+    rows = []
+    receipts = [json.loads(path.read_text(encoding="utf-8")) for path in directory.glob("*.receipt.json")]
+    receipts.sort(key=lambda receipt: list(release.TARGETS).index(receipt["target"]))
+    for receipt in receipts:
+        system, architecture = release.TARGETS[receipt["target"]]
+        assets = [item["name"] for item in receipt["assets"] if not item["name"].endswith((".sha256", ".sbom.json"))]
+        def link(suffix, label):
+            name = next(name for name in assets if name.endswith(suffix))
+            return f"[{label}](https://github.com/{repository}/releases/download/{tag}/{quote(name, safe='')})"
+        if system == "windows":
+            installer, portable, cli = link(".exe", "Setup EXE"), link(".zip", "Portable ZIP"), "Included in ZIP"
+        elif system == "macos":
+            installer, portable, cli = link(".dmg", "DMG"), link(".zip", "App ZIP"), link(".tar.gz", "CLI archive")
+        else:
+            installer, portable, cli = link(".deb", "Ubuntu DEB"), link(".tar.gz", "Portable archive"), "Included in archive"
+        label = {"windows": "Windows", "macos": "macOS", "linux": "Ubuntu / WSL"}[system]
+        rows.append(f"| {label} | {architecture} | {installer} | {portable} | {cli} |")
+    return (
+        "Choose the operating system and CPU used by your computer.\n\n"
+        "| Platform | CPU | Installer | Portable | CLI |\n"
+        "| --- | --- | --- | --- | --- |\n" + "\n".join(rows) + "\n\n"
+        "Windows candidates have no Authenticode signature and retain `UNOFFICIAL-UNSIGNED` labels. "
+        "macOS application candidates are ad-hoc signed, not notarized, and retain `UNOFFICIAL-ADHOC` labels. "
+        "Store distribution and production signing are separate.\n\n"
+        "All six native targets passed workspace tests, strict Clippy, the CLI protocol smoke and bundled desktop UI startup. "
+        "Receipts identify one source commit and the exact tested executable hashes. Portable payloads include the tested "
+        "binaries and license notices. Ubuntu DEB files declare the required runtime libraries; portable archives list them.\n\n"
+        "Verify `SHA256SUMS` and the GitHub build attestations before installation. Dependency inventories, native receipts "
+        "and `QUALIFICATION.json` accompany the downloads.\n\n"
+        f"See the [support matrix](https://github.com/{repository}/blob/{tag}/docs/SUPPORT.md) and "
+        f"[native desktop implementation status](https://github.com/{repository}/blob/{tag}/docs/NATIVE_DESKTOP.md). "
+        "Native startup and encoded media/control tests do not qualify unfinished physical capture, system audio or native "
+        "input/viewer integration. No store release is announced here.\n"
+    )
+
+
 def publish(directory: Path, revision: str, repository: str):
     if repository != "autoyou-ai/AutoYou-Connect":
         raise ValueError("This publisher is scoped to the AutoYou-Connect repository")
     source_version = release.version()
     qualification = release.verify_set(directory, revision, set(release.TARGETS), source_version)
+    provenance = []
     for receipt in sorted(directory.glob("*.receipt.json")):
         # The attested receipt identifies every packaged byte, both tested
         # executables and their source revision. Verify its CI origin as well
         # as the local content hashes before creating a tag or release.
-        subprocess.run(["gh", "attestation", "verify", str(receipt), "--repo", repository,
-                        "--signer-workflow", repository + "/.github/workflows/release.yml",
-                        "--source-digest", revision, "--deny-self-hosted-runners"], check=True)
+        verified = json.loads(subprocess.check_output([
+            "gh", "attestation", "verify", str(receipt), "--repo", repository,
+            "--signer-workflow", repository + "/.github/workflows/release.yml",
+            "--source-digest", revision, "--deny-self-hosted-runners", "--format", "json"], text=True, encoding="utf-8"))
+        if not isinstance(verified, list) or not verified:
+            raise ValueError("GitHub did not return a verified native build attestation")
+        provenance.append({"receipt": receipt.name, "sha256": release.sha256(receipt), "verified_attestations": len(verified)})
+    qualification["provenance"] = provenance
     tag = "v" + source_version
     ref = api(f"repos/{repository}/git/ref/tags/{tag}", missing_ok=True)
     if ref is not None:
@@ -67,17 +111,7 @@ def publish(directory: Path, revision: str, repository: str):
         sums.write_text("".join(release.sha256(path) + "  " + name + "\n" for name, path in sorted(files.items())), encoding="utf-8")
         files[sums.name] = sums
         notes = temporary / "notes.md"
-        notes.write_text(
-            "Native Windows, macOS and Ubuntu builds for x64 and ARM64.\n\n"
-            "Each native job passed workspace tests, strict Clippy, the CLI protocol smoke and bundled desktop UI startup. "
-            "The receipts identify the source commit, CPU architecture and exact tested binary hashes.\n\n"
-            "Windows files marked UNOFFICIAL-UNSIGNED have no Authenticode signature. "
-            "macOS files marked UNOFFICIAL-ADHOC are ad-hoc signed and are not notarized. "
-            "Linux runtime dependencies accompany the portable archives and are declared by the DEB packages. "
-            "These signature labels are retained on the downloadable files.\n\n"
-            "Verify SHA256SUMS and the GitHub build provenance before installation. "
-            "See the support matrix for OS permissions and hardware/service acceptance limits.\n",
-            encoding="utf-8")
+        notes.write_text(release_notes(directory, repository, tag), encoding="utf-8")
         if current is not None:
             present = check_remote_assets(current, files)
         else:

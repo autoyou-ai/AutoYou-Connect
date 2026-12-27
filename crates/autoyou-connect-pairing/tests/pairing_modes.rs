@@ -36,8 +36,10 @@ use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
 fn test_dir(label: &str) -> PathBuf {
+    static NEXT_ROOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = NEXT_ROOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let base = std::env::var_os("AUTOYOU_TEST_ROOT").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let dir = base.join(format!("ayc-pair-{label}-{}-{}", std::process::id(), autoyou_connect_wire::now_ms()));
+    let dir = base.join(format!("ayc-pair-{label}-{}-{}-{sequence}", std::process::id(), autoyou_connect_wire::now_ms()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

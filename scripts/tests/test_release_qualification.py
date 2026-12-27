@@ -130,6 +130,54 @@ class Qualification(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "checksum and SBOM"):
                 release.verify_payloads(root, receipt)
 
+    def test_private_state_inside_an_archive_is_rejected_even_with_matching_outer_hashes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            artifact, _, receipt = self.fixture(root)
+            with tarfile.open(artifact) as original:
+                contents = [(item, original.extractfile(item).read()) for item in original if item.isfile()]
+            with tarfile.open(artifact, "w:gz") as archive:
+                for item, data in contents:
+                    archive.addfile(item, io.BytesIO(data))
+                data = b"Synthetic test state, never an operator credential"
+                item = tarfile.TarInfo("AutoYou-Connect-1.2.3/identity.key")
+                item.size = len(data)
+                archive.addfile(item, io.BytesIO(data))
+            digest = release.sha256(artifact)
+            artifact.with_name(artifact.name + ".sha256").write_text(digest + "  " + artifact.name + "\n")
+            sbom_path = artifact.with_name(artifact.name + ".sbom.json")
+            sbom = json.loads(sbom_path.read_text())
+            sbom["metadata"]["component"]["hashes"][0]["content"] = digest
+            sbom_path.write_text(json.dumps(sbom))
+            with self.assertRaisesRegex(ValueError, "private state"):
+                release.verify_payloads(root, receipt)
+
+    def test_cross_platform_notice_line_endings_preserve_text_but_not_binary_hashes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            legal = root / "source"
+            binary = executable("elf", False)
+            expected = {"autoyou-connect": hashlib.sha256(binary).hexdigest()}
+            artifact = root / "synthetic.tar.gz"
+            entries = {"autoyou-connect": binary}
+            for name, source in release.release_payload.LEGAL.items():
+                data = (release.ROOT / source).read_bytes()
+                if not name.endswith(".zip"):
+                    data = data.replace(b"\r\n", b"\n")
+                entries[name] = data
+                path = legal / source
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data.replace(b"\n", b"\r\n") if not name.endswith(".zip") else data)
+            with tarfile.open(artifact, "w:gz") as archive:
+                for name, data in entries.items():
+                    item = tarfile.TarInfo("AutoYou-Connect-test/" + name)
+                    item.size, item.mode = len(data), 0o755
+                    archive.addfile(item, io.BytesIO(data))
+            release.release_payload.verify(artifact, expected, legal, "linux")
+            (legal / "NOTICE").write_bytes(b"Altered notice")
+            with self.assertRaisesRegex(ValueError, "notice is missing or altered"):
+                release.release_payload.verify(artifact, expected, legal, "linux")
+
 
 if __name__ == "__main__":
     unittest.main()
