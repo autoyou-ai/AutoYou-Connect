@@ -123,20 +123,23 @@ pub fn video(stop: Stop, peer: PeerSession, source: u64, display: Display) {
     let mut sender = Sender::new(peer, source);
     run(stop.clone(), move || {
         let input = capture::Source::open().map_err(|e| e.to_string())?;
-        let mut last = Vec::new();
-        let mut previous = Instant::now();
+        let mut last = None;
+        let mut last_sent = Instant::now();
         while !stop.load(Ordering::Acquire) && sender.peer.permits(scope::MEDIA) {
             let now = Instant::now();
-            let jpeg = capture::frame(&input, display).map_err(|e| e.to_string())?;
+            if last_sent.elapsed() >= Duration::from_secs(2) {
+                last = None;
+            }
+            let jpeg = capture::frame(&input, display, &mut last).map_err(|e| e.to_string())?;
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            if last != jpeg || previous.elapsed() >= Duration::from_secs(2) {
-                last.clone_from(&jpeg);
+            if let Some(jpeg) = jpeg {
                 sender.send(Some(display.encoded_size()), jpeg)?;
-                previous = Instant::now();
+                last_sent = Instant::now();
             }
-            thread::sleep(Duration::from_millis(100).saturating_sub(now.elapsed()));
+            let interval = if last_sent.elapsed() >= Duration::from_millis(500) { 175 } else { 100 };
+            thread::sleep(Duration::from_millis(interval).saturating_sub(now.elapsed()));
         }
         Ok(())
     });

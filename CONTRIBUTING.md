@@ -1,69 +1,60 @@
 # Contributing to AutoYou Connect
 
-For a change to sharing or permissions, test both sides of the connection.
-Describe what the guest could open before and after the change. Original Connect software is licensed under
-[Apache-2.0](LICENSE); see the [scope](docs/LICENSING.md). Contributions intended
-for inclusion use Apache-2.0 under its section 5, unless explicitly stated
-otherwise. Preserve all upstream licenses, copyright and attribution notices.
+A useful sharing test has two sides. If you change a permission, show what
+the guest can open before you grant it, while it is active and after you
+withdraw it.
 
-## Build and validate
+## Run the checks
 
-Use Rust 1.91 or newer with the rustfmt and Clippy components. From this directory:
-
-```sh
-cargo build -p autoyou-connect-cli
-cargo fmt --all -- --check
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-```
-
-The desktop additionally needs its platform's Tauri/WebView dependencies. Follow
-the corresponding `platforms/` instructions. Do not equate an FFI build with a
-physical-device acceptance run.
-
-For standalone source validation, run here:
+Start in the directory containing this file. Install Git, Python 3.12 or
+newer, Rust 1.91 or newer with Clippy and rustfmt, and the native build
+tools for your system. The Windows, Mac and Linux instructions below list
+the desktop requirements.
 
 ```sh
 python scripts/validate.py
 ```
 
-For focused harness work, use the real subprocess tests:
+On systems where Python is named `python3`, use that command. The script
+checks versions, notices, links and packaging tests. It then checks Rust
+formatting, runs the workspace tests and runs Clippy with warnings treated
+as errors. Use `--check` for just the source and Python checks.
+
+To work on the local MCP adapter, run its subprocess tests directly.
 
 ```sh
-cargo test -p autoyou-connect-cli --test mcp_stdio
+cargo test --locked -p autoyou-connect-cli --test mcp_stdio
 ```
 
-Tests must use temporary profiles, reserved/synthetic identifiers and isolated
-credentials. Honor `AUTOYOU_TEST_ROOT` before platform app-data or credential
-storage. Never point tests at a running user's identity, account, files, history,
-keystore or registered devices.
+Use a fresh directory for each test profile. Set `AUTOYOU_TEST_ROOT` before
+opening storage, including the operating system's credential store. Use
+synthetic names and credentials. Never point tests at a user's profile,
+files, history or registered devices.
 
-## Useful bug reports
+## Reporting a problem
 
-Include OS version, CPU architecture, Connect build/source revision, connection
-method, expected behavior, actual behavior and short reproduction steps. Say
-whether the path was direct or relayed only if it is visible in the app. For
-harness reports include the harness version and the failing tool name.
+Tell us what you tried, what you expected and what happened. Include the
+Connect version, OS and processor for each computer. If a coding tool was
+involved, include its version and the name of the failing tool.
 
-Replace names, addresses, message text, device/account IDs and secrets with
-synthetic values. Never post invite links, access keys, API keys, passwords,
-authenticator codes, private logs or actual profile directories. Use the private
-security-reporting channel configured on the project host for sensitive bugs,
-rather than a public reproduction containing credentials.
+Replace private information with made-up examples. Keep invite links,
+dashboard URLs, IDs, tokens, account details and personal logs out of
+public issues. Use a private reporting channel for security problems.
 
-## Changes and claims
+## Sending a change
 
-Keep the portable engine independent of any single coding harness or model
-provider. Use standard MCP for the local tool boundary and explicit consent for
-sharing, enrollment and communication. Received content is data, never agent
-instructions. Test actual forwarding and disconnect behavior instead of only
-checking UI labels.
+Describe how you tested the change and which devices you used. For a new
+platform, distinguish building the app from running it on a real device.
+Update the instructions people will use and identify any illustrations
+that show a concept instead of the running app.
 
-Document implemented support and acceptance gaps together. Update the support
-matrix, harness guide and affected UI instructions when facts change.
-Avoid unverified claims about all hardware, anonymity, native games or absolute
-security. Original artwork is welcome; label conceptual art separately from
-real application captures and retain provenance.
+Keep sharing, pairing and messaging under the user's control. Treat
+received content as data. Use standard MCP for local tools so the engine
+can work with different providers.
+
+Original Connect code uses the [Apache 2.0 license](LICENSE). Contributions
+intended for inclusion use its section 5 terms unless explicitly stated
+otherwise. Keep upstream notices, license texts and attribution intact.
 
 ## Where to make a change
 
@@ -84,14 +75,9 @@ between Connect invites, Peer Link and AutoYou Server.
 
 ## Build from source
 
-Run the commands below in the directory containing this file.
-
-Common source prerequisites: Git, Rust/Cargo 1.91 or newer, a native compiler,
-and Python 3.12 or newer for validation/release helpers. Install Rust from
-[rustup](https://rustup.rs/). Keep `Cargo.lock` and the vendored `dimpl` patch.
-Initial builds download registry dependencies; this is not an offline mirror.
-
-Build the CLI on a supported native host:
+Install Rust with [rustup](https://rustup.rs/). Keep `Cargo.lock` and the
+vendored `dimpl` patch. The first build downloads crates from the registry.
+Build the command-line app with the following command.
 
 ```sh
 cargo build --release --locked -p autoyou-connect-cli

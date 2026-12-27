@@ -2,6 +2,7 @@
 
 use autoyou_connect_app::desktop::PixelRect;
 use jpeg_encoder::{ColorType, Encoder};
+use ring::digest;
 use std::error::Error;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -144,7 +145,7 @@ pub fn displays() -> std::result::Result<Vec<Display>, String> {
     Ok(items)
 }
 
-pub fn frame(source: &Source, selected: Display) -> Result<Vec<u8>> {
+pub fn frame(source: &Source, selected: Display, previous: &mut Option<digest::Digest>) -> Result<Option<Vec<u8>>> {
     if !source.displays()?.contains(&selected) {
         return Err("The display layout changed".into());
     }
@@ -175,12 +176,23 @@ pub fn frame(source: &Source, selected: Display) -> Result<Vec<u8>> {
         }
         scaled.as_slice()
     };
-    let mut jpeg = Vec::with_capacity(dw * dh / 8);
+    encode_changed(data, w, h, bgr, previous)
+}
+
+// Compare the scaled pixels before encoding a static screen. Remember 32
+// bytes between captures, even for a large display.
+fn encode_changed(data: &[u8], w: u16, h: u16, bgr: bool, previous: &mut Option<digest::Digest>) -> Result<Option<Vec<u8>>> {
+    let fingerprint = digest::digest(&digest::SHA256, data);
+    if previous.as_ref().is_some_and(|last| last.as_ref() == fingerprint.as_ref()) {
+        return Ok(None);
+    }
+    let mut jpeg = Vec::with_capacity(w as usize * h as usize / 8);
     Encoder::new(&mut jpeg, 78).encode(data, w, h, if bgr { ColorType::Bgra } else { ColorType::Rgba })?;
     if jpeg.len() > MAX_BYTES {
         return Err("Desktop frame exceeds the size limit".into());
     }
-    Ok(jpeg)
+    *previous = Some(fingerprint);
+    Ok(Some(jpeg))
 }
 
 // Only admit the baseline, three-component JPEG emitted by this encoder.
@@ -225,6 +237,19 @@ pub fn valid_frame(bytes: &[u8], width: u16, height: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_desktop_skips_encoding_until_a_change_or_refresh() {
+        let mut previous = None;
+        let mut data = [0; 16 * 16 * 4];
+        let first = encode_changed(&data, 16, 16, false, &mut previous).unwrap().unwrap();
+        assert!(valid_frame(&first, 16, 16));
+        assert!(encode_changed(&data, 16, 16, false, &mut previous).unwrap().is_none());
+        data[0] = 255;
+        assert!(encode_changed(&data, 16, 16, false, &mut previous).unwrap().is_some());
+        previous = None;
+        assert!(encode_changed(&data, 16, 16, false, &mut previous).unwrap().is_some());
+    }
+
     #[test]
     fn validate_actual_encoded_dimensions_before_display() {
         let mut data = Vec::new();

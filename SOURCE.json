@@ -1,7 +1,7 @@
 {
   "product": "AutoYou Connect",
   "version": "81.9.2",
-  "revision": "f304a109197303e3dbf66b38e8b089f315cde2b5",
+  "revision": "5aa24b3f8b3ca36c4d157b25785373f06948c11e",
   "scope": "Committed Connect tree only; no parent repository or Git history",
   "files": 420
 }

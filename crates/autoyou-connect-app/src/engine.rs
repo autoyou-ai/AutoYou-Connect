@@ -2409,9 +2409,13 @@ impl Engine {
         }
         drop(live_srvs);
 
+        // A reconnect can overlap the previous link. Expose the same newest
+        // session as session_for so the first row never invites a stale one.
+        let mut shown = HashSet::new();
         let mut visitors: Vec<Value> = sessions
             .iter()
-            .filter(|(_, live)| live.role == SessionRole::Host)
+            .rev()
+            .filter(|(_, live)| live.role == SessionRole::Host && shown.insert(live.remote.as_str()))
             .map(|(id, live)| {
                 json!({
                     "session": id, "id": live.remote, "short_id": short_id(&live.remote),
@@ -2419,6 +2423,7 @@ impl Engine {
                 })
             })
             .collect();
+        drop(shown);
         drop(sessions);
         for (id, sctp) in lock(&self.live_host_sctp).iter() {
             if sctp.session.is_closed() {

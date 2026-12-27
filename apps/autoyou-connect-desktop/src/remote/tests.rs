@@ -60,6 +60,27 @@ async fn until(ready: impl Fn() -> bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn overlapping_connections_use_the_newest_display_invitation() {
+    let pair = Pair::start(false).await;
+    let host_id = pair.host.node.endpoint_id();
+    let receiver = pair.guest.node.reconnect(&host_id, &Credentials::none()).await.unwrap();
+    let sender = timeout(Duration::from_secs(10), pair.host.node.next_session()).await.unwrap().unwrap();
+    pair.guest.add(receiver);
+    let latest = pair.host.add(sender.clone());
+    let state = pair.host.state();
+    let visits = state["visitors"].as_array().unwrap();
+    assert_eq!(visits.len(), 1);
+    assert_eq!(visits[0]["session"], latest);
+    assert_eq!(pair.host.session_for(sender.remote_id()).unwrap().0, latest);
+    let display = Display { id: 1, area: PixelRect { left: 0, top: 0, width: 320, height: 200 } };
+    pair.producer.offer(latest, sender, display, false, false).unwrap();
+    until(|| lock(&pair.viewer.0).is_some()).await;
+    pair.producer.closed(pair.id);
+    assert_eq!(pair.producer.local("status", &Value::Null).unwrap()["session"], latest);
+    pair.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invitation_proves_neither_capture_consent_nor_control() {
     let pair = Pair::start(false).await;
     let display = Display { id: 1, area: PixelRect { left: 0, top: 0, width: 320, height: 200 } };

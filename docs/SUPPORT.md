@@ -1,61 +1,81 @@
-# Which devices can I use?
+# Using AutoYou Connect
 
-AutoYou Connect shares selected local services over encrypted connections. It is
-not a universal hardware layer or a guarantee that every network will connect.
+## Which download do I need?
 
-| Surface | Implementation | Evidence and limits |
-| --- | --- | --- |
-| Windows x64 / ARM64 desktop | Rust/Tauri tray app and native NSIS packaging | GitHub native lanes qualify each architecture. Receipts identify CLI protocol and desktop startup checks. Store and standalone installations are separate. |
-| macOS Apple Silicon / Intel | Rust/Tauri desktop and native Apple packaging | Separate native lanes produce Mach-O binaries, app ZIPs, DMGs and CLI archives. Check each release's receipt and signing status. Permission/device acceptance requires a Mac. |
-| Ubuntu x64 / ARM64, WSL2 Ubuntu | CLI, Ubuntu packaging, Tauri desktop | Native Ubuntu 24.04 packaging lanes. WSLg is a Linux desktop surface. Calls use a supported browser; distribution libraries and WebView packages matter. |
-| Headless server/container | Same Rust engine and CLI | Forward only a service reachable from that process's network namespace. A server/container is an endpoint, not necessarily the user's laptop. |
-| Additional OS/CPU combinations | Rust sources and build scripts | Separate build, dependency and device qualification is required; no blanket embedded, GPU or hardware compatibility claim. |
-| iOS / Android | UniFFI bindings, embedding shells and native AutoYou clients | Source adapters exist. Native AutoYou clients are separate products. Physical-device/mobile parity is not established by desktop tests. |
-| Chrome | MV3 browser companion / server client | A browser extension is not a full native Connect daemon. Follow its supported connection paths. |
-| Coding harnesses | CLI and local stdio MCP adapter | Real protocol subprocess tests; provider-specific examples in [HARNESSES](HARNESSES.md). Actual harness versions need client acceptance. |
+Install Connect on both computers. They can use different operating systems.
+The [download page](https://autoyou-ai.github.io/AutoYou-Connect/) has one
+installer for each system and processor.
 
-## What can be shared
+| Computer | Choose |
+| --- | --- |
+| Windows | Open Settings, System, About. Use the x64 installer for Intel or AMD and the Arm64 installer for an ARM-based PC. |
+| Mac | Open About This Mac. Choose Apple silicon for an M-series chip or Intel for an Intel processor. |
+| Ubuntu | Run `dpkg --print-architecture`. Choose the Intel or AMD package for `amd64` or the Arm package for `arm64`. |
+| Ubuntu in WSL2 | Use the Ubuntu package for a Linux app in WSLg. Use the Windows installer if you want Connect to run on Windows. |
 
-Selected HTTP/HTTPS origins, WebSockets and browser games are the primary
-localhost workflow. The peer runs Connect, opens a local forward, then uses
-their ordinary browser. A browser alone cannot redeem a Connect invite.
-Browser origin policies, HTTPS trust, hard-coded host names, OAuth redirects,
-absolute URLs, service workers and camera permissions can require app setup.
-The CLI also supports selected TCP services; the deliberately narrower MCP
-adapter exposes HTTP/HTTPS loopback origins only.
+Windows uses WebView2. The Windows installers are unsigned. The Mac app uses
+an ad-hoc signature and has no Apple notarization. The operating system can
+warn you or block installation. Leave your security settings on.
 
-This is not arbitrary native-game streaming, a general UDP tunnel, a remote
-desktop implementation or an anti-cheat compatibility promise. A browser game
-that already has its own multiplayer backend keeps that backend's requirements.
+The Ubuntu downloads are built on Ubuntu 24.04. An older distribution may
+lack the required system libraries. On a server without a display, run the
+CLI and open the dashboard locally. A container can reach only the services
+available from its own network.
 
-Chat, voice/video calls, screen sharing and file transfer are implemented in
-Connect. Calling depends on runtime/device permissions, codecs and network
-paths. A protocol test does not validate physical microphones or cameras.
+## My friend has a phone. Can they just open the invite in a browser?
 
-## Accounts, costs and privacy
+A regular Connect invite needs Connect at both ends. A browser opens the
+shared app after pairing. The Chrome companion, mobile development libraries
+and native AutoYou phone apps have different connection options. They do
+not replace the desktop installer for these steps.
 
-Invite-based peer connections do not require an AutoYou account or Connect
-subscription. Public GitHub source and release downloads need no AutoYou account.
-The Connect download page links directly to these GitHub packages.
-Optional Cloud Pair uses an account and service-specific eligibility. AI providers, internet access and relay hosting have separate costs.
-Original Connect software is Apache-2.0, including commercial use under its
-terms. Third-party components, hosted services and trademarks remain separate.
+## What can I share?
 
-Connect encrypts traffic between its endpoints. Direct paths depend on network
-reachability; relays may carry encrypted traffic and see connection metadata.
-Receiving peers can read, save and share content delivered to them. Local
-malware, an unsafe shared app, leaked invites and compromised endpoints are
-outside a blanket transport-security guarantee. Review [SECURITY](SECURITY.md).
+Start with a web app that already works on the host computer. Choose
+**Share an app**, give it a short name and paste its local address. Invite
+your friend. After joining, they open **Apps** and choose **Open**.
 
-The CLI/desktop keeps local identity and pairing state. "No account" does not
-mean no identifiers, no local records, no metadata or anonymity. Single-use
-ten-minute invites enroll a device; revoke it separately to end later access.
+- HTTP, HTTPS and WebSockets work through the local forward. A web app can
+  still require a login, a trusted certificate or an allowed browser origin.
+- A browser game keeps its existing rules. Sharing a single-player game gives
+  each person their own round. It does not add multiplayer.
+- Chat, files and calls use separate device permissions. Voice, video and
+  screen sharing during calls also depend on the browser, hardware and OS.
+- The CLI can forward selected TCP services. Its MCP tools share loopback
+  HTTP or HTTPS apps. They do not expose a general UDP tunnel.
 
-## Open-source status
+Giving someone access to a web app does not grant keyboard or mouse control.
+The desktop control preview requires separate, explicit permission in a
+compatible source build. It is outside the current installer release.
 
-Original Connect software has its own [Apache-2.0 license](../LICENSE). The
-monorepo root license explicitly excludes the covered Connect materials.
-[LICENSING](LICENSING.md) explains the scope, original campaign/demo code,
-third-party notices and artwork/trademark boundaries. Existing published or
-installed binaries retain the license shipped with them; the source change
-does not claim to update those artifacts automatically.
+## Why did my friend reconnect after their invite expired?
+
+A default invite is single-use and expires in ten minutes. Once someone
+joins, Connect remembers the pairing on both computers. To take just one
+app offline, choose **Stop sharing** under **Sharing**. To remove a device,
+open **Devices**, choose **Permissions** next to its name, then choose
+**Remove device**. Reset any reusable link they know.
+
+Peer Link uses its own key. It can grant access to everything you share.
+Review that key separately if you have used Peer Link.
+
+## Is an account required?
+
+Regular invites do not require an AutoYou account or subscription. Cloud
+Pair uses an account. Your network, AI provider or relay operator may charge
+for their own services.
+
+Connect encrypts traffic between devices. A relay can see connection metadata
+when it carries encrypted traffic. A recipient can keep copies of anything
+they receive. Check what the shared app exposes before inviting someone.
+
+## Something still looks wrong
+
+Report the operating system and processor on both computers, the Connect
+version, what you clicked and what happened. Replace private details with
+made-up examples. Never post an invite, password, dashboard URL or personal
+log in a public issue.
+
+The original Connect code is available under [Apache 2.0](../LICENSE),
+including for commercial use under its terms. Third-party licenses, artwork,
+trademarks and hosted services have their own terms.
