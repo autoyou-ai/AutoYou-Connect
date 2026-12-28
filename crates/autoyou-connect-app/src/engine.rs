@@ -210,6 +210,7 @@ pub struct Engine {
     pub desktop: std::sync::OnceLock<Arc<dyn crate::desktop::DesktopReceiver>>,
     pub transfers: Arc<TransferStore>,
     pub pairing: Arc<PairingManager>,
+    pub(crate) authenticator: Mutex<crate::authenticator::Setup>,
     pub pap: Arc<PapManager>,
     pub(crate) library: crate::library::Library,
     incoming_paired_rx: Mutex<Option<mpsc::Receiver<IncomingPairedSession>>>,
@@ -259,6 +260,7 @@ impl Engine {
             parse_ice_servers(Some(&ice_val)),
             loopback_only,
         );
+        pairing.bind_authenticator(node.clone());
         let pap = Arc::new(PapManager::open(state_dir.clone(), endpoint_id, host_snap.name));
         let library = crate::library::Library::open(&state_dir);
         node.set_accept_enabled(settings.accepts_incoming());
@@ -270,6 +272,7 @@ impl Engine {
             desktop: std::sync::OnceLock::new(),
             transfers,
             pairing,
+            authenticator: Mutex::default(),
             pap,
             library,
             incoming_paired_rx: Mutex::new(Some(incoming_rx)),
@@ -1844,9 +1847,18 @@ impl Engine {
             on_peer_control: None,
         });
 
-        let srv =
-            ServerSession::connect(&server_url, &otp, password, &client_id, &my_name, &ice, self.transfers.clone(), callbacks)
-                .await?;
+        let srv = ServerSession::connect(
+            &server_url,
+            &otp,
+            password,
+            &client_id,
+            &my_name,
+            &ice,
+            &self.state_dir,
+            self.transfers.clone(),
+            callbacks,
+        )
+        .await?;
 
         let conv_id = srv.id.clone();
         *lock(&server_id_cell) = conv_id.clone();
@@ -2540,6 +2552,7 @@ impl Engine {
             "sharing": {
                 "mode": host.security, "autoyou_mode": host.security.autoyou_name(),
                 "password_set": host.password.is_some(), "code_set": host.totp.is_some(),
+                "code_verified": host.totp.as_ref().is_some_and(|r| r.last_step.is_some()),
                 "every_session": host.password_every_session, "space": host.space,
                 "permissions": host.scopes,
                 "accepting": settings.accepts_incoming(),
@@ -2555,7 +2568,8 @@ impl Engine {
                 "role": settings.role,
                 "network": settings.network, "network_label": settings.network_label(),
                 "ice_servers": settings.ice_servers,
-                "managed_calls": std::env::var_os("AUTOYOU_CONNECT_ICE_SERVERS_FILE").is_some(),
+                "managed_calls": crate::call_settings::managed(),
+                "custom_calls": !crate::call_settings::managed() && crate::call_settings::imported(self),
                 "local_calls": self.pairing.loopback_only,
                 "calls_in_browser": self.platform.calls_in_browser,
                 "shell": self.platform.shell, "os": self.platform.os,

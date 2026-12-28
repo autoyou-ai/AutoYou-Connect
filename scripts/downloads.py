@@ -139,11 +139,9 @@ Windows and macOS may warn you or block installation. Keep system protections en
 
 ## What's new
 
-- **Make a private agent.** Open **Personal Agents > Create agent** and add notes, events, recordings or a folder. You can use it without a server or a model.
-- **Invite a friend.** Connect both computers and open **Share** inside your agent. Choose **View**, **Edit and add** or **Admin** for that device. Your friend opens **Shared with me**. Use this release on both ends.
-- **Choose who answers.** Reply yourself or pick a model in a local Ollama or llama.cpp service. In a direct chat, **Replies** turns AI on for just that connection. Only use notes you are comfortable sharing.
-
-Local inference needs a running model service and model weights on the computer answering. You can download a model through Ollama in the app. Only download models you trust and check their terms.
+- **Check your authenticator.** Choose **Set up authenticator** where you set your password. Scan the QR code and enter a fresh code. Look for **On and verified** after saving. Keep the setup key private.
+- **Finish Auto Pair in order.** Paste the first reply to unlock the second text. Choose **Start over** to discard a pending exchange.
+- **Bring your own call servers.** Under **Settings > Calls**, choose **Import JSON**. Paste a list or choose a file, review the addresses and choose **Save list**. Replace the list when the credentials expire.
 
 [Walk through your first connection](https://autoyou-ai.github.io/AutoYou-Connect/#how) or [try the desktop preview](https://autoyou-ai.github.io/AutoYou-Connect/#desktop).
 

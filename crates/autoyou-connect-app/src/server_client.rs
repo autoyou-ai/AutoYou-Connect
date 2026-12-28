@@ -737,6 +737,7 @@ impl ServerSession {
         client_id: &str,
         display_name: &str,
         extra_ice: &[String],
+        ice_profile: &std::path::Path,
         transfers: Arc<TransferStore>,
         callbacks: Arc<ServerCallbacks>,
     ) -> Result<Arc<Self>, ApiError> {
@@ -792,7 +793,8 @@ impl ServerSession {
         }
 
         let parsed_host = parse_http_url(&base_url).ok().map(|u| u.host).unwrap_or_default();
-        let rtc_cfg = server_rtc_config(&parsed_host, ice_servers);
+        let mut rtc_cfg = server_rtc_config(&parsed_host, ice_servers);
+        rtc_cfg.ice_profile = Some(ice_profile.to_path_buf());
         let (peer, local_sdp) =
             RtcPeer::create_offer(&rtc_cfg, &[DataChannelSpec::reliable(CHAT_CHANNEL_LABEL)]).await.map_err(|e| {
                 let message = "This device couldn't get ready to connect. Check your network connection, then try again.";

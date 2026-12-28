@@ -96,6 +96,56 @@ verifier, never the password.
   invite has its own lifetime. Remove a paired device separately to end its
   other permissions.
 
+## Finish an Auto Pair exchange
+
+With a password, enter it on the joining device. If the host also
+requires a code, use a fresh one. Choose **Make first text** and send
+the entire message privately. On the host, paste it and choose **Make
+reply**. Send the reply back. On the joining device, paste the reply
+and choose **Make second text**. Repeat the exchange with that text,
+then paste the final reply and choose **Connect**.
+
+Only select **The other device has no password** when the host was
+deliberately set up that way. That flow begins with the second text.
+Use **Start over** if you need a new exchange. Keep both devices open
+until they connect.
+
+## Check the code on the host
+
+In **Sharing > Who can join**, choose **Link, password and code** for
+invite links. For password pairing, open **Ways to connect > More ways
+to connect**, choose a method such as Local Pair and select **Password
+and 6-digit code**. The two settings use the same authenticator key.
+Check the saved mode in each place. Peer Link has a separate key.
+
+1. Choose **Set up authenticator**. Scan the QR code in your own
+   authenticator app or enter a private setup key. Keep the QR code and
+   key private. Anyone who copies either can generate future codes.
+2. Enter the six digits from your app. Choose **Save** if you set up
+   the key separately. **Key verified** means the key works. **On and
+   verified** means the saved method also requires it for new devices.
+3. **Check a code** uses that code. Wait for the next one before
+   connecting. **Share a code** lets you copy digits from your
+   authenticator for one person joining now. It leaves the code on
+   your clipboard. Clear the clipboard after use.
+4. **Rotate key** requires a fresh code from each key. Keep your old
+   entry until verification succeeds. Canceling setup leaves the
+   current key in place. Rotating does not revoke paired devices.
+
+## Use a provider's call settings
+
+In **Settings > Calls**, choose **Import JSON** and paste a provider's
+server list or choose a JSON file. Review the number of addresses and
+select **Save list**. Checking the format does not check the connection.
+New calls use the saved list. Existing calls keep their connection.
+
+Use the server list returned by the provider. Keep the provider's API
+key out of Connect. The profile stores the imported list, including
+relay credentials, in a separate local file protected by account
+permissions. Replace the list before credentials expire. **Remove**
+restores your previous settings. A managed file takes precedence.
+**This computer only** keeps external call servers off.
+
 ## Known limits
 
 * Anyone holding a `link`-mode link can enrol until it is rotated: use

@@ -78,11 +78,12 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
     match command {
         "state" => Ok(engine.state()),
         // For the local call page only. The dashboard requires its per-run token.
+        "call-settings" => crate::call_settings::configure(engine, body),
         "call-servers" => {
             if engine.pairing.loopback_only {
                 return Ok(json!([]));
             }
-            Ok(json!(autoyou_connect_webrtc::ice::private_servers().map_err(ApiError::invalid)?))
+            Ok(json!(autoyou_connect_webrtc::ice::for_profile(Some(&engine.state_dir)).map_err(ApiError::invalid)?))
         }
         "messages" => Ok(engine.messages(&text(body, "conversation"))),
         "transfers" => {
@@ -210,6 +211,9 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
                 .collect();
             Ok(json!(apps))
         }
+        "authenticator-begin" | "authenticator-confirm" | "authenticator-check" | "authenticator-cancel" => {
+            crate::authenticator::command(engine, command, body)
+        }
         "security" => {
             let mode: SecurityMode = text(body, "mode").parse().map_err(|_| ApiError::invalid("Choose who can join."))?;
             let password = text(body, "password");
@@ -218,25 +222,21 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
             if password.as_ref().is_some_and(|p| p.chars().count() < 8) {
                 return Err(ApiError::invalid("Use a password of at least 8 characters."));
             }
-            let fresh = node.host().set_security(mode, password.as_deref(), true, KdfParams::default()).map_err(|e| match e {
+            if mode.needs_totp() {
+                crate::authenticator::require_verified(engine)?;
+            }
+            node.host().set_security(mode, password.as_deref(), true, KdfParams::default()).map_err(|e| match e {
                 // Here the missing password is this device's own, not the other device's.
                 ConnectError::PasswordRequired => {
                     ApiError::new("password_required", "Set a password of at least 8 characters first.")
                 }
                 other => other.into(),
             })?;
-            let totp_b32 = fresh.as_ref().map(|s| s.to_base32());
-            engine.pairing.adopt_sharing_password(mode.needs_totp(), password.as_deref(), totp_b32.as_deref())?;
+            engine.pairing.adopt_sharing_password(mode.needs_totp(), password.as_deref(), None)?;
             if let Some(every) = body.get("every_session").and_then(Value::as_bool) {
                 node.host().set_password_every_session(every && mode.needs_password())?;
             }
-            Ok(match fresh {
-                Some(secret) => {
-                    let uri = secret.otpauth_uri("AutoYou Connect", &engine.my_name());
-                    json!({"otpauth": uri, "qr": crate::qr::svg(&uri), "secret": secret.to_base32()})
-                }
-                None => json!({}),
-            })
+            Ok(json!({}))
         }
         "space" => engine.set_space(body.get("enabled").and_then(Value::as_bool).unwrap_or(false)).map(|_| json!({})),
         "revoke" => {
@@ -293,6 +293,9 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
                 }
                 Ok(urls)
             }).transpose()?;
+            if helpers.is_some() && (crate::call_settings::managed() || crate::call_settings::imported(engine)) {
+                return Err(ApiError::invalid("Private call settings are in use."));
+            }
             if let Some(role) = body.get("role").and_then(Value::as_str) {
                 engine.set_role(role)?;
             }
@@ -313,8 +316,19 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
         "pairing-config" => {
             let mode = AutoPairSecurityMode::parse_str(&text(body, "security_mode"));
             let pw = opt_text(body, "password");
-            let totp = opt_text(body, "totp_secret");
-            engine.pairing.sync_host_security(mode, pw.as_deref(), totp.as_deref())?;
+            if body.get("totp_secret").is_some() {
+                return Err(ApiError::invalid("Use Set up authenticator to verify a new key."));
+            }
+            if mode.needs_totp() {
+                crate::authenticator::require_verified(engine)?;
+            }
+            if pw.as_ref().is_some_and(|p| p.chars().count() < 8 || p.len() > 1024) {
+                return Err(ApiError::invalid("Use a password of at least 8 characters."));
+            }
+            if mode.needs_password() && pw.is_none() && !engine.pairing.has_password() {
+                return Err(ApiError::invalid("Set a password of at least 8 characters first."));
+            }
+            engine.pairing.sync_host_security(mode, pw.as_deref(), None)?;
             Ok(engine.pairing.status().await)
         }
         "autopair-host-handle" => {
@@ -337,6 +351,10 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
             }
             let mode = AutoPairSecurityMode::parse_str(&text(body, "security_mode"));
             let ice = engine.settings().ice_servers;
+            // The dashboard may have been reopened since an unfinished exchange.
+            if mode == AutoPairSecurityMode::Normal && body.get("start_direct") == Some(&Value::Bool(true)) {
+                engine.pairing.autopair_client_cancel().await;
+            }
             let cmd = engine
                 .pairing
                 .autopair_client_offer(
@@ -349,7 +367,14 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
                 .await?;
             Ok(json!({"command": cmd}))
         }
+        "autopair-client-cancel" => {
+            engine.pairing.autopair_client_cancel().await;
+            Ok(json!({}))
+        }
         "autopair-client-complete" => {
+            if !engine.settings().joins_outgoing() {
+                return Err(ApiError::invalid(NEEDS_JOIN_ROLE));
+            }
             let res = engine.pairing.autopair_client_complete(&text(body, "answer")).await?;
             engine.attach_paired_client_session(res, "autopair://manual".into()).await
         }

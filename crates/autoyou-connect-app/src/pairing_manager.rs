@@ -522,10 +522,9 @@ impl PairingSettings {
     }
 }
 
-struct PendingManualClient {
-    hello: Option<CPaceClientHandshake>,
-    offer: Option<AutoPairClientPending>,
-    password: String,
+enum PendingManualClient {
+    Hello { handshake: CPaceClientHandshake, password: Zeroizing<String> },
+    Offer(AutoPairClientPending),
 }
 
 #[derive(Default, Clone)]
@@ -538,6 +537,7 @@ pub struct PairingManager {
     state_dir: PathBuf,
     settings: Mutex<PairingSettings>,
     autopair_host: Arc<AutoPairHost>,
+    profile: std::sync::OnceLock<autoyou_connect::ConnectNode>,
     telegram_host: tokio::sync::Mutex<Option<TelegramLinkHost>>,
     local_host: tokio::sync::Mutex<Option<LocalPairHost>>,
     cloud_host: tokio::sync::Mutex<Option<CloudPairHost>>,
@@ -571,6 +571,7 @@ impl PairingManager {
             password: Zeroizing::new(settings.host_password.clone()),
             totp_secret_base32: settings.host_totp_secret.clone().map(Zeroizing::new),
             ice_servers,
+            ice_profile: Some(state_dir.clone()),
             dtls_policy: DtlsPolicy::AutoPrefer13,
             loopback_only,
         };
@@ -580,9 +581,10 @@ impl PairingManager {
         let ble_targets = BluetoothTargetStore::load(&state_dir);
 
         let mgr = Arc::new(Self {
-            state_dir,
+            state_dir: state_dir.clone(),
             settings: Mutex::new(settings),
             autopair_host,
+            profile: std::sync::OnceLock::new(),
             telegram_host: tokio::sync::Mutex::new(None),
             local_host: tokio::sync::Mutex::new(None),
             cloud_host: tokio::sync::Mutex::new(None),
@@ -592,12 +594,41 @@ impl PairingManager {
             cloud_login_task: tokio::sync::Mutex::new(None),
             ble_targets: Mutex::new(ble_targets),
             manual_client: tokio::sync::Mutex::new(None),
-            peer_link: PeerLinkEngine::new(),
+            peer_link: PeerLinkEngine::with_profile(Some(state_dir)),
             pending_peer_offers: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             last_errors: Mutex::new(std::collections::BTreeMap::new()),
             loopback_only,
         });
         (mgr, incoming_rx)
+    }
+
+    pub(crate) fn bind_authenticator(&self, node: autoyou_connect::ConnectNode) {
+        use autoyou_connect::auth::{store::TotpRecord, totp::TotpSecret};
+        // Older profiles sometimes only kept the key in pairing.json.
+        let mut settings = lock(&self.settings);
+        if let Some(old) = settings.host_totp_secret.as_deref() {
+            if node.host().snapshot().totp.is_none()
+                && let Ok(secret) = TotpSecret::from_base32(old)
+            {
+                let _ = node.host().update(|state| {
+                    state.totp = Some(TotpRecord { secret_base32: secret.to_base32(), last_step: None });
+                    Ok(())
+                });
+            }
+            // Only discard a duplicate. A manually provisioned, different
+            // legacy key stays on disk, but cannot supersede the owner's key.
+            if let Ok(secret) = TotpSecret::from_base32(old)
+                && node.host().snapshot().totp.is_some_and(|r| r.secret_base32 == secret.to_base32())
+            {
+                settings.host_totp_secret = None;
+                if settings.save(&self.state_dir).is_err() {
+                    tracing::warn!("Could not remove the old copy of the authenticator key");
+                }
+            }
+        }
+        self.autopair_host.update_config(|cfg| cfg.totp_secret_base32 = None);
+        let _ = self.profile.set(node.clone());
+        self.autopair_host.bind_authenticator(move |code| node.host().consume_authenticator(code).is_ok());
     }
 
     pub fn sync_host_identity(&self, name: &str, ice_servers: Vec<IceServerSpec>) {
@@ -617,7 +648,7 @@ impl PairingManager {
     ) -> Result<(), ApiError> {
         let current = lock(&self.settings).security_mode;
         let mode = match password {
-            None if totp_secret_b32.is_none() => return Ok(()),
+            None if !asks_code && totp_secret_b32.is_none() => return Ok(()),
             // A new authenticator code also protects ways that already ask for a password.
             None if asks_code && current == AutoPairSecurityMode::Secure => AutoPairSecurityMode::SecureProfessional,
             None => current,
@@ -629,6 +660,10 @@ impl PairingManager {
         self.sync_host_security(mode, password, totp_secret_b32)
     }
 
+    pub(crate) fn has_password(&self) -> bool {
+        !lock(&self.settings).host_password.is_empty()
+    }
+
     pub fn sync_host_security(
         &self,
         mode: AutoPairSecurityMode,
@@ -636,16 +671,19 @@ impl PairingManager {
         totp_secret_b32: Option<&str>,
     ) -> Result<(), ApiError> {
         let mut guard = lock(&self.settings);
-        guard.security_mode = mode;
+        let mut next = guard.clone();
+        next.security_mode = mode;
         if let Some(pw) = password {
-            guard.host_password = pw.to_string();
+            next.host_password = pw.to_string();
         }
-        if let Some(totp) = totp_secret_b32 {
-            guard.host_totp_secret = (!totp.trim().is_empty()).then(|| totp.trim().to_string());
+        if self.profile.get().is_none()
+            && let Some(totp) = totp_secret_b32
+        {
+            next.host_totp_secret = (!totp.trim().is_empty()).then(|| totp.trim().to_string());
         }
-        guard.save(&self.state_dir).map_err(|e| ApiError::logged("storage", CANNOT_SAVE, e))?;
+        next.save(&self.state_dir).map_err(|e| ApiError::logged("storage", CANNOT_SAVE, e))?;
+        *guard = next;
         let snap = guard.clone();
-        drop(guard);
 
         self.autopair_host.update_config(|c| {
             c.security_mode = snap.security_mode;
@@ -722,6 +760,7 @@ impl PairingManager {
         RtcPeerConfig {
             ice_servers,
             local_ice: true,
+            ice_profile: Some(self.state_dir.clone()),
             udp_addrs: if self.loopback_only { vec!["127.0.0.1:0".into()] } else { vec!["0.0.0.0:0".into()] },
             dtls_policy: DtlsPolicy::AutoPrefer13,
         }
@@ -772,7 +811,8 @@ impl PairingManager {
             "host_pairing": {
                 "security_mode": host_cfg.security_mode.as_str(),
                 "password_set": !host_cfg.password.is_empty(),
-                "totp_set": host_cfg.totp_secret_base32.is_some(),
+                "totp_set": self.profile.get().map_or(host_cfg.totp_secret_base32.is_some(), |node| node.host().snapshot().totp.is_some()),
+                "totp_verified": self.profile.get().is_some_and(|node| node.host().snapshot().totp.is_some_and(|r| r.last_step.is_some())) ,
             },
             "telegram_link": {
                 "host_enabled": cfg.telegram_host_enabled,
@@ -949,15 +989,11 @@ impl PairingManager {
                 credential: String::new(),
             });
         }
-        let created = PeerLinkEngine::create_offer(
-            effective.as_deref(),
-            &host_cfg.server_id,
-            &host_cfg.server_name,
-            &own_ice,
-            self.loopback_only,
-        )
-        .await
-        .map_err(|e| ApiError::new("invalid", plain_pairing_error(PairingWay::PeerLink, &e.to_string())))?;
+        let created = self
+            .peer_link
+            .offer(effective.as_deref(), &host_cfg.server_id, &host_cfg.server_name, &own_ice, self.loopback_only)
+            .await
+            .map_err(|e| ApiError::new("invalid", plain_pairing_error(PairingWay::PeerLink, &e.to_string())))?;
 
         {
             let mut guard = lock(&self.settings);
@@ -1067,9 +1103,18 @@ impl PairingManager {
     pub async fn autopair_client_hello(&self, password: &str, totp: Option<&str>) -> Result<String, ApiError> {
         let (cmd, hs) = AutoPairClient::start_hello(password, totp, None)
             .map_err(|e| ApiError::logged("invalid", "That didn't start. Check the password, then try again.", e))?;
-        *self.manual_client.lock().await =
-            Some(PendingManualClient { hello: Some(hs), offer: None, password: password.to_string() });
+        let mut state = self.manual_client.lock().await;
+        if let Some(PendingManualClient::Offer(old)) = state.take() {
+            old.peer.close();
+        }
+        *state = Some(PendingManualClient::Hello { handshake: hs, password: Zeroizing::new(password.to_string()) });
         Ok(cmd)
+    }
+
+    pub async fn autopair_client_cancel(&self) {
+        if let Some(PendingManualClient::Offer(old)) = self.manual_client.lock().await.take() {
+            old.peer.close();
+        }
     }
 
     pub async fn autopair_client_offer(
@@ -1082,31 +1127,45 @@ impl PairingManager {
     ) -> Result<String, ApiError> {
         let rtc_cfg = self.make_rtc_config(ice_urls);
         let mut guard = self.manual_client.lock().await;
-        if let Some(ans) = hello_answer.map(str::trim).filter(|s| !s.is_empty()) {
-            let prev = guard.as_mut().ok_or_else(|| {
-                ApiError::invalid("Make the first text and send it to the other device, then paste its reply here.")
-            })?;
-            let hs = prev.hello.take().ok_or_else(|| {
-                ApiError::invalid("That reply can't be used again. Make the first text again, then paste the new reply.")
-            })?;
-            let pw = if password.is_empty() { prev.password.clone() } else { password.to_string() };
-            let (offer_cmd, pending) = AutoPairClient::finish_hello_and_build_offer(ans, &hs, &pw, &rtc_cfg)
+        // A missing first reply must not silently replace an exchange in progress
+        // with an unrelated direct offer. Keep direct starts for compatible clients.
+        let reply = hello_answer.unwrap_or_default().trim();
+        let (offer_cmd, pending) = match guard.as_ref() {
+            Some(PendingManualClient::Hello { handshake, password: original }) => {
+                if reply.is_empty() {
+                    return Err(ApiError::invalid("Paste the first reply before making the second text."));
+                }
+                if !password.is_empty() && password != original.as_str() {
+                    return Err(ApiError::invalid("The password changed. Start over to use it."));
+                }
+                AutoPairClient::finish_hello_and_build_offer(reply, handshake, original, &rtc_cfg)
+                    .await
+                    .map_err(|e| ApiError::new("denied", plain_pairing_error(PairingWay::AutoPair, &e)))?
+            }
+            Some(PendingManualClient::Offer(_)) => {
+                return Err(ApiError::invalid("Paste the final reply and select Connect, or start over."));
+            }
+            None if !reply.is_empty() => {
+                return Err(ApiError::invalid("Make the first text on this device before pasting its reply."));
+            }
+            None => AutoPairClient::build_direct_offer(security_mode, password, totp, &rtc_cfg)
                 .await
-                .map_err(|e| ApiError::new("denied", plain_pairing_error(PairingWay::AutoPair, &e)))?;
-            prev.offer = Some(pending);
-            return Ok(offer_cmd);
-        }
-        let (offer_cmd, pending) = AutoPairClient::build_direct_offer(security_mode, password, totp, &rtc_cfg)
-            .await
-            .map_err(|e| ApiError::new("network", plain_pairing_error(PairingWay::AutoPair, &e)))?;
-        *guard = Some(PendingManualClient { hello: None, offer: Some(pending), password: password.to_string() });
+                .map_err(|e| ApiError::new("network", plain_pairing_error(PairingWay::AutoPair, &e)))?,
+        };
+        *guard = Some(PendingManualClient::Offer(pending));
         Ok(offer_cmd)
     }
 
     pub async fn autopair_client_complete(&self, answer_raw: &str) -> Result<AutoPairClientResult, ApiError> {
-        let pending = self.manual_client.lock().await.as_mut().and_then(|p| p.offer.take()).ok_or_else(|| {
-            ApiError::invalid("Make the second text and send it to the other device, then paste its reply here.")
-        })?;
+        let mut guard = self.manual_client.lock().await;
+        let Some(PendingManualClient::Offer(pending)) = guard.as_ref() else {
+            return Err(ApiError::invalid("Make the second text and send it to the other device, then paste its reply here."));
+        };
+        if !pending.accepts_answer(answer_raw) {
+            return Err(ApiError::invalid("Paste the reply to the second text, then select Connect."));
+        }
+        let Some(PendingManualClient::Offer(pending)) = guard.take() else { unreachable!() };
+        drop(guard);
         AutoPairClient::complete_answer(answer_raw, pending, "auto_pair", Duration::from_secs(25))
             .await
             .map_err(|e| ApiError::new("network", plain_pairing_error(PairingWay::AutoPair, &e)))

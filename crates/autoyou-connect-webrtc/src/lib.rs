@@ -87,6 +87,7 @@ fn engine<E: std::fmt::Display>(error: E) -> WebRtcError {
 pub struct WebRtcConfig {
     /// `stun:`/`turn:` URLs, only if you choose to use them.
     pub ice_servers: Vec<String>,
+    pub ice_profile: Option<std::path::PathBuf>,
     pub udp_addrs: Vec<String>,
     /// DTLS version policy (defaults to `AutoPrefer13` — DTLS 1.3 preferred with 1.2 fallback).
     pub dtls_policy: DtlsPolicy,
@@ -94,13 +95,23 @@ pub struct WebRtcConfig {
 
 impl Default for WebRtcConfig {
     fn default() -> Self {
-        Self { ice_servers: Vec::new(), udp_addrs: vec!["0.0.0.0:0".into()], dtls_policy: DtlsPolicy::AutoPrefer13 }
+        Self {
+            ice_servers: Vec::new(),
+            ice_profile: None,
+            udp_addrs: vec!["0.0.0.0:0".into()],
+            dtls_policy: DtlsPolicy::AutoPrefer13,
+        }
     }
 }
 
 impl WebRtcConfig {
     pub fn loopback() -> Self {
-        Self { ice_servers: Vec::new(), udp_addrs: vec!["127.0.0.1:0".into()], dtls_policy: DtlsPolicy::AutoPrefer13 }
+        Self {
+            ice_servers: Vec::new(),
+            ice_profile: None,
+            udp_addrs: vec!["127.0.0.1:0".into()],
+            dtls_policy: DtlsPolicy::AutoPrefer13,
+        }
     }
 
     pub fn to_peer_config(&self) -> RtcPeerConfig {
@@ -109,7 +120,13 @@ impl WebRtcConfig {
         } else {
             vec![IceServerSpec { urls: self.ice_servers.clone(), username: String::new(), credential: String::new() }]
         };
-        RtcPeerConfig { ice_servers, local_ice: true, udp_addrs: self.udp_addrs.clone(), dtls_policy: self.dtls_policy }
+        RtcPeerConfig {
+            ice_servers,
+            local_ice: true,
+            ice_profile: self.ice_profile.clone(),
+            udp_addrs: self.udp_addrs.clone(),
+            dtls_policy: self.dtls_policy,
+        }
     }
 }
 

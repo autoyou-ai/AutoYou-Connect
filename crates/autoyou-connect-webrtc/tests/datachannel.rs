@@ -21,7 +21,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[ignore = "run in an isolated network namespace with a disposable loopback TURN service"]
 async fn chat_when_only_turn_candidates_are_exchanged() {
     assert!(std::env::var_os("AUTOYOU_TEST_ROOT").is_some());
-    let list = autoyou_connect_webrtc::ice::private_servers().unwrap().unwrap();
+    let ice_profile = std::env::var_os("AUTOYOU_TEST_ICE_PROFILE").map(PathBuf::from);
+    let list = autoyou_connect_webrtc::ice::for_profile(ice_profile.as_deref()).unwrap().unwrap();
     assert_eq!(list.len(), 1);
     assert!(list[0].urls.iter().all(|url| url.starts_with("turn:127.0.0.1:")));
     fn relay_only(sdp: &str) -> String {
@@ -32,7 +33,7 @@ async fn chat_when_only_turn_candidates_are_exchanged() {
             .join("\r\n")
             + "\r\n"
     }
-    let config = RtcPeerConfig { local_ice: true, ..RtcPeerConfig::default() };
+    let config = RtcPeerConfig { local_ice: true, ice_profile, ..RtcPeerConfig::default() };
     let (sender, offer) = RtcPeer::create_offer(&config, &[DataChannelSpec::reliable("chat")]).await.unwrap();
     let (receiver, answer) = RtcPeer::accept_offer(&config, &relay_only(&offer)).await.unwrap();
     sender.accept_answer(&relay_only(&answer)).await.unwrap();

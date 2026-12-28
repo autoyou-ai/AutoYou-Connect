@@ -847,6 +847,7 @@ pub struct PeerLinkCreatedOffer {
 }
 
 pub struct PeerLinkEngine {
+    ice_profile: Option<std::path::PathBuf>,
     replay: Mutex<ReplayLedger>,
     active_peers: Mutex<HashMap<String, Arc<RtcPeer>>>,
 }
@@ -859,7 +860,11 @@ impl Default for PeerLinkEngine {
 
 impl PeerLinkEngine {
     pub fn new() -> Self {
-        Self { replay: Mutex::new(ReplayLedger::default()), active_peers: Mutex::new(HashMap::new()) }
+        Self::with_profile(None)
+    }
+
+    pub fn with_profile(ice_profile: Option<std::path::PathBuf>) -> Self {
+        Self { ice_profile, replay: Mutex::new(ReplayLedger::default()), active_peers: Mutex::new(HashMap::new()) }
     }
 
     /// Host/Answerer role: verify & decrypt an incoming `/peerpair` offer (raw command or
@@ -891,6 +896,7 @@ impl PeerLinkEngine {
         let peer_ice = parse_ice_servers_value(Some(&peer_ice_val));
         let ice_servers = merge_ice_servers(own_ice_servers, &peer_ice);
         let rtc_cfg = RtcPeerConfig {
+            ice_profile: self.ice_profile.clone(),
             ice_servers,
             local_ice: true,
             udp_addrs: if loopback_only { vec!["127.0.0.1:0".into()] } else { vec!["0.0.0.0:0".into()] },
@@ -1003,12 +1009,24 @@ impl PeerLinkEngine {
         own_ice_servers: &[IceServerSpec],
         loopback_only: bool,
     ) -> Result<PeerLinkCreatedOffer, PeerLinkError> {
+        Self::new().offer(authenticator, local_device_id, local_device_name, own_ice_servers, loopback_only).await
+    }
+
+    pub async fn offer(
+        &self,
+        authenticator: Option<&str>,
+        local_device_id: &str,
+        local_device_name: &str,
+        own_ice_servers: &[IceServerSpec],
+        loopback_only: bool,
+    ) -> Result<PeerLinkCreatedOffer, PeerLinkError> {
         let key = match authenticator.map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => extract_peer_authenticator(raw).ok_or(PeerLinkError::AuthenticatorRequired)?,
             None => generate_authenticator()?,
         };
         let rtc_cfg = RtcPeerConfig {
             ice_servers: own_ice_servers.to_vec(),
+            ice_profile: self.ice_profile.clone(),
             local_ice: true,
             udp_addrs: if loopback_only { vec!["127.0.0.1:0".into()] } else { vec!["0.0.0.0:0".into()] },
             dtls_policy: DtlsPolicy::AutoPrefer13,
@@ -1212,12 +1230,14 @@ mod tests {
     #[ignore = "requires a disposable, authenticated local TURN service and a private ICE file under AUTOYOU_TEST_ROOT"]
     async fn private_turn_candidate_without_exporting_credentials() {
         assert!(std::env::var_os("AUTOYOU_TEST_ROOT").is_some());
-        let list = autoyou_connect_webrtc::ice::private_servers().unwrap().expect("missing private ICE file");
+        let ice_profile = std::env::var_os("AUTOYOU_TEST_ICE_PROFILE").map(std::path::PathBuf::from);
+        let list = autoyou_connect_webrtc::ice::for_profile(ice_profile.as_deref()).unwrap().expect("missing private ICE file");
         assert_eq!(list.len(), 1);
         let server = &list[0];
         assert!(!server.username.is_empty() && !server.credential.is_empty());
         assert!(server.urls.iter().all(|url| url.starts_with("turn:127.0.0.1:")));
-        let created = PeerLinkEngine::create_offer(None, "peer-1", "Packet Raccoon", &[], false).await.unwrap();
+        let created =
+            PeerLinkEngine::with_profile(ice_profile).offer(None, "peer-1", "Packet Raccoon", &[], false).await.unwrap();
         let offer = PeerPairCodec::parse_offer_text(&created.command, &created.authenticator).unwrap();
         let actual = serde_json::to_string(&offer).unwrap();
         assert!(offer.ice_servers.is_empty());

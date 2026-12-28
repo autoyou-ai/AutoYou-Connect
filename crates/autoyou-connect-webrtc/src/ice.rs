@@ -66,6 +66,19 @@ pub fn private_servers() -> Result<Option<Vec<IceServerSpec>>, &'static str> {
     read_private_servers(std::path::Path::new(&path)).map(Some)
 }
 
+/// Settings imports are scoped to this profile. An operator file always wins.
+pub fn for_profile(profile: Option<&std::path::Path>) -> Result<Option<Vec<IceServerSpec>>, &'static str> {
+    if let Some(servers) = private_servers()? {
+        return Ok(Some(servers));
+    }
+    let Some(profile) = profile else { return Ok(None) };
+    let path = std::path::absolute(profile).map_err(|_| FILE_ERROR)?.join("call-servers.json");
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => read_private_servers(&path).map(Some),
+    }
+}
+
 fn read_private_servers(path: &std::path::Path) -> Result<Vec<IceServerSpec>, &'static str> {
     use std::io::Read;
     if !path.is_absolute() || !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
@@ -95,8 +108,59 @@ fn read_private_servers(path: &std::path::Path) -> Result<Vec<IceServerSpec>, &'
     decode_servers(&data)
 }
 
-fn decode_servers(bytes: &[u8]) -> Result<Vec<IceServerSpec>, &'static str> {
-    let servers: Vec<IceServerSpec> = serde_json::from_slice(bytes).map_err(|_| FILE_ERROR)?;
+/// Accept the WebRTC array returned by providers such as Metered, or a
+/// configuration object. Never echo parser input, which can contain passwords.
+pub fn decode_servers(bytes: &[u8]) -> Result<Vec<IceServerSpec>, &'static str> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum List {
+        Servers(Vec<Entry>),
+        Config {
+            #[serde(rename = "iceServers")]
+            servers: Vec<Entry>,
+        },
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        #[serde(deserialize_with = "urls")]
+        urls: Vec<String>,
+        #[serde(default)]
+        username: String,
+        #[serde(default)]
+        credential: String,
+        #[serde(rename = "credentialType", default)]
+        kind: Option<String>,
+    }
+    fn urls<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Urls {
+            Single(String),
+            Many(Vec<String>),
+        }
+        Ok(match Urls::deserialize(d)? {
+            Urls::Single(url) => vec![url],
+            Urls::Many(v) => v,
+        })
+    }
+    if bytes.len() > 16 * 1024 {
+        return Err(FILE_ERROR);
+    }
+    let entries =
+        match serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)).map_err(|_| FILE_ERROR)? {
+            List::Servers(servers) | List::Config { servers } => servers,
+        };
+    let mut servers = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if entry.kind.as_deref().is_some_and(|kind| kind != "password") {
+            return Err(FILE_ERROR);
+        }
+        servers.push(IceServerSpec {
+            urls: entry.urls.into_iter().map(|url| url.trim().to_string()).collect(),
+            username: entry.username,
+            credential: entry.credential,
+        });
+    }
     if servers.len() > 8 {
         return Err(FILE_ERROR);
     }
@@ -107,13 +171,20 @@ fn decode_servers(bytes: &[u8]) -> Result<Vec<IceServerSpec>, &'static str> {
         for url in &s.urls {
             let parsed = parse_ice_url(url).ok_or(FILE_ERROR)?;
             if parsed.is_turn {
-                if s.username.trim().is_empty() || s.credential.is_empty() {
+                if s.username.trim().is_empty()
+                    || s.credential.trim().is_empty()
+                    || s.username.contains(char::is_control)
+                    || s.credential.contains(char::is_control)
+                {
                     return Err(FILE_ERROR);
                 }
             } else if !s.username.is_empty() || !s.credential.is_empty() {
                 return Err(FILE_ERROR);
             }
         }
+    }
+    if serde_json::to_vec(&servers).map_err(|_| FILE_ERROR)?.len() > 16 * 1024 {
+        return Err(FILE_ERROR);
     }
     Ok(servers)
 }

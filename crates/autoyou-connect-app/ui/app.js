@@ -1711,8 +1711,112 @@
     }
   }
 
+  function callSettings() {
+    const card = h('section', { class: 'section' }, h('h2', { text: 'Calls' }));
+    if (S.settings.managed_calls) {
+      card.append(h('p', { class: 'muted', text: 'This computer uses managed call settings. Contact the person who set them up to make changes.' }));
+      return card;
+    }
+    const summary = counts => {
+      const n = counts.discovery + counts.relay;
+      const amounts = n + (n === 1 ? ' address' : ' addresses') + ' (' + counts.discovery + ' discovery, ' + counts.relay + ' relay)';
+      return amounts + (counts.relay && !counts.udp ? '. This list has no UDP relay for native connections.' : '');
+    };
+    const imported = S.settings.custom_calls;
+    const explanation = h('p', { class: 'muted', text: imported ? 'New calls and supported connections use your saved list. Replace it when the credentials expire.'
+      : (callsInBrowser() ? 'Calls open in your browser. ' : '') + 'Keep the defaults or import a server list from your provider for restricted networks.' });
+    const status = h('p', { class: 'subtle', role: 'status' });
+    const add = button(imported ? 'Replace JSON' : 'Import JSON', { size: 'sm', onclick: () => openImport() });
+    const actions = h('div', { class: 'btn-row' }, add);
+    append(card, [explanation, h('div', { class: 'call-options' }, status, actions)]);
+    if (S.settings.local_calls) card.append(h('p', { class: 'subtle', text: 'This computer only is active. External call servers are paused.' }));
+    if (imported) {
+      status.textContent = 'Custom list saved';
+      api('call-settings', { action: 'status' }).then(r => {
+        status.textContent = r ? summary(r) : 'No custom list found.';
+      }).catch(() => { status.textContent = 'Cannot read this list. Replace it or remove it.'; });
+      actions.append(button('Remove', { size: 'sm', onclick: async () => {
+        if (!await confirmDialog({ title: 'Remove the server list?', body: 'New calls will use your previous settings. Calls already in progress keep their existing connection.', confirm: 'Remove', danger: true })) return;
+        try { await api('call-settings', { action: 'clear' }); await refresh(true); toast('Custom list removed.'); }
+        catch (e) { toast(e.message, { error: true }); }
+      } }));
+    } else {
+      const ice = h('input', { class: 'input', value: (S.settings.ice_servers || []).join(', '), placeholder: 'stun:stun.example.org:3478', 'aria-label': 'Call helper server address' });
+      ice.onpaste = event => {
+        const pasted = event.clipboardData?.getData('text')?.trim();
+        if (pasted?.startsWith('[') || pasted?.startsWith('{')) {
+          event.preventDefault();
+          openImport(pasted);
+        }
+      };
+      const save = button('Save', { size: 'sm', kind: 'primary' });
+      save.onclick = () => busy(save, async () => {
+        try { await api('settings', { ice_servers: ice.value.split(',').map(v => v.trim()).filter(Boolean) }); toast('Call settings saved.'); refresh(); }
+        catch (e) { toast(e.message, { error: true }); }
+      });
+      status.textContent = S.settings.ice_servers?.length ? 'Custom discovery addresses' : 'Default call settings';
+      card.append(h('details', { class: 'call-address', open: Boolean(S.settings.ice_servers?.length) },
+        h('summary', { text: 'Enter a discovery address' }),
+        h('p', { class: 'subtle', text: 'Enter public addresses here. If your list includes passwords, choose Import JSON.' }),
+        h('div', { class: 'input-row' }, ice, save)));
+    }
+    return card;
+
+    function openImport(initial = '') {
+      dialog((box, modal) => {
+        const input = h('textarea', { class: 'input call-json', placeholder: 'Paste the JSON from your provider here', autocomplete: 'off', autocapitalize: 'off',
+          spellcheck: 'false', maxlength: 16384, 'aria-label': 'Server list JSON' });
+        const file = h('input', { type: 'file', accept: '.json,application/json', class: 'hidden', 'aria-label': 'Server list file' });
+        const feedback = h('p', { class: 'subtle', role: 'status' });
+        const save = button('Save list', { kind: 'primary', disabled: true });
+        let sequence = 0, timer;
+        const preview = () => {
+          const rev = ++sequence;
+          save.disabled = true; clearTimeout(timer);
+          feedback.textContent = input.value.trim() ? 'Checking format...' : 'Choose a file or paste a list.';
+          if (!input.value.trim()) return;
+          timer = setTimeout(async () => {
+            try {
+              const counts = await api('call-settings', { action: 'preview', json: input.value });
+              if (sequence !== rev) return;
+              feedback.textContent = 'Valid format. ' + summary(counts);
+              save.disabled = false;
+            } catch (e) { if (sequence === rev) feedback.textContent = e.message; }
+          }, 220);
+        };
+        input.oninput = preview;
+        file.onchange = async () => {
+          const selected = file.files[0]; if (!selected) return;
+          file.value = ''; input.value = ''; preview();
+          if (selected.size > 16384) { feedback.textContent = 'Choose a JSON file up to 16 KB.'; return; }
+          const rev = sequence;
+          try {
+            const data = await selected.text();
+            if (rev === sequence) { input.value = data; preview(); }
+          } catch { feedback.textContent = 'Cannot read this file. Try pasting the list.'; }
+        };
+        save.onclick = () => busy(save, async () => {
+          try {
+            input.readOnly = true;
+            await api('call-settings', { action: 'save', json: input.value });
+            modal.close(); await refresh(true); toast('Saved for new connections.');
+          } catch (e) { input.readOnly = false; feedback.textContent = e.message; }
+        });
+        modal.onclose = () => { ++sequence; clearTimeout(timer); input.value = ''; file.value = ''; };
+        append(box, [dialogHead('Import call servers', 'Use a Metered-style JSON array or an object with iceServers. Each entry can have one address or several. Do not paste an API key.', modal),
+          h('div', { class: 'auth-form' }, file,
+            h('div', { class: 'btn-row' }, button('Choose JSON file', { size: 'sm', onclick: () => file.click() }), h('span', { class: 'subtle', text: 'Up to 16 KB' })),
+            input, feedback, h('p', { class: 'subtle', text: 'Only use a provider you trust. Passwords are saved in this local profile. The format check does not contact the servers.' })),
+          h('div', { class: 'dialog-foot' }, button('Cancel', { onclick: modal.close }), save)]);
+        input.value = initial;
+        preview();
+      }, { label: 'Import call servers' });
+    }
+  }
+
   function securitySection() {
     let mode = S.sharing.mode;
+    const auth = authenticatorPanel({ saved: S.sharing.code_set, verified: S.sharing.code_verified, active: mode === 'password_totp' });
     const section = h('section', { class: 'section', style: 'margin-top:0' }, h('h2', { text: 'Who can join' }),
       h('p', { class: 'muted', text: 'Choose what people need besides an invite link. The other ways to connect have their own password, under Ways to connect. If you enter a password or add a code here, they use it too.' }));
     const password = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', id: 'pw1', placeholder: S.sharing.password_set ? 'Leave blank to keep it' : 'At least 8 characters' });
@@ -1726,6 +1830,7 @@
     const save = button('Save', { kind: 'primary' });
     const choices = h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Who can join' });
     const draw = () => {
+      auth.panel.classList.toggle('hidden', mode !== 'password_totp' && !S.sharing.code_set);
       choices.replaceChildren(...Object.entries(MODE_TEXT).map(([value, text]) => {
         const input = h('input', { type: 'radio', name: 'mode', value, checked: value === mode, onchange: () => { mode = value; draw(); } });
         return h('label', { class: 'choice' }, input, h('div', {},
@@ -1740,29 +1845,136 @@
         if (password.value.length < 8) { toast('Use a password of at least 8 characters.', { error: true }); password.focus(); return; }
         if (password.value !== confirm.value) { toast('The two passwords don\'t match.', { error: true }); confirm.focus(); return; }
       }
-      try {
-        const result = await api('security', { mode, password: password.value, every_session: every.checked });
-        password.value = ''; confirm.value = '';
-        toast('Saved. ' + MODE_TEXT[mode].title + ' from now on.');
-        if (result.otpauth) showCodeSetup(result);
-        refresh();
-      } catch (error) { toast(error.message, { error: true }); }
+      const apply = async () => {
+        try {
+          await api('security', { mode, password: password.value, every_session: every.checked });
+          password.value = ''; confirm.value = '';
+          pairingStatusCache = null;
+          toast('Saved. ' + MODE_TEXT[mode].title + ' from now on.');
+          await refresh(true);
+        } catch (error) { toast(error.message, { error: true }); }
+      };
+      return mode === 'password_totp' ? auth.save(apply) : apply();
     });
-    append(section, [choices, h('div', { class: 'btn-row', style: 'margin-top:12px' }, save),
+    append(section, [choices, auth.panel, h('div', { class: 'btn-row', style: 'margin-top:12px' }, save),
       h('p', { class: 'subtle', style: 'margin-top:8px', text: 'Single-use links you already sent keep working until they expire or AutoYou Connect restarts. Choosing Invite links stops a shareable link you already sent. With the other choices it keeps working and follows the new rule; to stop it, select Invite, then Reset link.' })]);
     return section;
   }
 
-  function showCodeSetup(result) {
-    dialog((box, api2) => {
-      const qr = h('div', { class: 'qr', 'aria-label': 'QR code for the authenticator app' });
-      qr.innerHTML = result.qr;
-      append(box, [dialogHead('Set up your authenticator app', 'Scan with Google Authenticator, 1Password, Microsoft Authenticator or similar.', api2), qr,
-        h('p', { class: 'subtle', style: 'text-align:center', text: 'Can\'t scan? Enter this key:' }),
-        h('p', { class: 'mono', style: 'text-align:center;font-size:var(--t-13)', text: result.secret.replace(/(.{4})/g, '$1 ').trim() }),
-        h('p', { class: 'muted', style: 'margin-top:12px', text: 'The app shows a 6-digit code that changes all the time. Give people the current code when they join. This key is shown only now.' }),
-        h('div', { class: 'dialog-foot' }, button('Done', { kind: 'primary', onclick: () => api2.close() }))]);
-    }, { dismissible: false, label: 'Set up your authenticator app' });
+  function authenticatorPanel({ saved, verified, active }) {
+    const panel = h('div', { class: 'auth-panel' });
+    let ready = verified;
+    const draw = () => {
+      panel.replaceChildren();
+      const status = ready ? (active ? 'On and verified' : 'Key verified') : saved ? 'Check your key' : 'Not set up';
+      const detail = ready ? (active ? 'New devices using this method need a code from your authenticator app.' : 'Codes are off here. Choose the option with a six-digit code and save to turn them on.')
+        : saved ? 'A key is saved. Enter a code from your app to confirm it works.'
+        : 'Scan a QR code or enter your own setup key. Verify a code before you turn this on.';
+      const actions = h('div', { class: 'btn-row' });
+      if (saved) actions.append(button('Check a code', { size: 'sm', onclick: () => setup('check') }));
+      actions.append(button(saved ? 'Rotate key' : 'Set up authenticator', { size: 'sm', onclick: () => setup('enroll') }));
+      if (ready && active) actions.append(button('Share a code', { size: 'sm', onclick: () => setup('share') }));
+      append(panel, [h('div', { class: 'btn-row' }, icon('shield'), h('strong', { text: 'Authenticator' }),
+        h('span', { class: 'chip' + (ready ? ' verified' : ''), role: 'status', text: status })),
+        h('p', { class: 'subtle', text: detail }), actions]);
+    };
+    function setup(action, apply) {
+      const enrolling = action === 'enroll', sharing = action === 'share';
+      const title = sharing ? 'Share one code' : !enrolling ? 'Check your authenticator' : saved ? 'Rotate your key' : 'Set up authenticator';
+      dialog((box, modal) => {
+        let pending, closed = false, expires, submitting = false;
+        const entry = (label) => h('input', { class: 'input otp-input', type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code',
+          maxlength: 6, placeholder: '000000', 'aria-label': label });
+        const field = (label, input) => h('label', { class: 'field' }, label, input);
+        const code = entry(enrolling ? 'Code from the new key' : 'Current code');
+        const old = entry('Code from the old key');
+        const error = h('p', { role: 'alert', class: 'setup-error' });
+        const form = h('form', { class: 'auth-form', autocomplete: 'off' });
+        const stop = () => { if (!submitting) modal.close(); };
+        const cancel = button('Cancel', { onclick: stop });
+        const submit = button(sharing ? 'Copy code' : apply ? 'Verify and save' : enrolling ? 'Verify key' : 'Check code', { type: 'submit', kind: 'primary' });
+        const foot = h('div', { class: 'dialog-foot' }, cancel, submit);
+        const closePending = () => {
+          if (pending) api('authenticator-cancel', { id: pending }).catch(() => {});
+          pending = null;
+        };
+        modal.onclose = () => {
+          closed = true; clearTimeout(expires); closePending();
+          form.querySelectorAll('input').forEach(el => { el.value = ''; });
+          form.replaceChildren();
+        };
+        const about = sharing ? 'Enter the newest six digits from your authenticator app. Send them privately to the person joining now. Keep the setup key and QR code to yourself.'
+          : !enrolling ? 'Use a fresh code. After this check, wait for the next code before connecting.'
+          : saved ? 'Keep the old entry until you verify both codes. The old key will stop working for invite links and password pairing on this device.'
+          : 'Use an authenticator app on a device you control. This key works for both invite links and password pairing when you require a code.';
+        append(box, [dialogHead(title, about, { close: stop }), form, error]);
+        const generate = async (key) => {
+          error.textContent = '';
+          try {
+            if (submitting) return;
+            const r = await api('authenticator-begin', { key });
+            pending = r.id;
+            if (closed) { closePending(); return; }
+            clearTimeout(expires);
+            expires = setTimeout(() => { if (!closed && !submitting) { modal.close(); toast('Setup expired. Start again with a new key.'); } }, 300000);
+            const qr = h('div', { class: 'qr', 'aria-label': 'QR code for your authenticator app' });
+            qr.innerHTML = r.qr;
+            const secret = h('code', { text: r.secret.replace(/(.{4})/g, '$1 ').trim() });
+            const manual = h('details', {}, h('summary', { text: 'Show manual setup key' }),
+              h('div', { class: 'setup-key' }, secret, button('Copy setup key', { size: 'sm', onclick: () => copy(r.secret, 'Private key') })));
+            form.replaceChildren();
+            append(form, [h('div', { class: 'setup-scan' }, qr,
+              h('div', {}, h('strong', { text: 'Scan with your authenticator' }),
+                h('p', { class: 'subtle', text: 'Keep this QR code private. Setup expires in five minutes.' }), manual,
+                button('Enter a setup key instead', { size: 'sm', kind: 'ghost', onclick: enterKey }))),
+              r.replacing ? field('Code from the old key', old) : null, field('Code from the new key', code), foot]);
+            (r.replacing ? old : code).focus();
+          } catch (e) {
+            error.textContent = e.message;
+            if (!form.childElementCount) form.append(button('Try again', { onclick: () => generate() }), cancel);
+          }
+        };
+        const enterKey = () => {
+          if (submitting) return;
+          closePending(); clearTimeout(expires); code.value = ''; old.value = ''; error.textContent = '';
+          const key = h('input', { type: 'password', class: 'input', autocomplete: 'off', maxlength: 180, 'aria-label': 'Private setup key' });
+          const use = button('Use key', { kind: 'primary', onclick: () => busy(use, () => generate(key.value.trim())) });
+          key.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); use.click(); } };
+          form.replaceChildren(field('Private setup key', key),
+            h('p', { class: 'subtle', text: 'Enter a Base32 key with at least 32 characters. Your app should use six digits, SHA-1 and a 30-second interval.' }),
+            h('div', { class: 'btn-row' }, button('Generate a key', { onclick: () => generate() }), cancel, use));
+          key.focus();
+        };
+        form.onsubmit = async ev => {
+          ev.preventDefault();
+          if (closed || submitting || (enrolling && !pending)) return;
+          if (!/^\d{6}$/.test(code.value) || (form.contains(old) && !/^\d{6}$/.test(old.value))) {
+            error.textContent = 'Enter six digits for each code.'; return;
+          }
+          submitting = true; submit.disabled = cancel.disabled = true;
+          try {
+            if (sharing) {
+              await navigator.clipboard.writeText(code.value);
+              modal.close(); toast('Code copied. It expires quickly.'); return;
+            }
+            await api(enrolling ? 'authenticator-confirm' : 'authenticator-check', { id: pending, code: code.value, current_code: old.value });
+            pending = null;
+            saved = ready = true;
+            S.sharing.code_set = S.sharing.code_verified = true;
+            if (pairingStatusCache?.host_pairing) Object.assign(pairingStatusCache.host_pairing, { totp_set: true, totp_verified: true });
+            draw();
+            modal.close();
+            if (apply) await apply();
+            else toast(active ? 'Key verified. Use the next code to connect.' : 'Key verified. Save the six-digit option to turn it on.');
+          } catch (e) { error.textContent = sharing ? 'Clipboard unavailable. Send the code directly from your authenticator app.' : e.message; }
+          finally { submitting = false; submit.disabled = cancel.disabled = false; }
+        };
+        if (enrolling) generate();
+        else { form.append(field('Current code', code), foot); }
+      }, { wide: enrolling, dismissible: false, label: title });
+    }
+    draw();
+    return { panel, save: apply => ready ? apply() : setup(saved ? 'check' : 'enroll', apply) };
   }
 
   function spaceSection() {
@@ -1973,20 +2185,7 @@
     page.append(h('section', { class: 'section' }, h('h2', { text: 'Network' }), seg, desc, relay,
       h('div', { class: 'btn-row', style: 'margin-top:12px' }, saveNet), restartNote));
 
-    const ice = h('input', { class: 'input', value: (S.settings.ice_servers || []).join(', '), placeholder: 'For example stun:stun.example.org:3478', 'aria-label': 'Call helper server address' });
-    const saveIce = button('Save', { kind: 'primary', size: 'sm' });
-    saveIce.onclick = () => busy(saveIce, async () => {
-      try { await api('settings', { ice_servers: ice.value.split(',').map((v) => v.trim()).filter(Boolean) }); toast('Call settings saved.'); refresh(); }
-      catch (error) { toast(error.message, { error: true }); }
-    });
-    if (S.settings.managed_calls) {
-      page.append(h('section', { class: 'section' }, h('h2', { text: 'Calls' }),
-        h('p', { class: 'muted', text: 'This computer uses private call settings.' })));
-    } else page.append(h('section', { class: 'section' }, h('h2', { text: 'Calls' }),
-      h('p', { class: 'muted', text: callsInBrowser()
-        ? 'On this computer, calls open in your web browser.'
-        : 'Most people can leave this empty. If you have a public call helper address, enter it here. Never include a password.' }),
-      h('div', { class: 'input-row', style: 'margin-top:12px' }, ice, saveIce)));
+    page.append(callSettings());
 
     page.append(appearance());
 
@@ -2029,6 +2228,8 @@
   }
   const REPLY_AS_TEXT = 'If the link doesn\'t open AutoYou there, copy the reply as text and paste it in the app.';
   let pairingTab = 'peer_link';
+  // Preserve the outgoing Auto Pair text across status refreshes, never the password or code.
+  let manualPair = null;
   let pairingExpanded = false;
   let pairingStatusCache = null;
   let cloudSignInView = null;
@@ -2125,11 +2326,12 @@
       if (canHost && pairingTab !== 'offline_pap' && pairingTab !== 'peer_link') {
         const secSel = h('select', { class: 'input', 'aria-label': 'What other devices need' },
           h('option', { value: 'secure', selected: hp.security_mode === 'secure' }, 'Password (Secure)'),
-          h('option', { value: 'secure_professional', selected: hp.security_mode === 'secure_professional' }, 'Password and 6-digit code (Secure Professional)'),
+          h('option', { value: 'secure_professional', selected: hp.security_mode === 'secure_professional' }, 'Password and 6-digit code'),
           h('option', { value: 'normal', selected: hp.security_mode === 'normal' }, 'No password (Normal, not recommended)'));
         const hostPw = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', 'aria-label': 'Password for this device', placeholder: hp.password_set ? 'New password (optional)' : 'At least 8 characters' });
-        const codeNote = h('p', { class: 'subtle', style: 'margin-top:8px', text: 'The code comes from your authenticator app.' + (hp.totp_set ? '' : ' You haven\'t set one up yet. First choose Link, password and code under Sharing.') });
-        const showCodeNote = () => codeNote.classList.toggle('hidden', secSel.value !== 'secure_professional');
+        const auth = authenticatorPanel({ saved: hp.totp_set, verified: hp.totp_verified,
+          active: hp.security_mode === 'secure_professional' && hp.password_set });
+        const showCodeNote = () => auth.panel.classList.toggle('hidden', secSel.value !== 'secure_professional' && !hp.totp_set);
         secSel.onchange = showCodeNote;
         showCodeNote();
         const saveHostSec = button('Save', { kind: 'primary', size: 'sm' });
@@ -2137,19 +2339,22 @@
           if (secSel.value !== 'normal' && (hostPw.value || !hp.password_set) && hostPw.value.length < 8) {
             toast('Use a password of at least 8 characters.', { error: true }); hostPw.focus(); return;
           }
-          try {
-            pairingStatusCache = await api('pairing-config', { security_mode: secSel.value, password: hostPw.value || undefined });
-            hostPw.value = '';
-            toast('Saved.');
-            drawTabBody();
-          } catch (e) { toast(e.message, { error: true }); }
+          const apply = async () => {
+            try {
+              pairingStatusCache = await api('pairing-config', { security_mode: secSel.value, password: hostPw.value || undefined });
+              hostPw.value = '';
+              toast('Saved.');
+              drawTabBody();
+            } catch (e) { toast(e.message, { error: true }); }
+          };
+          return secSel.value === 'secure_professional' ? auth.save(apply) : apply();
         });
         bodyBox.append(h('section', { class: 'section', style: 'margin-top:0' },
           h('h2', { text: 'Password for this device' }),
           h('p', { class: 'muted', text: 'Other devices need this when they connect in one of the ways below.' }),
           passwordMissing ? h('div', { class: 'banner', style: 'margin:12px 0 0' }, h('div', { class: 'body', text: 'Set a password first. Until then, other devices can\'t connect in any of these ways.' })) : null,
-          h('div', { class: 'input-row', style: 'margin-top:12px' }, secSel, hostPw, saveHostSec),
-          codeNote));
+          h('div', { class: 'input-row password-controls', style: 'margin-top:12px' }, secSel, hostPw, saveHostSec),
+          auth.panel));
       }
 
       if (pairingTab === 'peer_link') {
@@ -2392,10 +2597,23 @@
           const outCmd = h('textarea', { class: 'input', rows: '3', readonly: true, 'aria-label': 'Your reply', placeholder: 'Your reply appears here' });
           const handleBtn = button('Make reply', { kind: 'primary', size: 'sm' });
           const copyOut = button('Copy reply', { size: 'sm', iconName: 'copy', onclick: () => copy(outCmd.value, 'Reply') });
+          copyOut.disabled = handleBtn.disabled = true;
+          inCmd.oninput = () => {
+            outCmd.value = '';
+            copyOut.disabled = true;
+            handleBtn.disabled = passwordMissing || !inCmd.value.trim();
+          };
           handleBtn.onclick = () => busy(handleBtn, async () => {
-            try { const r = await api('autopair-host-handle', { command: inCmd.value }); outCmd.value = r.reply || ''; toast('Reply ready. Copy it back to the other device.'); }
-            catch (e) { toast(e.message, { error: true }); }
-          });
+            inCmd.readOnly = true;
+            try {
+              const r = await api('autopair-host-handle', { command: inCmd.value });
+              outCmd.value = r.reply || '';
+              copyOut.disabled = !outCmd.value;
+              inCmd.value = '';
+              toast('Reply ready. Copy it back to the other device.');
+            } catch (e) { toast(e.message, { error: true }); }
+            finally { inCmd.readOnly = false; }
+          }).finally(() => { handleBtn.disabled = !inCmd.value.trim(); });
           bodyBox.append(h('section', { class: 'section' },
             h('h2', { text: HOST_HEADING }),
             h('p', { class: 'muted', text: 'Connect by copying text between the two devices, for example in a chat or email. Paste what the other device gives you, then send your reply back.' }),
@@ -2412,30 +2630,74 @@
           const step2 = button('2. Make second text', { kind: 'primary', size: 'sm' });
           const step3 = button('3. Connect', { kind: 'primary', size: 'sm' });
           const copyGen = button('Copy text', { size: 'sm', iconName: 'copy', onclick: () => copy(genOut.value, 'Text') });
-          step1.onclick = () => busy(step1, async () => {
-            try { const r = await api('autopair-client-hello', { password: pw.value, code: code.value }); genOut.value = r.command; toast('Send this text to the other device, paste its reply, then make the second text.'); }
+          const reset = button('Start over', { size: 'sm' });
+          const noPassword = h('input', { type: 'checkbox' });
+          const openOption = h('label', { class: 'pair-open-choice' }, noPassword, ' The other device has no password');
+          const hint = h('p', { class: 'muted', role: 'status' });
+          let working = false;
+          const sync = () => {
+            const stage = manualPair?.stage || 'start';
+            const answer = pasteIn.value.trim();
+            const open = noPassword.checked;
+            noPassword.disabled = working || stage !== 'start';
+            pw.disabled = code.disabled = working || open || stage !== 'start';
+            pasteIn.disabled = working || stage === 'start';
+            step1.disabled = working || open || stage !== 'start' || !pw.value;
+            step2.disabled = working || (stage === 'start' ? !open : stage !== 'first' || !answer);
+            step3.disabled = working || stage !== 'second' || !answer;
+            copyGen.disabled = working || !manualPair;
+            reset.disabled = working;
+            reset.hidden = !manualPair;
+            genOut.value = manualPair?.command || '';
+            hint.textContent = stage === 'first' ? 'Send the first text. Paste the reply below to make the second text.'
+              : stage === 'second' ? 'Send this text. Paste the new reply below, then select Connect.'
+              : 'Enter the other device\'s password to start with step 1. Only skip to step 2 if it has no password.';
+          };
+          const run = async (btn, action) => {
+            if (working || btn.disabled) return;
+            working = true;
+            sync();
+            try { await busy(btn, action); }
             catch (e) { toast(e.message, { error: true }); }
+            finally { working = false; sync(); }
+          };
+          const advance = (stage, command) => {
+            manualPair = stage ? { stage, command } : null;
+            pw.value = code.value = pasteIn.value = '';
+          };
+          noPassword.onchange = () => {
+            if (noPassword.checked) pw.value = code.value = '';
+            sync();
+          };
+          pw.oninput = code.oninput = pasteIn.oninput = sync;
+          reset.onclick = () => run(reset, async () => {
+            await api('autopair-client-cancel');
+            noPassword.checked = false;
+            advance(null);
           });
-          step2.onclick = () => busy(step2, async () => {
-            try {
-              const r = await api('autopair-client-offer', { hello_answer: pasteIn.value.includes('cpace1-hello-answer') ? pasteIn.value : '', password: pw.value, code: code.value, security_mode: code.value.trim() ? 'secure_professional' : (pw.value ? 'secure' : 'normal') });
-              genOut.value = r.command;
-              toast('Send this text to the other device, paste its reply, then select Connect.');
-            } catch (e) { toast(e.message, { error: true }); }
+          step1.onclick = () => run(step1, async () => {
+            const r = await api('autopair-client-hello', { password: pw.value, code: code.value });
+            advance('first', r.command);
           });
-          step3.onclick = () => busy(step3, async () => {
-            try {
-              const r = await api('autopair-client-complete', { answer: pasteIn.value });
-              toast('Connected with Auto Pair.');
-              await refresh(true);
-              go('/c/' + encodeURIComponent(r.conversation));
-            } catch (e) { toast(e.message, { error: true }); }
+          step2.onclick = () => run(step2, async () => {
+            const r = await api('autopair-client-offer', manualPair
+              ? { hello_answer: pasteIn.value }
+              : { security_mode: 'normal', start_direct: true });
+            advance('second', r.command);
           });
+          step3.onclick = () => run(step3, async () => {
+            const r = await api('autopair-client-complete', { answer: pasteIn.value });
+            advance(null);
+            toast('Connected with Auto Pair.');
+            await refresh(true);
+            go('/c/' + encodeURIComponent(r.conversation));
+          });
+          sync();
           bodyBox.append(h('section', { class: 'section' },
             h('h2', { text: JOIN_HEADING }),
-            h('p', { class: 'muted', text: 'You copy text back and forth twice. Make the first text, send it to the other device, and paste its reply in the last box. Do the same with the second text, then select Connect. If the other device has no password, skip the first text.' }),
+            hint, openOption,
             h('div', { class: 'input-row', style: 'margin-top:12px' }, pw, code),
-            h('div', { class: 'btn-row', style: 'margin:8px 0' }, step1, step2, step3, copyGen),
+            h('div', { class: 'btn-row', style: 'margin:8px 0' }, step1, step2, step3, copyGen, reset),
             h('div', { class: 'field' }, genOut),
             h('div', { class: 'field' }, pasteIn)));
         }
@@ -3611,7 +3873,7 @@
   // ---------- Voice & Video Calls (with Live Voice Aura, Timer & Screen Share) ----------
   const calls = new Map();
   function iceServers() {
-    if (S?.settings?.local_calls || S?.settings?.managed_calls) return [];
+    if (S?.settings?.local_calls || S?.settings?.managed_calls || S?.settings?.custom_calls) return [];
     const urls = (S && S.settings.ice_servers) || [];
     if (urls.length) return [{ urls }];
     return [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
@@ -3805,7 +4067,8 @@
     }
     state.pendingCandidates = state.pendingCandidates || [];
     state.remoteDescSet = false;
-    const configured = S?.settings?.managed_calls ? await api('call-servers') : null;
+    const configured = !S?.settings?.local_calls && (S?.settings?.managed_calls || S?.settings?.custom_calls)
+      ? await api('call-servers') : null;
     if (calls.get(state.session) !== state) throw new ApiError('ended', 'This call has ended.');
     state.pc = new RTCPeerConnection({ iceServers: configured ?? iceServers() });
     state.pc.onicecandidate = (event) => {

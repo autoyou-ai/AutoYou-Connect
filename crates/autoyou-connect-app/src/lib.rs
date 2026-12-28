@@ -6,6 +6,8 @@
 //! dashboard (which also hosts calls on Linux).
 
 pub mod api;
+mod authenticator;
+mod call_settings;
 pub mod dashboard;
 pub mod desktop;
 pub mod discover;
@@ -71,6 +73,7 @@ pub async fn start(
     let settings = UiSettings::load(&dir).map_err(|e| NodeError::Invalid(e.into()))?;
     let mut options = NodeOptions::named(&default_device_name());
     options.state_dir = Some(dir.clone());
+    options.webrtc.ice_profile = Some(dir.clone());
     options.accept = accept && settings.accepts_incoming();
     options.network = match network_override {
         Some(config) => config,
@@ -80,6 +83,9 @@ pub async fn start(
         }
     };
     let loopback_only = matches!(options.network.mode, NetworkMode::Loopback);
+    if loopback_only {
+        options.webrtc = autoyou_connect_webrtc::WebRtcConfig::loopback();
+    }
     let node = ConnectNode::start(options).await?;
     let engine = Engine::new_with_network(node, dir, settings, platform, loopback_only);
     engine.start();

@@ -209,6 +209,21 @@ pub struct AutoPairClientPending {
     pub pake_session: Option<PakeClientSession>,
 }
 
+impl AutoPairClientPending {
+    /// Check the reply type before taking the pending exchange out of the UI.
+    /// A protected offer must receive a reply using the same protocol.
+    pub fn accepts_answer(&self, raw: &str) -> bool {
+        let body = strip_command_prefix(raw, AUTOPAIR_ANSWER_PREFIX);
+        if self.cpace_session.is_some() {
+            is_cpace_message(body)
+        } else if self.pake_session.is_some() {
+            is_pake_response(body)
+        } else {
+            body.starts_with("z:") || body.starts_with('{')
+        }
+    }
+}
+
 pub struct AutoPairClient;
 
 impl AutoPairClient {
@@ -279,6 +294,9 @@ impl AutoPairClient {
         default_pairing_mode: &str,
         connect_timeout: Duration,
     ) -> Result<AutoPairClientResult, String> {
+        if !pending.accepts_answer(answer_raw) {
+            return Err("invalid autopair answer for this offer".into());
+        }
         let body = strip_command_prefix(answer_raw, AUTOPAIR_ANSWER_PREFIX);
         let decrypted = if is_cpace_message(body) {
             let sess = pending
@@ -390,6 +408,7 @@ pub struct AutoPairHostConfig {
     pub password: Zeroizing<String>,
     pub totp_secret_base32: Option<Zeroizing<String>>,
     pub ice_servers: Vec<IceServerSpec>,
+    pub ice_profile: Option<std::path::PathBuf>,
     pub dtls_policy: DtlsPolicy,
     pub loopback_only: bool,
 }
@@ -404,6 +423,7 @@ impl Default for AutoPairHostConfig {
             password: Zeroizing::new(String::new()),
             totp_secret_base32: None,
             ice_servers: Vec::new(),
+            ice_profile: None,
             dtls_policy: DtlsPolicy::AutoPrefer13,
             loopback_only: false,
         }
@@ -432,13 +452,15 @@ struct ActiveHostPeer {
     created_at: Instant,
 }
 
-/// Reusable Host (Server) AutoPair handler shared across Auto Pair copy-paste,
-/// Local Pair, Telegram Link, Cloud Pair, and Bluetooth Pair!
+type ProfileVerifier = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Host shared by Auto Pair, Local Pair, Telegram Link, Cloud Pair and Bluetooth Pair.
 pub struct AutoPairHost {
     config: Mutex<AutoPairHostConfig>,
     cpace_sessions: Mutex<HashMap<String, PendingCPace>>,
     active_peers: Mutex<HashMap<String, ActiveHostPeer>>,
     last_totp_step: Mutex<Option<u64>>,
+    profile_verifier: std::sync::OnceLock<ProfileVerifier>,
     failed_totp_attempts: Mutex<HashMap<String, (u32, Instant)>>,
     incoming_tx: mpsc::Sender<IncomingPairedSession>,
 }
@@ -451,6 +473,7 @@ impl AutoPairHost {
             cpace_sessions: Mutex::new(HashMap::new()),
             active_peers: Mutex::new(HashMap::new()),
             last_totp_step: Mutex::new(None),
+            profile_verifier: std::sync::OnceLock::new(),
             failed_totp_attempts: Mutex::new(HashMap::new()),
             incoming_tx: tx,
         });
@@ -460,6 +483,11 @@ impl AutoPairHost {
     pub fn update_config(&self, f: impl FnOnce(&mut AutoPairHostConfig)) {
         let mut guard = self.config.lock().unwrap_or_else(|p| p.into_inner());
         f(&mut guard);
+    }
+
+    /// Use the host's persistent replay counter across every enrollment route.
+    pub fn bind_authenticator(&self, verify: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        let _ = self.profile_verifier.set(Box::new(verify));
     }
 
     pub fn config_snapshot(&self) -> AutoPairHostConfig {
@@ -484,17 +512,26 @@ impl AutoPairHost {
                 return Err(AutoPairHostError::RateLimited);
             }
         }
-        let secret_b32 = cfg
-            .totp_secret_base32
-            .as_ref()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| AutoPairHostError::AuthFailed("TOTP not configured on host".into()))?;
-        let secret =
-            TotpSecret::from_base32(secret_b32).map_err(|_| AutoPairHostError::Internal("invalid host TOTP secret".into()))?;
         let supplied = code.map(str::trim).unwrap_or_default();
-        let mut last_step = self.last_totp_step.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(matched) = secret.verify(supplied, unix_seconds(), *last_step) {
-            *last_step = Some(matched);
+        let accepted = if let Some(check) = self.profile_verifier.get() {
+            check(supplied)
+        } else {
+            let secret_b32 = cfg
+                .totp_secret_base32
+                .as_ref()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| AutoPairHostError::AuthFailed("TOTP not configured on host".into()))?;
+            let secret = TotpSecret::from_base32(secret_b32)
+                .map_err(|_| AutoPairHostError::Internal("invalid host TOTP secret".into()))?;
+            let mut last = self.last_totp_step.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(step) = secret.verify(supplied, unix_seconds(), *last) {
+                *last = Some(step);
+                true
+            } else {
+                false
+            }
+        };
+        if accepted {
             self.failed_totp_attempts.lock().unwrap_or_else(|p| p.into_inner()).remove(sender_key);
             Ok(())
         } else {
@@ -646,6 +683,7 @@ impl AutoPairHost {
         let rtc_cfg = RtcPeerConfig {
             ice_servers,
             local_ice: true,
+            ice_profile: cfg.ice_profile.clone(),
             udp_addrs: if cfg.loopback_only { vec!["127.0.0.1:0".into()] } else { vec!["0.0.0.0:0".into()] },
             dtls_policy: cfg.dtls_policy,
         };

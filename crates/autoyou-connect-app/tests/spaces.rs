@@ -146,7 +146,13 @@ async fn password_errors_have_codes_the_ui_can_act_on() {
     assert_eq!(status["host_pairing"]["security_mode"], "normal");
     // A new sharing password reaches them, but never takes a 6-digit code away or applies unasked.
     let synthetic = json!({"mode": "password", "password": "another synthetic password"});
-    dispatch(&host, "pairing-config", &json!({"security_mode": "secure_professional"})).await.unwrap();
+    let locked = json!({"security_mode": "secure_professional"});
+    assert_eq!(dispatch(&host, "pairing-config", &locked).await.unwrap_err().code, "setup_required");
+    let enrolled = dispatch(&host, "authenticator-begin", &json!({})).await.unwrap();
+    let secret = autoyou_connect::auth::totp::TotpSecret::from_base32(enrolled["secret"].as_str().unwrap()).unwrap();
+    let code = secret.code_at(autoyou_connect::auth::totp::unix_seconds());
+    dispatch(&host, "authenticator-confirm", &json!({"id":enrolled["id"],"code":code})).await.unwrap();
+    dispatch(&host, "pairing-config", &locked).await.unwrap();
     dispatch(&host, "security", &synthetic).await.unwrap();
     let status = dispatch(&host, "pairing-status", &json!({})).await.unwrap();
     assert_eq!(status["host_pairing"]["security_mode"], "secure_professional");
@@ -168,4 +174,151 @@ async fn password_errors_have_codes_the_ui_can_act_on() {
     for dir in [host_dir, guest_dir] {
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn authenticator_requires_proof_and_rotation_is_atomic() {
+    use autoyou_connect::auth::totp::{TotpSecret, unix_seconds};
+    let dir = root("authenticator");
+    let app = engine(&dir, "Cache").await;
+    let enable = json!({"mode":"password_totp","password":"test profile password"});
+    assert_eq!(dispatch(&app, "security", &enable).await.unwrap_err().code, "setup_required");
+    assert!(
+        dispatch(&app, "pairing-config", &json!({"security_mode":"secure_professional","totp_secret":"not valid"}))
+            .await
+            .is_err()
+    );
+    assert!(dispatch(&app, "authenticator-begin", &json!({"key":"oops"})).await.is_err());
+    let start = dispatch(&app, "authenticator-begin", &json!({})).await.unwrap();
+    assert!(start["qr"].as_str().unwrap().starts_with("<svg"));
+    let secret = TotpSecret::from_base32(start["secret"].as_str().unwrap()).unwrap();
+    let submit = |code: String| json!({"id":start["id"],"code":code});
+    assert!(dispatch(&app, "authenticator-confirm", &submit("123".into())).await.is_err());
+    assert_eq!(app.state()["sharing"]["code_set"], false);
+    assert!(app.node.host().snapshot().password.is_none());
+    let code = secret.code_at(unix_seconds());
+    dispatch(&app, "authenticator-confirm", &submit(code.clone())).await.unwrap();
+    assert!(dispatch(&app, "authenticator-check", &json!({"code":code})).await.is_err());
+    assert_eq!(app.state()["sharing"]["code_verified"], true);
+    assert!(!app.state().to_string().contains(&secret.to_base32()));
+    dispatch(&app, "security", &enable).await.unwrap();
+    let status = dispatch(&app, "pairing-status", &json!({})).await.unwrap();
+    assert_eq!(status["host_pairing"]["totp_verified"], true);
+    assert!(!status.to_string().contains(&secret.to_base32()));
+    assert!(!std::fs::read_to_string(dir.join("pairing.json")).unwrap().contains(&secret.to_base32()));
+    let stale = dispatch(&app, "authenticator-begin", &json!({})).await.unwrap();
+    dispatch(&app, "authenticator-cancel", &json!({"id":stale["id"]})).await.unwrap();
+    assert!(dispatch(&app, "authenticator-confirm", &json!({"id":stale["id"],"code":code})).await.is_err());
+    let second = TotpSecret::generate().unwrap();
+    let change = dispatch(&app, "authenticator-begin", &json!({"key":second.to_base32().to_lowercase()})).await.unwrap();
+    let replacement = second.code_at(unix_seconds());
+    let mut proof = json!({"id":change["id"],"code":replacement});
+    assert!(dispatch(&app, "authenticator-confirm", &proof).await.is_err());
+    assert!(app.node.host().snapshot().totp.unwrap().secret_base32 == secret.to_base32());
+    proof["current_code"] = json!(secret.code_at(unix_seconds() + 30));
+    dispatch(&app, "authenticator-confirm", &proof).await.unwrap();
+    assert!(app.node.host().snapshot().totp.unwrap().secret_base32 == second.to_base32());
+    app.node.shutdown().await;
+    drop(app);
+    let restarted = engine(&dir, "Cache").await;
+    assert_eq!(restarted.state()["sharing"]["code_verified"], true);
+    assert!(dispatch(&restarted, "authenticator-check", &json!({"code":replacement})).await.is_err());
+    let fresh = second.code_at(unix_seconds() + 30);
+    dispatch(&restarted, "authenticator-check", &json!({"code":fresh})).await.unwrap();
+    assert!(restarted.node.host().consume_authenticator(&fresh).is_err());
+    let reused =
+        dispatch(&restarted, "autopair-client-hello", &json!({"password":"test profile password","code":fresh})).await.unwrap();
+    let request = json!({"command":reused["command"],"sender":"test-peer"});
+    assert!(dispatch(&restarted, "autopair-host-handle", &request).await.is_err());
+    // Check the other direction too. Use a fresh test record to avoid waiting for the clock.
+    restarted
+        .node
+        .host()
+        .update(|state| {
+            state.totp.as_mut().unwrap().last_step = None;
+            Ok(())
+        })
+        .unwrap();
+    let from_pair = second.code_at(unix_seconds());
+    let hello = dispatch(&restarted, "autopair-client-hello", &json!({"password":"test profile password","code":from_pair}))
+        .await
+        .unwrap();
+    let request = json!({"command":hello["command"],"sender":"test-peer"});
+    dispatch(&restarted, "autopair-host-handle", &request).await.unwrap();
+    assert!(dispatch(&restarted, "authenticator-check", &json!({"code":from_pair})).await.is_err());
+    restarted.node.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_pair_keeps_the_first_exchange_until_a_matching_reply_or_reset() {
+    let dirs = [root("manual-host"), root("manual-guest")];
+    let host = engine(&dirs[0], "Loopback Lab").await;
+    let guest = engine(&dirs[1], "Cache").await;
+    let settings = json!({"security_mode":"secure","password":"test profile password"});
+    dispatch(&host, "pairing-config", &settings).await.unwrap();
+    let begin = dispatch(&guest, "autopair-client-hello", &settings).await.unwrap();
+    let first = dispatch(&host, "autopair-host-handle", &begin).await.unwrap();
+    for invalid in [json!({}), json!({"security_mode":"normal"}), json!({"hello_answer":"wrong reply"})] {
+        assert!(dispatch(&guest, "autopair-client-offer", &invalid).await.is_err());
+    }
+    let reply = json!({"hello_answer":first["reply"]});
+    let offer = dispatch(&guest, "autopair-client-offer", &reply).await.unwrap();
+    assert!(dispatch(&guest, "autopair-client-offer", &reply).await.is_err());
+    let answer = dispatch(&host, "autopair-host-handle", &offer).await.unwrap();
+    for wrong in [json!(""), first["reply"].clone(), json!("/autopair_answer\n{}")] {
+        assert!(dispatch(&guest, "autopair-client-complete", &json!({"answer":wrong})).await.is_err());
+    }
+    let last = json!({"answer":answer["reply"]});
+    let connected = dispatch(&guest, "autopair-client-complete", &last).await.unwrap();
+    assert!(connected["conversation"].is_string());
+    assert!(dispatch(&guest, "autopair-client-complete", &last).await.is_err());
+    dispatch(&guest, "autopair-client-hello", &settings).await.unwrap();
+    dispatch(&guest, "autopair-client-cancel", &json!({})).await.unwrap();
+    assert!(dispatch(&guest, "autopair-client-offer", &reply).await.is_err());
+    for node in [host, guest] {
+        node.node.shutdown().await;
+    }
+    for dir in dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imported_servers_stay_in_the_current_profile() {
+    use autoyou_connect_webrtc::ice::for_profile;
+    let dir = root("ice-profile");
+    let app = engine(&dir, "Cache").await;
+    let credentials = json!([{"urls":"stun:stun.example.org:3478"},{"urls":["turn:turn.example.org:80","turns:turn.example.org:443?transport=tcp"],"username":"fixture-user","credential":"fixture-password"}]);
+    let preview = json!({"action":"preview","json":credentials.to_string()});
+    let counts = dispatch(&app, "call-settings", &preview).await.unwrap();
+    assert_eq!(counts, json!({"discovery":1,"relay":2,"udp":true}));
+    assert!(!dir.join("call-servers.json").exists());
+    let save = json!({"action":"save","json":json!({"iceServers":credentials}).to_string()});
+    assert_eq!(dispatch(&app, "call-settings", &save).await.unwrap(), counts);
+    assert_eq!(app.state()["settings"]["custom_calls"], true);
+    assert_eq!(dispatch(&app, "call-servers", &json!({})).await.unwrap(), json!([]), "loopback suppresses all helpers");
+    assert!(!app.state().to_string().contains("fixture-password"));
+    assert!(for_profile(Some(&root("ice-other"))).unwrap().is_none());
+    for invalid in [
+        "[]",
+        "sample",
+        "[{\"urls\":\"turn:example.org\"}]",
+        "[{\"urls\":\"stun:example.org\",\"credential\":\"fixture-password\"}]",
+    ] {
+        let err = dispatch(&app, "call-settings", &json!({"action":"save","json":invalid})).await.unwrap_err();
+        assert!(!err.message.contains("fixture-password"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(dir.join("call-servers.json").metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    let list = for_profile(Some(&dir)).unwrap().unwrap();
+    assert!(list[1].credential == "fixture-password");
+    assert_eq!(list[0].urls[0], "stun:stun.example.org:3478");
+    dispatch(&app, "call-settings", &json!({"action":"clear"})).await.unwrap();
+    assert!(for_profile(Some(&dir)).unwrap().is_none());
+    app.node.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -43,6 +43,7 @@ pub struct RtcPeerConfig {
     pub ice_servers: Vec<IceServerSpec>,
     /// Apply the operator's private list only while gathering, never in signaling.
     pub local_ice: bool,
+    pub ice_profile: Option<std::path::PathBuf>,
     pub udp_addrs: Vec<String>,
     pub dtls_policy: DtlsPolicy,
 }
@@ -52,6 +53,7 @@ impl Default for RtcPeerConfig {
         Self {
             ice_servers: Vec::new(),
             local_ice: false,
+            ice_profile: None,
             udp_addrs: vec!["0.0.0.0:0".into()],
             dtls_policy: DtlsPolicy::AutoPrefer13,
         }
@@ -545,7 +547,7 @@ async fn init_rtc(
     let mut got_srflx = false;
     if !loopback_only {
         // Never mutate config. Some pairing protocols encode its public list in an offer.
-        let managed = if config.local_ice { crate::ice::private_servers()? } else { None };
+        let managed = if config.local_ice { crate::ice::for_profile(config.ice_profile.as_deref())? } else { None };
         let servers = managed.as_deref().unwrap_or(&config.ice_servers);
         for server in servers {
             for url in &server.urls {

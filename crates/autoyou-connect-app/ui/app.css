@@ -373,7 +373,7 @@ p { margin: 0; }
 }
 .pair-more > summary:hover { border-color: var(--line-strong); }
 .pair-more > summary .muted { font-weight: 400; margin-inline-start: var(--s-3); }
-.pair-tools { margin-top: var(--s-4); display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); flex-wrap: wrap; }
+.pair-tools { margin-block: var(--s-4); display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); flex-wrap: wrap; }
 .pair-tools .subnav { margin: 0; min-width: 0; }
 @media (max-width: 960px) {
   .pair-more > summary .muted { display: block; margin: var(--s-1) 0 0; }
@@ -500,6 +500,8 @@ textarea.input { min-height: 84px; resize: vertical; font-family: var(--font-mon
 .chip.signal { background: var(--signal-soft); color: var(--ink); }
 .chip.warn { color: var(--warn); }
 .badge { min-width: 20px; height: 20px; padding: 0 6px; border-radius: var(--r-pill); background: var(--signal); color: var(--signal-ink); font-size: var(--t-12); font-weight: 700; display: inline-grid; place-items: center; }
+.pair-open-choice { display: inline-flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--ink-2); cursor: pointer; }
+.pair-open-choice input { accent-color: var(--primary); }
 .check-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: var(--r-pill); border: 1px solid var(--line-strong); cursor: pointer; font-size: var(--t-13); font-weight: 600; color: var(--ink-2); user-select: none; }
 .check-chip input { position: absolute; opacity: 0; pointer-events: none; }
 .check-chip:has(input:checked) { border-color: var(--primary); background: var(--primary-soft); color: var(--ink); }
@@ -984,4 +986,34 @@ body.desk-fullscreen .desk-viewport img { outline: none; }
 }
 @media (max-height: 500px) {
   .pa-columns { min-height: 320px; }
+}
+
+.section .input-row.password-controls { display: flex; flex-wrap: wrap; align-items: center; }
+.page .section .password-controls select.input { flex: 1.15 1 265px; }
+.page .section .password-controls input.input { flex: 1 1 175px; }
+.auth-panel, .call-options, .setup-key {
+  margin-top: var(--s-3); padding: var(--s-3) var(--s-4);
+  background: var(--surface-2); border-radius: var(--r-md);
+}
+.auth-panel, .auth-form { display: grid; gap: var(--s-2); min-width: 0; }
+.auth-panel .chip { background: var(--surface); }
+.auth-panel .chip.verified { color: var(--online); background: var(--online-soft); }
+.auth-panel .btn-row { min-width: 0; }
+.auth-panel .btn, .auth-form .btn, .call-options .btn { white-space: normal; }
+.call-options, .setup-key { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.call-options p { flex: 1 1 180px; }
+.call-address, .call-address .input-row, .setup-scan details { margin-top: var(--s-3); }
+.call-address summary, .setup-scan summary { cursor: pointer; color: var(--primary); font-weight: 600; }
+.auth-form .call-json { resize: vertical; min-height: 128px; font: 13px/1.5 ui-monospace, monospace; }
+.auth-form .otp-input { letter-spacing: .28em; font: 600 18px/1.3 ui-monospace, monospace; }
+.auth-form .dialog-foot { margin-top: 8px; }
+.setup-scan { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-3); }
+.setup-scan > div:last-child { flex: 1 1 215px; min-width: 0; }
+.setup-scan .qr { margin: 4px auto; max-width: 100%; }
+.setup-scan .ghost { padding-left: 0; margin-top: 8px; }
+.setup-key code { overflow-wrap: anywhere; user-select: text; }
+.setup-error:not(:empty) { color: var(--danger); margin-top: 10px; font-size: var(--t-13); }
+@media (max-width: 560px) {
+  .auth-panel, .call-options { padding: 12px; }
+  .setup-scan .qr { width: 182px; }
 }

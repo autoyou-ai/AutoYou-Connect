@@ -198,7 +198,8 @@ impl HostAuthority {
             if !mode.needs_password() {
                 state.password = None;
             }
-            if !mode.needs_totp() {
+            // App profiles also use the key for password-based pairing.
+            if !mode.needs_totp() && !keep_totp {
                 state.totp = None;
             }
             if mode == SecurityMode::Invite || state.security == SecurityMode::Invite {
@@ -208,6 +209,20 @@ impl HostAuthority {
             }
             state.security = mode;
             Ok(fresh)
+        })
+    }
+
+    /// Commit the matched step with the key, including checks made by other
+    /// local pairing routes. A concurrent rotation must invalidate old snapshots.
+    pub fn consume_authenticator(&self, code: &str) -> Result<(), ConnectError> {
+        self.update(|state| {
+            let record = state.totp.as_mut().ok_or(ConnectError::TotpRequired)?;
+            let secret = TotpSecret::from_base32(&record.secret_base32)?;
+            let step = secret
+                .verify(code, unix_seconds(), record.last_step)
+                .ok_or_else(|| ConnectError::Denied("Use a new authenticator code".into()))?;
+            record.last_step = Some(step);
+            Ok(())
         })
     }
 
@@ -567,21 +582,10 @@ impl HostAuthority {
             Err(other) => return Err(other.into()),
         };
         if state.security.needs_totp() {
-            let record = state.totp.clone().ok_or(ConnectError::TotpRequired)?;
-            let secret = TotpSecret::from_base32(&record.secret_base32)?;
             let Some(code) = totp else { return Err(self.deny(remote)) };
-            let Some(step) = secret.verify(&code, unix_seconds(), record.last_step) else {
+            if self.consume_authenticator(&code).is_err() {
                 return Err(self.deny(remote));
-            };
-            self.update(|state| {
-                if let Some(totp) = state.totp.as_mut() {
-                    if totp.last_step.is_some_and(|last| last >= step) {
-                        return Err(ConnectError::Denied("authenticator code already used".into()));
-                    }
-                    totp.last_step = Some(step);
-                }
-                Ok(())
-            })?;
+            }
         }
         Ok(server_proof)
     }

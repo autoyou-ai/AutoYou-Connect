@@ -53,6 +53,7 @@ fn make_host_config(mode: AutoPairSecurityMode, pw: &str, totp_b32: Option<Strin
         password: Zeroizing::new(pw.into()),
         totp_secret_base32: totp_b32.map(Zeroizing::new),
         ice_servers: Vec::new(),
+        ice_profile: None,
         dtls_policy: DtlsPolicy::AutoPrefer13,
         loopback_only: true,
     }
