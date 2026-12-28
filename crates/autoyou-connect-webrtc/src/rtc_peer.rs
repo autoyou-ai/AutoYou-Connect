@@ -433,7 +433,14 @@ impl RtcPeer {
     }
 
     pub fn close(&self) {
-        let _ = self.cmd_tx.try_send(DriverCmd::Close);
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.cmd_tx.try_send(DriverCmd::Close)
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let tx = self.cmd_tx.clone();
+            runtime.spawn(async move {
+                let _ = tx.send(DriverCmd::Close).await;
+            });
+        }
     }
 
     pub fn media_tracks(&self) -> watch::Receiver<Vec<MediaTrack>> {
@@ -492,7 +499,7 @@ async fn init_rtc(
     config: &RtcPeerConfig,
     media: bool,
     provider: Arc<CryptoProvider>,
-) -> Result<(Rtc, UdpSocket, Option<TurnAllocation>, Vec<String>, DtlsVersionTracker), String> {
+) -> Result<(Rtc, UdpSocket, Vec<TurnAllocation>, Vec<String>, DtlsVersionTracker), String> {
     let loopback_only = config.is_loopback_only();
     let bind_addr = if loopback_only {
         config.udp_addrs.first().cloned().unwrap_or_else(|| "127.0.0.1:0".into())
@@ -543,7 +550,7 @@ async fn init_rtc(
     }
 
     // 2. Discover STUN server-reflexive & TURN relayed candidates when non-loopback and ICE servers exist.
-    let mut turn_alloc: Option<TurnAllocation> = None;
+    let mut turn_alloc: Vec<TurnAllocation> = Vec::new();
     let mut got_srflx = false;
     if !loopback_only {
         // Never mutate config. Some pairing protocols encode its public list in an offer.
@@ -560,8 +567,8 @@ async fn init_rtc(
                         local_candidates.push(added.to_sdp_string());
                         got_srflx = true;
                     }
-                } else if lower.starts_with("turn:")
-                    && turn_alloc.is_none()
+                } else if (lower.starts_with("turn:") || lower.starts_with("turns:"))
+                    && turn_alloc.len() < 8
                     && !server.username.is_empty()
                     && let Some(alloc) =
                         TurnAllocation::allocate(&socket, url, &server.username, &server.credential, TURN_ALLOC_TIMEOUT).await
@@ -579,7 +586,7 @@ async fn init_rtc(
                     {
                         local_candidates.push(added.to_sdp_string());
                     }
-                    turn_alloc = Some(alloc);
+                    turn_alloc.push(alloc);
                 }
             }
         }
@@ -591,7 +598,7 @@ async fn init_rtc(
 fn spawn_driver(
     rtc: Rtc,
     socket: UdpSocket,
-    turn: Option<TurnAllocation>,
+    turn: Vec<TurnAllocation>,
     local_candidates: Vec<String>,
     tracker: DtlsVersionTracker,
     pending_offer: Option<(SdpPendingOffer, Vec<Mid>)>,
@@ -679,7 +686,7 @@ fn spawn_driver(
 async fn run_driver(
     mut rtc: Rtc,
     socket: UdpSocket,
-    mut turn: Option<TurnAllocation>,
+    mut turn: Vec<TurnAllocation>,
     mut pending_offer: Option<(SdpPendingOffer, Vec<Mid>)>,
     mut cmd_rx: mpsc::Receiver<DriverCmd>,
     cmd_tx: mpsc::Sender<DriverCmd>,
@@ -705,6 +712,10 @@ async fn run_driver(
     let mut disconnected_since: Option<Instant> = None;
     let mut warned_lan_blocked = false;
     let mut pending_writes: HashMap<ChannelId, VecDeque<PendingWrite>> = HashMap::new();
+    let (relay_tx, mut relay_rx) = mpsc::channel(256);
+    for allocation in &mut turn {
+        allocation.route_stream(relay_tx.clone());
+    }
     let mut recv_buf = vec![0u8; 65_536];
     let mut next_turn_refresh = Instant::now() + TURN_REFRESH_INTERVAL;
     let mut close_reason: Option<String> = None;
@@ -721,14 +732,12 @@ async fn run_driver(
             match rtc.poll_output() {
                 Ok(Output::Timeout(t)) => break t,
                 Ok(Output::Transmit(tx)) => {
-                    if let Some(alloc) = turn.as_mut()
-                        && tx.source == alloc.relayed_addr
-                    {
+                    if let Some(alloc) = turn.iter_mut().find(|a| a.relayed_addr == tx.source) {
                         if let Some(perm_pkt) = alloc.maybe_create_permission(tx.destination) {
-                            let _ = socket.send_to(&perm_pkt, alloc.server_addr).await;
+                            alloc.transmit(&socket, &perm_pkt).await;
                         }
                         let wrapped = alloc.wrap_send(tx.destination, &tx.contents);
-                        let _ = socket.send_to(&wrapped, alloc.server_addr).await;
+                        alloc.transmit(&socket, &wrapped).await;
                     } else if let Err(err) = socket.send_to(&tx.contents, tx.destination).await
                         && !warned_lan_blocked
                         && matches!(err.raw_os_error(), Some(65) | Some(1) | Some(13))
@@ -847,7 +856,10 @@ async fn run_driver(
                         if let Some((msg_tx, open_tx, _)) = chan_senders.get(&cd.id) {
                             let _ = open_tx.send(true);
                             let msg = RtcMessage { is_string: !cd.binary, data: Bytes::from(cd.data) };
-                            let _ = msg_tx.try_send(msg);
+                            if msg_tx.try_send(msg).is_err() {
+                                close_reason = Some("Data channel receiver stopped or overloaded".into());
+                                break 'outer;
+                            }
                         }
                     }
                     Event::ChannelClose(cid) => {
@@ -885,13 +897,13 @@ async fn run_driver(
             close_reason = Some("webrtc ice disconnected".into());
             break 'outer;
         }
-        if let Some(alloc) = turn.as_ref()
-            && now >= next_turn_refresh
-        {
-            let pkt = alloc.build_refresh();
-            let _ = socket.send_to(&pkt, alloc.server_addr).await;
-            for request in alloc.renew_permissions() {
-                let _ = socket.send_to(&request, alloc.server_addr).await;
+        if now >= next_turn_refresh {
+            for alloc in &turn {
+                let pkt = alloc.build_refresh();
+                alloc.transmit(&socket, &pkt).await;
+                for request in alloc.renew_permissions() {
+                    alloc.transmit(&socket, &request).await;
+                }
             }
             next_turn_refresh = now + TURN_REFRESH_INTERVAL;
         }
@@ -907,15 +919,23 @@ async fn run_driver(
                     break 'outer;
                 }
             }
-            recv_res = socket.recv_from(&mut recv_buf) => {
+            recv_res = async {
+                tokio::select!{
+                    data=socket.recv_from(&mut recv_buf)=>data.map(|(n,source)|(n,source,false)),
+                    Some((relay,packet))=relay_rx.recv()=>{
+                        let len=packet.len().min(recv_buf.len());
+                        recv_buf[..len].copy_from_slice(&packet[..len]);
+                        Ok((len,relay,true))
+                    }
+                }
+            } => {
                 match recv_res {
-                    Ok((n, source)) if n > 0 => {
+                    Ok((n, source,stream)) if n > 0 => {
                         let pkt = &recv_buf[..n];
                         let now = Instant::now();
                         // Unwrap TURN Data Indications if coming from our relay server.
                         let (effective_src, effective_dst, effective_bytes): (SocketAddr, SocketAddr, &[u8]) =
-                            if let Some(alloc) = turn.as_ref()
-                                && source == alloc.server_addr
+                            if let Some(alloc) = turn.iter().find(|a|a.matches_source(source,stream))
                             {
                                 if let Some((peer_addr, inner)) = TurnAllocation::unwrap_data_indication(pkt) {
                                     if let Ok(contents) = inner.as_slice().try_into() {
@@ -1037,9 +1057,14 @@ async fn run_driver(
                         }
                     }
                     DriverCmd::Close => {
-                        rtc.disconnect();
                         close_reason = Some("closed locally".into());
-                        break 'outer;
+                        // str0m queues SCTP shutdown and DTLS close_notify. Keep
+                        // polling to transmit both before dropping the socket.
+                        if let Err(err) = rtc.close() {
+                            tracing::debug!(%err, "could not finish WebRTC shutdown");
+                            break 'outer;
+                        }
+                        continue 'outer;
                     }
                 }
             }
@@ -1094,6 +1119,19 @@ fn flush_any_pending_write(rtc: &mut Rtc, pending: &mut HashMap<ChannelId, VecDe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn local_close_promptly_wakes_remote_peer() {
+        let config = RtcPeerConfig::loopback();
+        let (caller, offer) = RtcPeer::create_offer(&config, &[DataChannelSpec::reliable("chat")]).await.unwrap();
+        let (callee, answer) = RtcPeer::accept_offer(&config, &offer).await.unwrap();
+        caller.accept_answer(&answer).await.unwrap();
+        let mut remote = callee.closed_watch();
+        tokio::time::timeout(Duration::from_secs(5), callee.next_incoming_channel()).await.unwrap().unwrap();
+        caller.close();
+        tokio::time::timeout(Duration::from_secs(2), remote.changed()).await.unwrap().unwrap();
+        assert!(remote.borrow().is_some());
+    }
 
     #[tokio::test]
     async fn closed_channel_wakes_a_receiver_even_while_the_driver_keeps_its_sender() {

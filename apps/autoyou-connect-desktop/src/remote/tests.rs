@@ -7,7 +7,9 @@ use tokio::time::{sleep, timeout};
 
 async fn node(label: &str) -> (Arc<Engine>, Arc<Remote>) {
     let base = std::env::var_os("AUTOYOU_TEST_ROOT").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let dir = base.join(format!("connect-test-{label}-{}-{}", std::process::id(), autoyou_connect::wire::now_ms()));
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = base.join(format!("connect-test-{label}-{}-{}-{sequence}", std::process::id(), autoyou_connect::wire::now_ms()));
     let mut opts = NodeOptions::named(label);
     opts.state_dir = Some(dir.clone());
     opts.network = IrohConfig { mode: NetworkMode::Loopback, ..Default::default() };
@@ -46,6 +48,9 @@ impl Pair {
         self.viewer.stop();
         self.guest.node.shutdown().await;
         self.host.node.shutdown().await;
+        for node in [&self.guest, &self.host] {
+            let _ = std::fs::remove_dir_all(&node.state_dir);
+        }
     }
 }
 

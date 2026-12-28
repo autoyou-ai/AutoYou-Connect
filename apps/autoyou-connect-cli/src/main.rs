@@ -5,6 +5,14 @@
 //! It runs the same engine and dashboard as the desktop app, which makes it
 //! the way to host a space on a server (Docker, a VPS, a home server).
 
+fn terminal(text: &str) -> String {
+    text.chars()
+        .filter(|c| (*c == '\n' || !c.is_control()) && !matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        .collect()
+}
+macro_rules! println { ($($args:tt)*) => { std::println!("{}", crate::terminal(&format!($($args)*))) }; }
+macro_rules! eprintln { ($($args:tt)*) => { std::eprintln!("{}", crate::terminal(&format!($($args)*))) }; }
+
 mod mcp;
 mod plain;
 
@@ -200,6 +208,8 @@ enum Command {
     },
     /// List the devices this one has joined.
     Hosts,
+    /// Pause a connection until you reconnect.
+    Pause { id: String },
     /// Forget a device you joined.
     Forget {
         /// ID of the device, as `hosts` shows it.
@@ -375,20 +385,14 @@ fn dispatch<'a>(
     Box::pin(autoyou_connect_app::api::dispatch(engine, command, body))
 }
 
-fn open_browser(url: &str) {
-    #[cfg(target_os = "linux")]
-    let result = autoyou_connect_app::linux::open_url(url);
-    #[cfg(not(target_os = "linux"))]
-    let result = if cfg!(windows) {
-        std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn()
-    } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(url).spawn()
-    } else {
-        std::process::Command::new("xdg-open").arg(url).spawn()
-    };
-    if result.is_err() {
-        eprintln!("Open {url} in a browser.");
+async fn apply(state: &Option<PathBuf>, command: &str, body: serde_json::Value) -> Result<serde_json::Value, NodeError> {
+    if let Some(reply) = autoyou_connect_app::profile::request(state.as_deref(), command, &body).await? {
+        return Ok(reply);
     }
+    let engine = engine(state, None, false).await?;
+    let result = dispatch(&engine, command, &body).await.map_err(|e| NodeError::Invalid(e.message));
+    engine.node.shutdown().await;
+    result
 }
 
 async fn start_dashboard(engine: &Arc<Engine>, net: &NetArgs) -> Result<(), NodeError> {
@@ -407,8 +411,10 @@ async fn start_dashboard(engine: &Arc<Engine>, net: &NetArgs) -> Result<(), Node
         }
     };
     println!("Open AutoYou Connect in a browser: {}", served.url);
-    if !net.no_browser {
-        open_browser(&served.url);
+    if !net.no_browser
+        && let Err(e) = autoyou_connect_app::profile::open_private_page(&engine.state_dir, &served.url)
+    {
+        eprintln!("{e}");
     }
     Ok(())
 }
@@ -627,10 +633,10 @@ async fn run(cli: Cli) -> Result<(), NodeError> {
         }
         Command::Open { .. } => Err(NodeError::Invalid("unreachable".into())),
         Command::Id => {
-            let engine = engine(&state, None, false).await?;
-            println!("Device ID: {}", engine.node.endpoint_id());
-            println!("Data folder: {}", engine.state_dir.display());
-            engine.node.shutdown().await;
+            let snapshot = apply(&state, "state", json!({})).await?;
+            let folder = state.unwrap_or_else(autoyou_connect::auth::store::default_state_dir);
+            println!("Device ID: {}", snapshot["me"]["id"].as_str().unwrap_or_default());
+            println!("Data folder: {}", folder.display());
             Ok(())
         }
         Command::Host {
@@ -790,20 +796,20 @@ async fn run(cli: Cli) -> Result<(), NodeError> {
             Ok(())
         }
         Command::Share { name, target } => {
-            let engine = engine(&state, None, false).await?;
-            let spec = engine.node.share(&name, &target)?;
-            println!("Added {} ({}) to the apps you share.", spec.name, spec.target);
-            engine.node.shutdown().await;
+            let spec = apply(&state, "share", json!({"name":name,"target":target})).await?;
+            println!(
+                "Added {} ({}) to the apps you share.",
+                spec["name"].as_str().unwrap_or(&name),
+                spec["target"].as_str().unwrap_or(&target)
+            );
             Ok(())
         }
         Command::Unshare { name } => {
-            let engine = engine(&state, None, false).await?;
-            if engine.node.unshare(&name)? {
+            if apply(&state, "unshare", json!({"name":name})).await?["removed"] == true {
                 println!("Stopped sharing {name}.");
             } else {
                 println!("You are not sharing an app named {name}.");
             }
-            engine.node.shutdown().await;
             Ok(())
         }
         Command::Security { mode, strict, secret } => {
@@ -816,25 +822,38 @@ async fn run(cli: Cli) -> Result<(), NodeError> {
             Ok(())
         }
         Command::Peers => {
-            let engine = engine(&state, None, false).await?;
-            let peers = engine.node.host().peers();
-            if peers.is_empty() {
+            let snapshot = apply(&state, "state", json!({})).await?;
+            let mut peers = snapshot["devices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|peer| peer.get("pairing_session").is_none())
+                .peekable();
+            if peers.peek().is_none() {
                 println!("No paired devices yet.");
             }
-            for (id, peer) in peers {
-                println!("{} may use: {}. ID: {id}", plain::name(peer.name.as_deref()), plain::permissions(&peer.grant.scopes));
+            for peer in peers {
+                let scopes = peer["permissions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Vec<_>>();
+                println!(
+                    "{} may use: {}. ID: {}",
+                    plain::name(peer["name"].as_str()),
+                    plain::permissions(&scopes),
+                    peer["id"].as_str().unwrap_or_default()
+                );
             }
-            engine.node.shutdown().await;
             Ok(())
         }
         Command::Revoke { id } => {
-            let engine = engine(&state, None, false).await?;
-            println!("{}", if engine.node.host().revoke(&id)? { "Device removed." } else { "No paired device has that ID." });
-            engine.node.shutdown().await;
+            let result = apply(&state, "revoke", json!({"id":id})).await?;
+            println!("{}", if result["removed"] == true { "Device removed." } else { "No paired device has that ID." });
             Ok(())
         }
         Command::Scopes { id, scopes } => {
-            let engine = engine(&state, None, false).await?;
             let mut scopes: Vec<String> = scopes.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
             let choices: Vec<&str> = scope::CONNECT_ALL.iter().copied().filter(|s| *s != scope::PEER).collect();
             if let Some(unknown) = scopes.iter().find(|s| !choices.contains(&s.as_str())) {
@@ -842,56 +861,54 @@ async fn run(cli: Cli) -> Result<(), NodeError> {
                 return Err(NodeError::Invalid(message));
             }
             scopes.push(scope::PEER.into());
-            engine.node.host().set_peer_scopes(&id, &scopes)?;
+            apply(&state, "permissions", json!({"id":id,"permissions":scopes})).await?;
             println!("Permissions changed.");
-            engine.node.shutdown().await;
             Ok(())
         }
         Command::Hosts => {
-            let engine = engine(&state, None, false).await?;
-            let hosts = engine.node.client().hosts();
-            if hosts.is_empty() {
+            let snapshot = apply(&state, "state", json!({})).await?;
+            let mut hosts =
+                snapshot["spaces"].as_array().into_iter().flatten().filter(|host| host.get("server_url").is_none()).peekable();
+            if hosts.peek().is_none() {
                 println!("You have not joined a device yet.");
             }
-            for (id, host) in hosts {
-                let apps: Vec<&str> = host.services.iter().map(|app| plain::app(app)).collect();
+            for host in hosts {
+                let apps: Vec<&str> =
+                    host["apps"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(plain::app)).collect();
                 let apps = if apps.is_empty() { "nothing".into() } else { apps.join(", ") };
-                println!("{} shares: {apps}. ID: {id}", plain::name(host.name.as_deref()));
+                println!(
+                    "{} shares: {apps}. ID: {}",
+                    plain::name(host["name"].as_str()),
+                    host["id"].as_str().unwrap_or_default()
+                );
             }
-            engine.node.shutdown().await;
+            Ok(())
+        }
+        Command::Pause { id } => {
+            apply(&state, "disconnect", json!({"id":id})).await?;
+            println!("Connection paused.");
             Ok(())
         }
         Command::Forget { id } => {
-            let engine = engine(&state, None, false).await?;
-            println!(
-                "{}",
-                if engine.node.client().forget(&id)? {
-                    "Device forgotten."
-                } else {
-                    "You have not joined a device with that ID."
-                }
-            );
-            engine.node.shutdown().await;
+            apply(&state, "leave", json!({"id":id})).await?;
+            println!("Device forgotten.");
             Ok(())
         }
         Command::Role { mode } => {
-            let engine = engine(&state, None, false).await?;
-            let res = engine.set_role(&mode).map_err(|e| NodeError::Invalid(e.message))?;
+            let res = apply(&state, "role", json!({"role":mode})).await?;
             println!("This device's role: {}", role_text(res["role"].as_str().unwrap_or(&mode)));
-            engine.node.shutdown().await;
             Ok(())
         }
         Command::Transfers => {
-            let engine = engine(&state, None, false).await?;
-            plain::files(&engine.transfers.list(None)).iter().for_each(|line| println!("{line}"));
-            engine.node.shutdown().await;
+            let list = apply(&state, "transfers", json!({})).await?;
+            if let Some(items) = list.as_array() {
+                plain::files(items).iter().for_each(|line| println!("{line}"));
+            }
             Ok(())
         }
         Command::PairingStatus => {
-            let engine = engine(&state, None, false).await?;
-            let status = dispatch(&engine, "pairing-status", &json!({})).await.map_err(|e| NodeError::Invalid(e.message))?;
+            let status = apply(&state, "pairing-status", json!({})).await?;
             plain::print(&status, as_json, plain::pairing_status);
-            engine.node.shutdown().await;
             Ok(())
         }
         Command::Telegram { target, token, api_base, ping, security, net, secret } => {
@@ -1002,33 +1019,38 @@ async fn run(cli: Cli) -> Result<(), NodeError> {
             Ok(())
         }
         Command::Pap { action, pin, ttl, peer, agents } => {
-            let engine = engine(&state, None, true).await?;
             let action = action.to_ascii_lowercase();
             if let Some(unknown) = agents.iter().flatten().find(|name| !plain::is_agent(name)) {
                 let message = format!("There is no agent named {unknown}. To see the names, use: autoyou-connect pap shares");
                 return Err(NodeError::Invalid(message));
             }
-            let res = match action.as_str() {
-                "invite" => dispatch(
-                    &engine,
+            let (command, body) = match action.as_str() {
+                "invite" => (
                     "pap-invite",
-                    &json!({"minutes": ttl, "pin": pin.unwrap_or_default(), "allowed_agents": agents, "embed_connect_ticket": true}),
-                )
-                .await
-                .map_err(|e| NodeError::Invalid(e.message))?,
-                "allow" => dispatch(
-                    &engine,
+                    json!({"minutes":ttl,"pin":pin.unwrap_or_default(),"allowed_agents":agents,"embed_connect_ticket":true}),
+                ),
+                "allow" => (
                     "pap-set-peer-agents",
-                    &json!({"peer_id": peer.unwrap_or_default(), "allowed_agents": agents.unwrap_or_default()}),
-                )
-                .await
-                .map_err(|e| NodeError::Invalid(e.message))?,
-                "shares" => dispatch(&engine, "pap-agent-shares", &json!({})).await.map_err(|e| NodeError::Invalid(e.message))?,
-                "audit" => dispatch(&engine, "pap-audit-log", &json!({"limit": 50})).await.map_err(|e| NodeError::Invalid(e.message))?,
-                "kill-switch" => {
-                    dispatch(&engine, "pap-kill-switch", &json!({})).await.map_err(|e| NodeError::Invalid(e.message))?
+                    json!({"peer_id":peer.unwrap_or_default(),"allowed_agents":agents.unwrap_or_default()}),
+                ),
+                "shares" => ("pap-agent-shares", json!({})),
+                "audit" => ("pap-audit-log", json!({"limit":50})),
+                "kill-switch" => ("pap-kill-switch", json!({})),
+                _ => ("pap-status", json!({})),
+            };
+            let mut owner = None;
+            let res = if action == "invite" {
+                if let Some(reply) = autoyou_connect_app::profile::request(state.as_deref(), command, &body).await? {
+                    reply
+                } else {
+                    let engine = autoyou_connect_app::start(state, None, platform(), true).await?;
+                    let result = dispatch(&engine, command, &body).await.map_err(|e| NodeError::Invalid(e.message))?;
+                    owner = Some(engine);
+                    eprintln!("Keep this window open until the other device connects. Press Ctrl+C to stop hosting.");
+                    result
                 }
-                _ => dispatch(&engine, "pap-status", &json!({})).await.map_err(|e| NodeError::Invalid(e.message))?,
+            } else {
+                apply(&state, command, body).await?
             };
             if action == "invite"
                 && !as_json
@@ -1053,7 +1075,10 @@ async fn run(cli: Cli) -> Result<(), NodeError> {
                     _ => plain::agents_status,
                 },
             );
-            engine.node.shutdown().await;
+            if let Some(engine) = owner {
+                tokio::select! {_=tokio::signal::ctrl_c()=>{},()=tokio::time::sleep(Duration::from_secs(ttl.clamp(1,7*24*60)*60))=>{}}
+                engine.node.shutdown().await;
+            }
             Ok(())
         }
         Command::PeerLink { accept, key, offer, net } => {
@@ -1187,7 +1212,9 @@ fn apply_security(engine: &Arc<Engine>, mode: &str, secret: &SecretArgs) -> Resu
     } else if mode.needs_password() {
         println!("To see what Telegram Link and the other ways to connect ask for, use: autoyou-connect pairing-status");
     } else if normal {
-        println!("Telegram Link and the other ways to connect now ask for no password. Local Pair stays closed without one.");
+        println!(
+            "Telegram Link and the other ways to connect now ask for no password. Local Pair asks you to approve each passwordless LAN connection."
+        );
     }
     Ok(())
 }
@@ -1206,4 +1233,14 @@ async fn main() {
         }
         std::process::exit(1);
     }
+}
+
+#[test]
+fn terminal_removes_untrusted_controls() {
+    assert_eq!(terminal("hi\x1b[2J\r\x07\u{202e}ok"), "hi[2Jok");
+}
+
+#[test]
+fn terminal_output_strips_controls_and_direction_overrides() {
+    assert_eq!(terminal("first\n\u{1b}[2Jhi\r\u{009b}\u{202e}\u{2066}there"), "first\n[2Jhithere");
 }

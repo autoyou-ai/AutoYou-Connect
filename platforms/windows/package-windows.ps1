@@ -17,13 +17,13 @@
     labels used by qualified public source candidates.
 
 .EXAMPLE
-    pwsh AutoYou-Connect/platforms/windows/package-windows.ps1 -CertThumbprint $env:AUTOYOU_WIN_CERT_THUMBPRINT
+    pwsh platforms/windows/package-windows.ps1 -CertThumbprint $env:AUTOYOU_WIN_CERT_THUMBPRINT
 .EXAMPLE
-    pwsh AutoYou-Connect/platforms/windows/package-windows.ps1 -PfxPath C:\certs\autoyou.pfx -PfxPassword $env:PFX_PW
+    pwsh platforms/windows/package-windows.ps1 -PfxPath C:\certs\autoyou.pfx -PfxPassword $env:PFX_PW
 .EXAMPLE
-    pwsh AutoYou-Connect/platforms/windows/package-windows.ps1 -PreflightOnly
+    pwsh platforms/windows/package-windows.ps1 -PreflightOnly
 .EXAMPLE
-    pwsh AutoYou-Connect/platforms/windows/package-windows.ps1 -UnsignedDev
+    pwsh platforms/windows/package-windows.ps1 -UnsignedDev
 #>
 
 [CmdletBinding()]

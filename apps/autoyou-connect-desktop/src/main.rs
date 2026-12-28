@@ -95,6 +95,16 @@ async fn platform(app: AppHandle, state: State<'_, Shared>) -> Result<Value, Str
 }
 
 fn open_browser_url(app: &AppHandle, url: &str) -> Result<(), String> {
+    if url.starts_with("http://") {
+        #[cfg(target_os = "macos")]
+        if app_store_build() {
+            let page = autoyou_connect_app::profile::browser_page(&app.state::<Shared>().engine.state_dir, url)
+                .map_err(|e| e.to_string())?;
+            return app.opener().open_path(page.to_string_lossy(), None::<&str>).map_err(|e| plain_error(BROWSER_FAILED, e));
+        }
+        return autoyou_connect_app::profile::open_private_page(&app.state::<Shared>().engine.state_dir, url)
+            .map_err(|e| e.to_string());
+    }
     #[cfg(target_os = "linux")]
     {
         let _ = app;
@@ -125,8 +135,14 @@ fn open_browser_url(app: &AppHandle, url: &str) -> Result<(), String> {
 /// in the default browser. Other URLs are refused.
 #[tauri::command]
 fn open_url(app: AppHandle, url: String) -> Result<(), String> {
-    let allowed = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:", "https://app.autoyou.me/v1/auth/"];
-    if !allowed.iter().any(|prefix| url.starts_with(prefix)) {
+    let local = tauri::Url::parse(&url).is_ok_and(|u| {
+        u.scheme() == "http"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.port().is_some()
+            && u.host_str().is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]") || h.ends_with(".localhost"))
+    });
+    if !local && !url.starts_with("https://app.autoyou.me/v1/auth/") {
         return Err("AutoYou Connect can only open pages on this computer and the AutoYou Cloud sign-in page.".into());
     }
     open_browser_url(&app, &url)
@@ -590,15 +606,17 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         let autostart_on = app.autolaunch().is_enabled().unwrap_or(false);
         Some(CheckMenuItem::with_id(app, "autostart", "Start when I sign in", true, autostart_on, None::<&str>)?)
     };
+    let stop = MenuItem::with_id(app, "stop-sharing", "Stop sharing", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit AutoYou Connect", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let separator2 = PredefinedMenuItem::separator(app)?;
     let separator3 = PredefinedMenuItem::separator(app)?;
     let menu = match &autostart {
-        Some(autostart) => {
-            Menu::with_items(app, &[&open, &invite, &join, &separator, &status, &separator2, autostart, &separator3, &quit])?
-        }
-        None => Menu::with_items(app, &[&open, &invite, &join, &separator, &status, &separator2, &quit])?,
+        Some(autostart) => Menu::with_items(
+            app,
+            &[&open, &invite, &join, &stop, &separator, &status, &separator2, autostart, &separator3, &quit],
+        )?,
+        None => Menu::with_items(app, &[&open, &invite, &join, &stop, &separator, &status, &separator2, &quit])?,
     };
     #[cfg(target_os = "macos")]
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png"))?;
@@ -611,6 +629,16 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_window(app),
+            "stop-sharing" => {
+                if let Some(state) = app.try_state::<Shared>() {
+                    let engine = state.engine.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = engine.set_role("client") {
+                            tracing::error!(message=%error.message,"Failed to stop sharing");
+                        }
+                    });
+                }
+            }
             "invite" => {
                 show_window(app);
                 emit(app, json!({"type": "invite"}));

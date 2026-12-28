@@ -440,8 +440,10 @@ fn bluetooth_pair_words(text: &str) -> &'static str {
 pub struct PairingSettings {
     #[serde(default)]
     pub security_mode: AutoPairSecurityMode,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub host_password: String,
+    #[serde(default)]
+    password_in_store: bool,
     #[serde(default)]
     pub host_totp_secret: Option<String>,
     // Telegram Link
@@ -492,6 +494,7 @@ impl Default for PairingSettings {
         Self {
             security_mode: AutoPairSecurityMode::Secure,
             host_password: String::new(),
+            password_in_store: false,
             host_totp_secret: None,
             telegram_host_enabled: false,
             telegram_host_token: String::new(),
@@ -511,13 +514,68 @@ impl Default for PairingSettings {
     }
 }
 
+/// Android's platform keystore is available from the application context.
+type AndroidCredentials = Box<dyn Fn(String, Option<String>) -> Option<String> + Send + Sync>;
+static ANDROID_CREDENTIALS: std::sync::OnceLock<AndroidCredentials> = std::sync::OnceLock::new();
+
+pub fn install_android_credentials(callback: AndroidCredentials) {
+    let _ = ANDROID_CREDENTIALS.set(callback);
+}
+
+fn pairing_password(dir: &Path, value: Option<&str>) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let canonical = dir.canonicalize().map_err(|e| e.to_string())?;
+    let account = crate::files::hex_encode(&Sha256::digest(canonical.as_os_str().as_encoded_bytes()));
+    if let Some(root) = std::env::var_os("AUTOYOU_TEST_ROOT") {
+        let path = PathBuf::from(root).join(format!("test-credential-{account}"));
+        return match value {
+            Some(password) => autoyou_connect::auth::store::write_atomic(&path, password.as_bytes())
+                .map(|_| String::new())
+                .map_err(|e| e.to_string()),
+            None => std::fs::read_to_string(path).map_err(|e| e.to_string()),
+        };
+    }
+    if cfg!(test) {
+        return Err("Use an isolated test root.".into());
+    }
+    if cfg!(target_os = "android") {
+        return ANDROID_CREDENTIALS
+            .get()
+            .and_then(|store| store(account, value.map(str::to_owned)))
+            .ok_or_else(|| "Android Keystore unavailable".to_string());
+    }
+    let entry = keyring::Entry::new("me.autoyou.connect.pairing", &account).map_err(|e| e.to_string())?;
+    match value {
+        Some(password) => entry.set_password(password).map(|_| String::new()).map_err(|e| e.to_string()),
+        None => entry.get_password().map_err(|e| e.to_string()),
+    }
+}
+
 impl PairingSettings {
     pub fn load(dir: &Path) -> Self {
-        std::fs::read(dir.join("pairing.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let mut settings: Self =
+            std::fs::read(dir.join("pairing.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if !settings.host_password.is_empty() {
+            // Keep the legacy file intact if the credential store is locked.
+            if settings.save(dir).is_err() {
+                tracing::warn!("Unlock your credential store to migrate the pairing password");
+            }
+        } else if settings.password_in_store
+            && let Ok(password) = pairing_password(dir, None)
+        {
+            settings.host_password = password;
+        }
+        settings
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        if !self.host_password.is_empty() {
+            pairing_password(dir, Some(&self.host_password))?;
+        }
+        let mut public = self.clone();
+        public.password_in_store |= !self.host_password.is_empty();
+        public.host_password.clear();
+        let bytes = serde_json::to_vec_pretty(&public).map_err(|e| e.to_string())?;
         autoyou_connect::auth::store::write_atomic(&dir.join("pairing.json"), &bytes).map_err(|e| e.to_string())
     }
 }
@@ -538,6 +596,7 @@ pub struct PairingManager {
     settings: Mutex<PairingSettings>,
     autopair_host: Arc<AutoPairHost>,
     profile: std::sync::OnceLock<autoyou_connect::ConnectNode>,
+    service_generation: std::sync::atomic::AtomicU64,
     telegram_host: tokio::sync::Mutex<Option<TelegramLinkHost>>,
     local_host: tokio::sync::Mutex<Option<LocalPairHost>>,
     cloud_host: tokio::sync::Mutex<Option<CloudPairHost>>,
@@ -585,6 +644,7 @@ impl PairingManager {
             settings: Mutex::new(settings),
             autopair_host,
             profile: std::sync::OnceLock::new(),
+            service_generation: Default::default(),
             telegram_host: tokio::sync::Mutex::new(None),
             local_host: tokio::sync::Mutex::new(None),
             cloud_host: tokio::sync::Mutex::new(None),
@@ -696,16 +756,27 @@ impl PairingManager {
     /// Auto-start any configured & enabled Host pairing services (e.g. Telegram Link on boot,
     /// avoiding Audit Finding #1 where Telegram Link stayed dormant after restart!).
     pub async fn start_enabled_host_services(self: &Arc<Self>) {
+        let generation = self.service_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let cfg = lock(&self.settings).clone();
         if cfg.telegram_host_enabled && !cfg.telegram_host_token.trim().is_empty() {
-            let _ = self
-                .configure_telegram_host(
-                    true,
-                    Some(&cfg.telegram_host_token),
-                    cfg.telegram_api_base.as_deref(),
-                    Some(cfg.telegram_allow_new_devices),
-                )
-                .await;
+            let weak = Arc::downgrade(self);
+            tokio::spawn(async move {
+                let mut delay = 2;
+                while let Some(manager) = weak.upgrade() {
+                    if manager.service_generation.load(std::sync::atomic::Ordering::SeqCst) != generation
+                        || !lock(&manager.settings).telegram_host_enabled
+                        || manager.telegram_host.lock().await.is_some()
+                    {
+                        break;
+                    }
+                    if manager.configure_telegram_host(true, None, None, None).await.is_ok() {
+                        break;
+                    }
+                    drop(manager);
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    delay = (delay * 2).min(60);
+                }
+            });
         }
         if cfg.local_host_enabled {
             let _ = self.configure_local_host(true, Some(&cfg.local_host_bind)).await;
@@ -726,9 +797,11 @@ impl PairingManager {
 
     /// Stop all live Host pairing listeners (e.g. when switching to `client`-only role or shutdown).
     pub async fn stop_all_host_services(&self) {
+        self.service_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some(tg) = self.telegram_host.lock().await.take() {
             tg.stop();
         }
+        self.autopair_host.cancel_local_requests();
         if let Some(loc) = self.local_host.lock().await.take() {
             loc.stop();
         }
@@ -945,14 +1018,6 @@ impl PairingManager {
             .await
             .map_err(|e| ApiError::new("denied", plain_pairing_error(PairingWay::PeerLink, &e.to_string())))?;
 
-        // Remember valid authenticator so subsequent Peer Links with this device work smoothly.
-        if let Some(clean_key) = extract_peer_authenticator(&effective) {
-            let mut guard = lock(&self.settings);
-            if guard.peer_link_key != clean_key {
-                guard.peer_link_key = clean_key;
-                let _ = guard.save(&self.state_dir);
-            }
-        }
         self.record_error("peer_link", None);
 
         let qr_payload = accepted.share_url.as_deref().unwrap_or(&accepted.reply_command);
@@ -1173,6 +1238,13 @@ impl PairingManager {
 
     // ---------- Mode 4: Local Pair (LAN HTTP) ----------
 
+    pub fn local_requests(&self) -> Vec<Value> {
+        self.autopair_host.pending_local()
+    }
+    pub fn decide_local(&self, id: &str, approve: bool) -> bool {
+        self.autopair_host.decide_local(id, approve)
+    }
+
     pub async fn configure_local_host(&self, enabled: bool, bind: Option<&str>) -> Result<Value, ApiError> {
         let bind_str = {
             let mut guard = lock(&self.settings);
@@ -1183,6 +1255,7 @@ impl PairingManager {
             guard.save(&self.state_dir).map_err(|e| ApiError::logged("storage", CANNOT_SAVE, e))?;
             guard.local_host_bind.clone()
         };
+        self.autopair_host.cancel_local_requests();
         let mut slot = self.local_host.lock().await;
         if let Some(prev) = slot.take() {
             prev.stop();

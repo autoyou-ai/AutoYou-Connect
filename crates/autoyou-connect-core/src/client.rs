@@ -346,7 +346,7 @@ impl ClientRegistry {
     fn validate_challenge(&self, challenge: &Challenge, remote: &str, floor: u64, pairing: bool) -> Result<(), ConnectError> {
         let now = now_ms();
         // Pairing challenges are bound to this connection's TLS exporter, so a
-        // re-pair may legitimately restart at generation 1 (AutoYou-Server-Iroh)
+        // re-pair may legitimately restart at generation 1 (the server transport)
         // or continue above the old floor (Connect hosts). Session challenges
         // must always move the generation floor forward.
         if challenge.initiator_endpoint != self.local_text

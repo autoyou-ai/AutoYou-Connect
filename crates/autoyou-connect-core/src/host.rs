@@ -202,12 +202,13 @@ impl HostAuthority {
             if !mode.needs_totp() && !keep_totp {
                 state.totp = None;
             }
-            if mode == SecurityMode::Invite || state.security == SecurityMode::Invite {
+            if mode != state.security || mode == SecurityMode::Invite {
                 // Single-use invites replace the reusable link: one that was already sent stops working and
                 // does not come back when another choice makes a new one.
                 state.link = None;
             }
             state.security = mode;
+            self.cancel_invitations();
             Ok(fresh)
         })
     }
@@ -242,9 +243,14 @@ impl HostAuthority {
         })
     }
 
+    pub fn cancel_invitations(&self) {
+        lock(&self.invitations).clear();
+    }
+
     /// Replace the reusable ticket secret; previously shared links stop working.
     pub fn rotate_link(&self, expires_at_ms: Option<u64>) -> Result<(), ConnectError> {
         self.update(|state| {
+            self.cancel_invitations();
             state.link = Some(LinkSecret::generate(expires_at_ms)?);
             Ok(())
         })
@@ -254,7 +260,7 @@ impl HostAuthority {
     /// valid for `ttl_ms` (default ten minutes); the other modes hand out the
     /// reusable link secret.
     pub fn ticket(&self, endpoint_ticket: String, ttl_ms: Option<u64>) -> Result<ConnectTicket, ConnectError> {
-        let state = self.snapshot();
+        let state = lock(&self.state);
         let now = now_ms();
         let (secret, expires) = if state.security == SecurityMode::Invite {
             let secret: [u8; 32] = random_bytes()?;
@@ -427,13 +433,19 @@ impl HostAuthority {
         result
     }
 
+    fn check_limit(&self, remote: &str) -> Result<(), u64> {
+        let known = lock(&self.state).peers.get(remote).is_some_and(|peer| peer.grant.validate(now_ms()).is_ok());
+        let mut limiter = lock(&self.limiter);
+        if known { limiter.check_known(remote) } else { limiter.check(remote) }
+    }
+
     async fn admit_inner(&self, link: &dyn Link) -> Result<AdmitOutcome, ConnectError> {
         let info = link.info().clone();
         if info.initiator || info.remote_id == self.local_id {
             return Err(ConnectError::Denied("invalid link role".into()));
         }
         let remote = endpoint_string(&info.remote_id)?;
-        if let Err(ms) = lock(&self.limiter).check(&remote) {
+        if let Err(ms) = self.check_limit(&remote) {
             return Err(ConnectError::RateLimited(ms));
         }
         let mut budget = enroll::MAX_PREAUTH_FRAMES;
@@ -479,7 +491,8 @@ impl HostAuthority {
         };
         let state = self.snapshot();
         let (scopes, via) = match invitation {
-            Some(invitation) => (invitation.scopes, "invitation"),
+            Some(invitation) if state.security == SecurityMode::Invite => (invitation.scopes, "invitation"),
+            Some(_) => return Err(self.deny(remote)),
             None => {
                 let valid = state.security != SecurityMode::Invite
                     && state
@@ -512,6 +525,9 @@ impl HostAuthority {
             }
         }
         let existing = state.peers.get(remote).cloned();
+        let scopes = existing.as_ref().map(|p| p.grant.scopes.clone()).unwrap_or(scopes);
+        let original_security = state.security;
+        let original_link = state.link.clone();
         let pair_generation = existing.as_ref().and_then(|p| p.generation_floor.checked_add(1)).unwrap_or(1);
         let next_epoch = existing.as_ref().map(|p| p.grant.authorization_epoch.saturating_add(1)).unwrap_or(1);
         let device_id = existing
@@ -524,6 +540,10 @@ impl HostAuthority {
         let digest = self.send_challenge(link, remote, &grant, pair_generation, PAIR_ALPN, server_proof).await?;
         self.await_confirm(link, &digest, budget).await?;
         self.update(|state| {
+            if state.peers.get(remote) != existing.as_ref() || state.security != original_security || state.link != original_link
+            {
+                return Err(ConnectError::Denied("pairing policy changed".into()));
+            }
             let preserved_name = state.peers.get(remote).and_then(|p| p.name.clone());
             let paired_at = state.peers.get(remote).map(|p| p.paired_at_ms).unwrap_or(now);
             let floor = state.peers.get(remote).map(|p| p.generation_floor.max(pair_generation)).unwrap_or(pair_generation);
@@ -560,7 +580,7 @@ impl HostAuthority {
             Record::Auth(AuthMessage::AuthProof { client_nonce, client_proof, totp, .. }) => (client_nonce, client_proof, totp),
             _ => return Err(ConnectError::Denied("expected password proof".into())),
         };
-        if let Err(ms) = lock(&self.limiter).check(remote) {
+        if let Err(ms) = self.check_limit(remote) {
             return Err(ConnectError::RateLimited(ms));
         }
         let client_nonce = unb64_32(&client_nonce)?;

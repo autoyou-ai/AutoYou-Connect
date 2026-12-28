@@ -248,6 +248,10 @@ pub fn is_service_stream(incoming: &IncomingStream) -> bool {
 
 /// Host side: connect one service stream to its registered upstream.
 pub async fn serve_stream(incoming: IncomingStream, services: ServiceTable) {
+    if !incoming.session().permits(autoyou_connect_wire::scope::BROWSER) {
+        incoming.reject("this device lacks the browser permission").await;
+        return;
+    }
     if !is_service_stream(&incoming) {
         incoming.reject("unsupported stream kind").await;
         return;
@@ -260,7 +264,7 @@ pub async fn serve_stream(incoming: IncomingStream, services: ServiceTable) {
     };
     if spec.kind == ServiceKind::Proxy {
         // Zero trust: browsing through the host is its own permission.
-        if !incoming.session().remote_scopes().iter().any(|s| s == autoyou_connect_wire::scope::PROXY) {
+        if !incoming.session().permits(autoyou_connect_wire::scope::PROXY) {
             incoming.reject("this device lacks the proxy permission").await;
             return;
         }
@@ -453,7 +457,16 @@ pub async fn answer_envelope(services: &ServiceTable, envelope: &Envelope) -> Op
     let mut payload = response;
     payload["request_id"] = json!(request_id);
     payload["compressed"] = json!(false);
-    Some(Envelope::new(MessageType::HttpResponse, payload))
+    let response = Envelope::new(MessageType::HttpResponse, payload);
+    if response.to_vec().is_ok_and(|bytes| bytes.len() <= response.lane().max_payload()) {
+        return Some(response);
+    }
+    Some(Envelope::new(
+        MessageType::HttpResponse,
+        json!({
+            "request_id": request_id, "status_code": 502, "body": "Response too large. Open the app as a stream."
+        }),
+    ))
 }
 
 async fn envelope_request(services: &ServiceTable, envelope: &Envelope) -> Result<Value, HttpError> {
@@ -472,8 +485,10 @@ async fn envelope_request(services: &ServiceTable, envelope: &Envelope) -> Resul
     let url = payload.get("url").and_then(Value::as_str).unwrap_or("/");
     // Only the path and query are honoured: the operator chose the upstream.
     let path = match url.split_once("://") {
-        Some((_, rest)) => rest.find('/').map(|index| &rest[index..]).unwrap_or("/"),
-        None => url,
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") => {
+            rest.find(['/', '?']).map(|index| &rest[index..]).unwrap_or("/")
+        }
+        _ => url,
     };
     let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
     let body = match payload.get("body") {

@@ -12,6 +12,8 @@
 //! and bridges chat, voice/video call signaling, bidirectional files, and
 //! local loopback HTTP/SSE/media web proxying.
 
+mod bounds;
+mod cookies;
 use crate::engine::{ApiError, CANNOT_SAVE, NO_SECURE_KEY, NOT_CONNECTED};
 use crate::files::{
     MAX_TRANSFER_BYTES, MISSING_TRANSFER, OVER_SIZE_LIMIT, TransferItem, TransferStore, UNREADABLE_FILE, hex_encode,
@@ -25,6 +27,8 @@ use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD},
 };
+pub(crate) use bounds::decode_body;
+use bounds::{read_chunk, valid_hex};
 use bytes::Bytes;
 use flate2::{
     Compression,
@@ -78,6 +82,7 @@ async fn store_inline_attachment(
     }
     let filename = sanitize_filename(att["filename"].as_str().unwrap_or("attachment"));
     let (mime, media_kind) = infer_mime_and_kind(&filename, att["mimetype"].as_str(), att["meta"]["kind"].as_str());
+    let _reservation = transfers.reserve_download(size)?;
     let path = transfers.stage_bytes(&filename, &bytes).await?;
     Ok(transfers.upsert(TransferItem {
         id: new_transfer_id(),
@@ -105,7 +110,7 @@ async fn store_inline_attachment(
 
 const CHAT_CHANNEL_LABEL: &str = "chat";
 const SESSION_RECEIVE_TIMEOUT: Duration = Duration::from_secs(60);
-const DEFAULT_MAX_SCTP_JSON_BYTES: usize = 4096;
+const DEFAULT_MAX_SCTP_JSON_BYTES: usize = 1024;
 const ACK_WINDOW_SIZE: usize = 64;
 const ACK_TIMEOUT: Duration = Duration::from_secs(7);
 const ACK_MAX_RETRIES: usize = 4;
@@ -120,7 +125,7 @@ const BINARY_HTTP_WINDOW_FRAMES: u32 = 32;
 const WS_ACCEPT_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 pub fn finish_rpc_timeout_secs(size: u64) -> u64 {
-    180 + (size / (16 * 1024 * 1024)).min(600)
+    (120 + size.div_ceil(16 * 1024 * 1024)).clamp(180, 900)
 }
 
 const ENTER_CODE: &str = "Enter the pairing code from your AutoYou server, or the 6-digit code from the authenticator app.";
@@ -481,7 +486,7 @@ struct ChunkReassembler {
 }
 
 impl ChunkReassembler {
-    fn add_chunk(&mut self, chunk_info: ChunkInfo, chunk_data_b64: &str) -> Option<Value> {
+    fn add_chunk(&mut self, chunk_info: ChunkInfo, chunk_data_b64: &str) -> Result<Option<Value>, ()> {
         self.cleanup_stale();
         if chunk_info.total_chunks == 0
             || chunk_info.chunk_index >= chunk_info.total_chunks
@@ -489,11 +494,11 @@ impl ChunkReassembler {
             || chunk_info.total_chunks > 200_000
         {
             self.discard(&chunk_info.chunk_id);
-            return None;
+            return Err(());
         }
         let Ok(raw) = STANDARD.decode(chunk_data_b64.trim()) else {
             self.discard(&chunk_info.chunk_id);
-            return None;
+            return Err(());
         };
         let chunk_id = chunk_info.chunk_id.clone();
         let entry = self.pending.entry(chunk_id.clone()).or_insert_with(|| ReassemblyEntry {
@@ -502,41 +507,48 @@ impl ChunkReassembler {
             bytes: 0,
             updated_at: Instant::now(),
         });
+        if entry.info.total_size != chunk_info.total_size
+            || entry.info.total_chunks != chunk_info.total_chunks
+            || entry.info.checksum != chunk_info.checksum
+        {
+            self.discard(&chunk_id);
+            return Err(());
+        }
         let prev = entry.chunks.get(&chunk_info.chunk_index).map(Vec::len).unwrap_or(0);
         let delta = raw.len().saturating_sub(prev);
         if entry.bytes + delta > MAX_REASSEMBLY_BYTES || self.pool_bytes + delta > MAX_REASSEMBLY_POOL_BYTES {
             self.discard(&chunk_id);
-            return None;
+            return Err(());
         }
         entry.bytes += delta;
         self.pool_bytes += delta;
         entry.updated_at = Instant::now();
         entry.chunks.insert(chunk_info.chunk_index, raw);
         if entry.chunks.len() < entry.info.total_chunks {
-            return None;
+            return Ok(None);
         }
-        let completed = self.pending.remove(&chunk_id)?;
+        let completed = self.pending.remove(&chunk_id).ok_or(())?;
         self.pool_bytes = self.pool_bytes.saturating_sub(completed.bytes);
         let mut full = Vec::with_capacity(completed.info.total_size);
         for idx in 0..completed.info.total_chunks {
-            full.extend_from_slice(completed.chunks.get(&idx)?);
+            full.extend_from_slice(completed.chunks.get(&idx).ok_or(())?);
         }
         let digest = hex_encode(&Sha256::digest(&full));
-        if digest != completed.info.checksum.to_ascii_lowercase() {
+        if full.len() != completed.info.total_size || digest != completed.info.checksum.to_ascii_lowercase() {
             tracing::warn!(%chunk_id, "SCTP chunk checksum mismatch");
-            return None;
+            return Err(());
         }
-        let parsed: Value = serde_json::from_slice(&full).ok()?;
+        let parsed: Value = serde_json::from_slice(&full).map_err(|_| ())?;
         if let Some(mid) = parsed.get("header").and_then(|h| h.get("message_id")).and_then(Value::as_str) {
             if self.completed_ids.iter().any(|x| x == mid) {
-                return None;
+                return Ok(None);
             }
             if self.completed_ids.len() >= 256 {
                 self.completed_ids.remove(0);
             }
             self.completed_ids.push(mid.to_string());
         }
-        Some(parsed)
+        Ok(Some(parsed))
     }
 
     fn discard(&mut self, chunk_id: &str) {
@@ -557,7 +569,7 @@ impl ChunkReassembler {
 
 /// decode `AYB1` binary HTTP body frames from `shared/binary_http.py`.
 pub fn decode_ayb1_frame(frame: &[u8]) -> Option<(u8, String, u32, Bytes)> {
-    if frame.len() <= 10 || &frame[..4] != AYB1_MAGIC {
+    if frame.len() <= 10 || frame.len() > 16 * 1024 || &frame[..4] != AYB1_MAGIC {
         return None;
     }
     let kind = frame[4];
@@ -567,6 +579,9 @@ pub fn decode_ayb1_frame(frame: &[u8]) -> Option<(u8, String, u32, Bytes)> {
         return None;
     }
     let req_id = std::str::from_utf8(&frame[10..10 + id_len]).ok()?.to_string();
+    if !matches!(kind, 1 | 2) || !req_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return None;
+    }
     Some((kind, req_id, seq, Bytes::copy_from_slice(&frame[10 + id_len..])))
 }
 
@@ -585,6 +600,9 @@ enum WsEvent {
 
 /// Local disk-backed `/_autoyou/chat-files/v1` store so `AutoYou-Server` can push files to Connect.
 struct InboundChatFile {
+    local_id: String,
+    reservation: Option<crate::files::Reservation>,
+    digest: Option<String>,
     filename: String,
     mime: String,
     size: u64,
@@ -642,12 +660,16 @@ impl InboundChatFile {
                 remaining -= n as u64;
             }
         }
-        let hasher = std::mem::take(&mut self.hasher);
+        let hasher = self.hasher.clone();
         Ok(hex_encode(&hasher.finalize()))
     }
 }
 
 pub struct ServerSession {
+    // Signaling labels aren't authenticated identities. Scope grants expire
+    // with this specific authenticated channel, even across reconnects.
+    scopes: Mutex<Vec<String>>,
+    requests: Mutex<HashMap<String, oneshot::Sender<()>>>,
     pub id: String,
     pub server_name: String,
     pub server_url: String,
@@ -679,8 +701,8 @@ pub struct ServerWebProxy {
 
 impl ServerWebProxy {
     fn display_authority(&self) -> String {
-        if self.local_addr.ip().is_unspecified() {
-            format!("127.0.0.1:{}", self.local_addr.port())
+        if self.local_addr.ip().is_unspecified() || self.local_addr.ip().is_loopback() {
+            format!("{}.localhost:{}", cookies::namespace(&self.token), self.local_addr.port())
         } else {
             self.local_addr.to_string()
         }
@@ -704,6 +726,7 @@ pub type AsyncHttpRequestHandler = Box<
 >;
 
 pub struct ServerCallbacks {
+    pub local_scopes: Vec<String>,
     pub on_chat: Box<dyn Fn(String, String, Value) + Send + Sync>,
     pub on_call: Box<dyn Fn(CallEvent) + Send + Sync>,
     pub on_rtt: Box<dyn Fn(f64) + Send + Sync>,
@@ -895,6 +918,8 @@ impl ServerSession {
 
         let initial_remote_can_browse = pairing_mode != "peer_link";
         let session = Arc::new(Self {
+            scopes: Mutex::new(callbacks.local_scopes.clone()),
+            requests: Mutex::new(HashMap::new()),
             id,
             server_name,
             server_url,
@@ -971,6 +996,7 @@ impl ServerSession {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
+        lock(&self.requests).clear();
         self.close_notify.notify_one();
         *lock(&self.rtt_ms) = None;
         lock(&self.pings).clear();
@@ -982,7 +1008,7 @@ impl ServerSession {
         for (_, tx) in lock(&self.ws_waiters).drain() {
             let _ = tx.send(WsEvent::Close { code: 1001, reason: reason.to_string() });
         }
-        if self.pairing_mode == "peer_link" && !self.peer.is_closed() {
+        if !self.peer.is_closed() {
             // str0m disconnect() stops network output without notifying the peer.
             // Send the existing cross-client goodbye before stopping the driver.
             let goodbye = self.build_message("peer_control", None, json!({"event": "peer_bye", "reason": reason}));
@@ -1025,11 +1051,21 @@ impl ServerSession {
             self.channel.send_text(&serialized).await.map_err(|e| ApiError::logged("network", SEND_FAILED, e))?;
             return Ok(());
         }
+        if serialized.len() > MAX_REASSEMBLY_BYTES {
+            return Err(ApiError::invalid("Message too large. Send a file instead."));
+        }
         let raw_bytes = serialized.as_bytes();
         let checksum = hex_encode(&Sha256::digest(raw_bytes));
         let raw_chunk_size = 2400usize;
         let total_chunks = raw_bytes.len().div_ceil(raw_chunk_size);
         let chunk_id = self.next_message_id("chk");
+        struct AckWindow<'a>(&'a ServerSession, &'a str);
+        impl Drop for AckWindow<'_> {
+            fn drop(&mut self) {
+                lock(&self.0.ack_waiters).retain(|(id, _), _| id != self.1);
+            }
+        }
+        let _cleanup = AckWindow(self, &chunk_id);
         let orig_id = message["header"]["message_id"].as_str().unwrap_or_default();
         let orig_type = message["header"]["message_type"].as_str().unwrap_or("chat");
 
@@ -1073,9 +1109,10 @@ impl ServerSession {
                     self.channel.send_text(text).await.map_err(|e| ApiError::logged("network", SEND_FAILED, e))?;
                     receivers.push((*idx, text.clone(), rx));
                 }
+                let deadline = tokio::time::Instant::now() + ACK_TIMEOUT;
                 let mut unacked = Vec::new();
                 for (idx, text, rx) in receivers {
-                    if tokio::time::timeout(ACK_TIMEOUT, rx).await.is_err() {
+                    if !matches!(tokio::time::timeout_at(deadline, rx).await, Ok(Ok(()))) {
                         lock(&self.ack_waiters).remove(&(chunk_id.clone(), idx));
                         unacked.push((idx, text));
                     }
@@ -1096,6 +1133,17 @@ impl ServerSession {
         Ok(())
     }
 
+    pub fn permits(&self, requested: &str) -> bool {
+        !self.is_closed() && lock(&self.scopes).iter().any(|s| s == requested)
+    }
+    pub fn permissions(&self) -> Vec<String> {
+        lock(&self.scopes).clone()
+    }
+    pub fn set_permissions(&self, scopes: Vec<String>) {
+        *lock(&self.scopes) = scopes;
+        lock(&self.requests).clear();
+    }
+
     pub async fn send_chat(&self, text: &str, context: Option<Value>) -> Result<(), ApiError> {
         self.send_chat_with_sender(text, None, context).await
     }
@@ -1106,6 +1154,9 @@ impl ServerSession {
         sender_name: Option<&str>,
         context: Option<Value>,
     ) -> Result<(), ApiError> {
+        if !self.permits("chat") {
+            return Err(ApiError::invalid("Chat is disabled for this device."));
+        }
         let mut payload = json!({ "message": text });
         if let Some(ctx) = context {
             payload["context"] = ctx;
@@ -1123,6 +1174,9 @@ impl ServerSession {
     }
 
     pub(crate) async fn send_assistant_reply(&self, text: &str, name: &str) -> Result<(), ApiError> {
+        if !self.permits("chat") {
+            return Err(ApiError::invalid("Chat is disabled for this device."));
+        }
         if self.pairing_mode != "peer_link" {
             return Err(ApiError::invalid("Choose a direct Peer Link."));
         }
@@ -1131,44 +1185,51 @@ impl ServerSession {
         self.send_message(&self.build_message("chat", None, payload)).await
     }
 
-    /// Reply to an inbound `http_request` over the SCTP DataChannel using either a
-    /// single `http_response` (≤ 256 KiB) or `http_stream_open`/`data`/`end` (> 256 KiB),
-    /// compatible with iOS, Android, Chrome, Desktop, and AutoYou Connect clients.
-    pub async fn send_http_reply(
+    pub(crate) async fn send_http_stream(
         &self,
         req_id: &str,
         status: u16,
         mut headers: Vec<(String, String)>,
-        body: Vec<u8>,
+        mut body: hyper::body::Incoming,
     ) -> Result<(), ApiError> {
-        const STREAM_THRESHOLD: usize = 256 * 1024;
-        const STREAM_CHUNK: usize = 32 * 1024;
-
         headers.retain(|(k, _)| {
             !k.eq_ignore_ascii_case("content-transfer-encoding") && !k.eq_ignore_ascii_case("transfer-encoding")
         });
-
-        if body.len() > STREAM_THRESHOLD {
-            headers.push(("Content-Transfer-Encoding".into(), "base64".into()));
-            let mut hmap = Map::new();
-            let mut raw = Vec::with_capacity(headers.len());
-            for (k, v) in &headers {
-                hmap.insert(k.clone(), json!(v));
-                raw.push(json!([k, v]));
-            }
-            let open = self.build_message(
-                "http_stream_open",
-                None,
-                json!({
-                    "request_id": req_id,
-                    "status_code": status,
-                    "headers": hmap,
-                    "raw_headers": raw,
-                    "compressed": false,
-                }),
-            );
-            self.send_message(&open).await?;
-            for (idx, chunk) in body.chunks(STREAM_CHUNK).enumerate() {
+        headers.push(("Content-Transfer-Encoding".into(), "base64".into()));
+        let mut hmap = Map::new();
+        let mut raw = Vec::with_capacity(headers.len());
+        for (k, v) in &headers {
+            hmap.insert(k.clone(), json!(v));
+            raw.push(json!([k, v]));
+        }
+        let open = self.build_message(
+            "http_stream_open",
+            None,
+            json!({
+                "request_id": req_id,
+                "status_code": status,
+                "headers": hmap,
+                "raw_headers": raw,
+                "compressed": false,
+            }),
+        );
+        self.send_message(&open).await?;
+        let mut idx = 0u64;
+        loop {
+            let frame = match tokio::time::timeout(Duration::from_secs(900), body.frame()).await {
+                Ok(Some(Ok(frame))) => frame,
+                Ok(None) => break,
+                _ => {
+                    let abort = self.build_message(
+                        "http_stream_abort",
+                        None,
+                        json!({"request_id":req_id,"reason":"Upstream interrupted"}),
+                    );
+                    return self.send_message(&abort).await;
+                }
+            };
+            let Ok(bytes) = frame.into_data() else { continue };
+            for chunk in bytes.chunks(32 * 1024) {
                 let b64 = STANDARD.encode(chunk);
                 let frame = self.build_message(
                     "http_stream_data",
@@ -1181,10 +1242,24 @@ impl ServerSession {
                     }),
                 );
                 self.send_message(&frame).await?;
+                idx += 1;
             }
-            let end = self.build_message("http_stream_end", None, json!({ "request_id": req_id }));
-            return self.send_message(&end).await;
         }
+        let end = self.build_message("http_stream_end", None, json!({"request_id":req_id}));
+        self.send_message(&end).await
+    }
+
+    /// Small local pages and policy errors use a single response.
+    pub async fn send_http_reply(
+        &self,
+        req_id: &str,
+        status: u16,
+        mut headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    ) -> Result<(), ApiError> {
+        headers.retain(|(k, _)| {
+            !k.eq_ignore_ascii_case("content-transfer-encoding") && !k.eq_ignore_ascii_case("transfer-encoding")
+        });
 
         let is_utf8_text = !body.contains(&0) && std::str::from_utf8(&body).is_ok();
         let (body_str, body_base64) = if is_utf8_text {
@@ -1216,6 +1291,9 @@ impl ServerSession {
     }
 
     pub async fn send_call(&self, event: &CallEvent) -> Result<(), ApiError> {
+        if !self.permits("media") {
+            return Err(ApiError::invalid("Calls are disabled for this device."));
+        }
         let env = event.to_envelope();
         let msg = self.build_message("voice_call_control", None, Value::Object(env.payload));
         self.send_message(&msg).await
@@ -1260,6 +1338,13 @@ impl ServerSession {
         let req_id = self.next_message_id("cf");
         let (tx, rx) = oneshot::channel();
         lock(&self.http_waiters).insert(req_id.clone(), tx);
+        struct Pending<'a>(&'a ServerSession, &'a str);
+        impl Drop for Pending<'_> {
+            fn drop(&mut self) {
+                lock(&self.0.http_waiters).remove(self.1);
+            }
+        }
+        let _pending = Pending(self, &req_id);
         let url = format!("{CHAT_FILES_PREFIX}/{action}");
         let body_str = serde_json::to_string(&body).unwrap_or_else(|_| "{}".into());
         let msg = self.build_message(
@@ -1289,7 +1374,7 @@ impl ServerSession {
             }
         };
         let status = resp.get("status_code").and_then(Value::as_u64).unwrap_or(500);
-        let decoded_body = decode_http_response_body(&resp);
+        let decoded_body = decode_body(&resp, 1024 * 1024)?;
         if !(200..300).contains(&status) {
             let text = String::from_utf8_lossy(&decoded_body);
             let cause = format!("chat-files {action} answered {status}: {}", text.chars().take(200).collect::<String>());
@@ -1314,6 +1399,9 @@ impl ServerSession {
         my_name: String,
         on_emit: impl Fn(Value) + Send + Sync + 'static,
     ) -> Result<TransferItem, ApiError> {
+        if !self.permits("files") {
+            return Err(ApiError::invalid("Files are disabled for this device."));
+        }
         let (size, sha256) = sha256_file(&source_path).await?;
         if size > MAX_TRANSFER_BYTES {
             return Err(ApiError::invalid(OVER_SIZE_LIMIT));
@@ -1322,6 +1410,7 @@ impl ServerSession {
         let token_bytes = autoyou_connect::auth::random_bytes::<32>().map_err(|_| ApiError::invalid(NO_SECURE_KEY))?;
         let transfer_token = hex_encode(&token_bytes);
         let safe_name = sanitize_filename(&filename);
+        let (mime, _) = infer_mime_and_kind(&safe_name, Some(&mime), None);
 
         lock(&self.sent_files).insert(transfer_id.clone(), (transfer_token.clone(), source_path.clone()));
         let cancel_rx = transfers.register_cancel(&transfer_id);
@@ -1553,8 +1642,9 @@ impl ServerSession {
             let message = tokio::select! {
                 _ = self.close_notify.notified() => break,
                 _ = peer_closed.changed() => break,
-                received = tokio::time::timeout(SESSION_RECEIVE_TIMEOUT, self.channel.recv()) => match received {
+                received = tokio::time::timeout(if lock(&self.stream_waiters).is_empty() && lock(&self.http_waiters).is_empty() {SESSION_RECEIVE_TIMEOUT} else {Duration::from_secs(900)}, self.channel.recv()) => match received {
                     Ok(message) => message,
+                    Err(_) if !lock(&self.stream_waiters).is_empty() || !lock(&self.http_waiters).is_empty() || !lock(&self.requests).is_empty()=>continue,
                     Err(_) => { reason = "The other device stopped responding. Connect again when it is available."; break; }
                 },
             };
@@ -1579,13 +1669,13 @@ impl ServerSession {
                             "original_message_id": parsed["payload"]["original_message_id"],
                         }),
                     );
+                    let Some(encoded) = parsed["payload"]["chunk_data_b64"].as_str() else { continue };
+                    let Ok(message) = reassembler.add_chunk(ci, encoded) else { continue };
                     let ack_this = self.clone();
                     tokio::spawn(async move {
                         let _ = ack_this.send_message(&ack).await;
                     });
-                    if let Some(b64_data) = parsed["payload"]["chunk_data_b64"].as_str()
-                        && let Some(reassembled) = reassembler.add_chunk(ci, b64_data)
-                    {
+                    if let Some(reassembled) = message {
                         self.dispatch_inbound(reassembled, &transfers, &callbacks).await;
                     }
                 }
@@ -1603,6 +1693,17 @@ impl ServerSession {
             self.dispatch_inbound(parsed, &transfers, &callbacks).await;
         }
         self.close(reason);
+        let pending: Vec<_> = self
+            .inbound_files
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, file)| !file.complete)
+            .map(|(key, file)| (key.clone(), file.local_id.clone()))
+            .collect();
+        for (key, id) in pending {
+            self.abandon_file(&transfers, &key, &id).await;
+        }
         (callbacks.on_closed)(reason.into());
     }
 
@@ -1670,6 +1771,9 @@ impl ServerSession {
                 }
             }
             "chat" => {
+                if !self.permits("chat") {
+                    return;
+                }
                 let text = payload
                     .get("message")
                     .or_else(|| payload.get("text"))
@@ -1686,6 +1790,9 @@ impl ServerSession {
                     .to_string();
                 (callbacks.on_chat)(sender.clone(), text, payload.clone());
 
+                if !self.permits("files") {
+                    return;
+                }
                 // Automatically pull any attached `file_ref` items sent by AutoYou-Server!
                 if let Some(ctx) = payload.get("context").and_then(Value::as_array) {
                     for entry in ctx {
@@ -1697,7 +1804,7 @@ impl ServerSession {
                                     let cb = callbacks.clone();
                                     let att_val = att.clone();
                                     let from_name = sender.clone();
-                                    let fid = att.pointer("/file_ref/id").and_then(Value::as_str).unwrap_or_default().to_string();
+
                                     tokio::spawn(async move {
                                         let result = if att_val.get("file_ref").is_some() {
                                             this.clone()
@@ -1710,13 +1817,8 @@ impl ServerSession {
                                         };
                                         if let Err(error) = result {
                                             tracing::debug!(%error, "attachment not received");
-                                            if store.get(&fid).is_some_and(|item| item.status == "receiving")
-                                                && let Some(updated) = store.update(&fid, |item| {
-                                                    item.status = "failed".into();
-                                                    item.error = Some(error.message.clone());
-                                                })
-                                            {
-                                                (cb.on_transfer)(updated);
+                                            if error.code == "cancelled" {
+                                                return;
                                             }
                                             let text = "An attachment couldn't be downloaded. Ask for it to be sent again.";
                                             (cb.on_chat)(from_name, text.into(), Value::Null);
@@ -1731,10 +1833,15 @@ impl ServerSession {
             "voice_call_control" => {
                 let ev_name = payload.get("event").and_then(Value::as_str).unwrap_or_default().trim().to_ascii_lowercase();
                 if ev_name.starts_with("pap_") {
-                    if let Some(cb) = &callbacks.on_pap_event {
+                    if self.permits("pap")
+                        && let Some(cb) = &callbacks.on_pap_event
+                    {
                         cb(ev_name, autoyou_connect::wire::pap::sanitize_pap_value(payload));
                     }
                 } else {
+                    if !self.permits("media") {
+                        return;
+                    }
                     let fake_env = autoyou_connect::wire::Envelope::new(
                         autoyou_connect::wire::MessageType::VoiceCallControl,
                         payload.clone(),
@@ -1744,9 +1851,20 @@ impl ServerSession {
                     }
                 }
             }
+            "http_request_cancel" => {
+                if let Some(id) = payload["request_id"].as_str() {
+                    lock(&self.requests).remove(id);
+                }
+            }
             "http_request" => {
                 let url = payload.get("url").and_then(Value::as_str).unwrap_or_default();
                 if url.starts_with(CHAT_FILES_PREFIX) {
+                    if !self.permits("files") {
+                        let id =
+                            payload["request_id"].as_str().or_else(|| msg["header"]["message_id"].as_str()).unwrap_or_default();
+                        let _ = self.send_http_reply(id, 403, vec![], vec![]).await;
+                        return;
+                    }
                     let this = self.clone();
                     let store = transfers.clone();
                     let cb = callbacks.clone();
@@ -1761,8 +1879,20 @@ impl ServerSession {
                         .or_else(|| msg["header"]["message_id"].as_str())
                         .unwrap_or_default()
                         .to_string();
-                    let fut = handler(self.clone(), req_id, payload.clone());
-                    tokio::spawn(fut);
+                    let (cancel, cancelled) = oneshot::channel();
+                    {
+                        let mut pending = lock(&self.requests);
+                        if pending.len() >= 128 || req_id.is_empty() || req_id.len() > 256 || pending.contains_key(&req_id) {
+                            return;
+                        }
+                        pending.insert(req_id.clone(), cancel);
+                    }
+                    let fut = handler(self.clone(), req_id.clone(), payload.clone());
+                    let this = self.clone();
+                    tokio::spawn(async move {
+                        tokio::select! { biased; _ = cancelled => return, ()=fut=>{} }
+                        lock(&this.requests).remove(&req_id);
+                    });
                 }
             }
             "http_response" => {
@@ -1776,7 +1906,10 @@ impl ServerSession {
                 } else if let Some(stream_tx) = lock(&self.stream_waiters).remove(req_id) {
                     let status = payload.get("status_code").and_then(Value::as_u64).unwrap_or(200) as u16;
                     let headers = extract_response_headers(payload);
-                    let body = decode_http_response_body(payload);
+                    let Ok(body) = decode_body(payload, MAX_REASSEMBLY_BYTES) else {
+                        let _ = stream_tx.send(StreamItem::Error("Invalid response body".into()));
+                        return;
+                    };
                     let _ = stream_tx.send(StreamItem::Start { status, headers, decoded_body: true });
                     if !body.is_empty() {
                         let _ = stream_tx.send(StreamItem::Data(Bytes::from(body)));
@@ -1788,7 +1921,15 @@ impl ServerSession {
                 let req_id = payload.get("request_id").and_then(Value::as_str).unwrap_or_default();
                 let status = payload.get("status_code").and_then(Value::as_u64).unwrap_or(200) as u16;
                 let headers = extract_response_headers(payload);
-                if payload.get("binary").and_then(Value::as_bool) == Some(true) {
+                if !lock(&self.stream_waiters).contains_key(req_id) {
+                    return;
+                }
+                if payload["binary"] == true
+                    || headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("X-AutoYou-Binary-HTTP") && v.trim() == "1")
+                    || payload["headers"]
+                        .as_object()
+                        .is_some_and(|map| map.iter().any(|(k, v)| k.eq_ignore_ascii_case("X-AutoYou-Binary-HTTP") && v == "1"))
+                {
                     lock(&self.binary_seqs).insert(req_id.to_string(), 1);
                 }
                 if let Some(tx) = lock(&self.stream_waiters).get(req_id) {
@@ -1903,7 +2044,7 @@ impl ServerSession {
                         let explicit_browser = payload.get("can_serve_browser").and_then(Value::as_bool);
                         match event {
                             "peer_welcome" | "peer_mode" => {
-                                let can_browse = caps_has_browser || explicit_browser == Some(true);
+                                let can_browse = explicit_browser.unwrap_or(caps_has_browser);
                                 self.remote_can_browse.store(can_browse, Ordering::Release);
                             }
                             "peer_hello" | "peer_shared_apps" => {
@@ -1948,22 +2089,31 @@ impl ServerSession {
         let fref = att.get("file_ref").ok_or_else(|| ApiError::invalid("That attachment is no longer available."))?;
         let fid = fref.get("id").and_then(Value::as_str).unwrap_or_default();
         let ftok = fref.get("token").and_then(Value::as_str).unwrap_or_default();
-        if fid.is_empty() || ftok.is_empty() {
+        if !valid_hex(fid, 32) || !valid_hex(ftok, 64) {
             return Err(ApiError::invalid("That attachment is no longer available."));
+        }
+        // Connect peers already pushed and verified this reference over the file RPC.
+        if let Some(entry) = self.inbound_files.lock().await.get(fid) {
+            if entry.complete && entry.token == ftok {
+                return Ok(());
+            }
+            return Err(ApiError::invalid("Invalid attachment reference."));
         }
         let filename = sanitize_filename(att.get("filename").and_then(Value::as_str).unwrap_or("attachment"));
         let (mime, media_kind) = infer_mime_and_kind(&filename, att.get("mimetype").and_then(Value::as_str), None);
-        let size = att.get("size_bytes").and_then(Value::as_u64).unwrap_or(0);
+        let size = att["size_bytes"].as_u64().ok_or_else(|| ApiError::invalid("Missing attachment size."))?;
         if size > MAX_TRANSFER_BYTES {
             return Err(ApiError::invalid("That attachment is larger than 5 GB, the most you can receive at once."));
         }
 
-        let part_path = transfers.root().join(format!("{fid}.part"));
-        let final_path = transfers.root().join(format!("{fid}_{filename}"));
-        let mut file = tokio::fs::File::create(&part_path).await.map_err(|e| ApiError::logged("storage", CANNOT_SAVE, e))?;
+        let _reservation = transfers.reserve_download(size)?;
+        let local_id = new_transfer_id();
+        let part_path = transfers.root().join(format!("{local_id}.part"));
+        let final_path = transfers.root().join(format!("{local_id}_{filename}"));
+        let mut file = tokio::fs::File::create_new(&part_path).await.map_err(|e| ApiError::logged("storage", CANNOT_SAVE, e))?;
 
         let item = TransferItem {
-            id: fid.to_string(),
+            id: local_id.clone(),
             conversation: self.id.clone(),
             direction: "download".into(),
             filename: filename.clone(),
@@ -1984,47 +2134,81 @@ impl ServerSession {
             at_ms: now_ms(),
             local_path: None,
         };
+        let mut cancelled = transfers.register_cancel(&local_id);
         let pub_json = transfers.upsert(item);
         (callbacks.on_transfer)(pub_json);
-
-        let mut offset = 0u64;
-        let mut hasher = Sha256::new();
-        let started = Instant::now();
-        while offset < size || (size == 0 && offset == 0) {
-            let chunk = self.chat_file_rpc("POST", "read", json!({"id": fid, "token": ftok, "offset": offset}), 30).await?;
-            let b64_str = chunk.get("data").and_then(Value::as_str).unwrap_or_default();
-            let bytes = STANDARD.decode(b64_str).map_err(|_| ApiError::invalid("That attachment arrived damaged."))?;
-            file.write_all(&bytes).await.map_err(|e| ApiError::logged("storage", CANNOT_SAVE, e))?;
-            hasher.update(&bytes);
-            offset += bytes.len() as u64;
-            let elapsed = started.elapsed().as_secs_f64().max(0.001);
-            let speed = (offset as f64 / elapsed) as u64;
-            if let Some(updated) = transfers.update(fid, |it| {
+        let result: Result<(), ApiError> = async {
+            let mut offset = 0u64;
+            let mut hasher = Sha256::new();
+            let started = Instant::now();
+            while offset < size || (size == 0 && offset == 0) {
+                let chunk = tokio::select! {
+                    biased;
+                    _ = cancelled.changed() => return Err(ApiError::new("cancelled", "You cancelled this file.")),
+                    chunk = self.chat_file_rpc("POST", "read", json!({"id": fid, "token": ftok, "offset": offset}), 30) => chunk?,
+                };
+                let bytes = read_chunk(&chunk, offset, size)?;
+                file.write_all(&bytes).await.map_err(|e| ApiError::logged("storage", CANNOT_SAVE, e))?;
+                hasher.update(&bytes);
+                offset += bytes.len() as u64;
+                let elapsed = started.elapsed().as_secs_f64().max(0.001);
+                let speed = (offset as f64 / elapsed) as u64;
+                if let Some(updated) = transfers.update(&local_id, |it| {
+                    it.transferred = offset;
+                    it.speed_bps = speed;
+                }) {
+                    (callbacks.on_transfer)(updated);
+                }
+                if chunk.get("end").and_then(Value::as_bool) == Some(true) || bytes.is_empty() {
+                    break;
+                }
+            }
+            file.flush().await.map_err(|e| ApiError::logged("storage", CANNOT_SAVE, e))?;
+            drop(file);
+            let digest = hex_encode(&hasher.finalize());
+            let expected = att["sha256"].as_str().or_else(|| fref["sha256"].as_str());
+            if offset != size || expected.is_some_and(|sha| !digest.eq_ignore_ascii_case(sha)) {
+                return Err(ApiError::invalid("The attachment is incomplete or damaged."));
+            }
+            if *cancelled.borrow() {
+                return Err(ApiError::new("cancelled", "You cancelled this file."));
+            }
+            tokio::fs::rename(&part_path, &final_path).await.map_err(|e| ApiError::logged("storage", CANNOT_SAVE, e))?;
+            if let Some(updated) = transfers.update(&local_id, |it| {
+                it.size = offset;
                 it.transferred = offset;
-                it.speed_bps = speed;
+                it.status = "completed".into();
+                it.sha256 = digest;
+                it.verified = expected.is_some();
+                it.local_path = Some(final_path);
             }) {
                 (callbacks.on_transfer)(updated);
             }
-            if chunk.get("end").and_then(Value::as_bool) == Some(true) || bytes.is_empty() {
-                break;
+            Ok(())
+        }
+        .await;
+        transfers.finish_cancel(&local_id);
+        if let Err(err) = &result {
+            let _ = tokio::fs::remove_file(part_path).await;
+            if let Some(updated) = transfers.update(&local_id, |item| {
+                item.status = if err.code == "cancelled" { "cancelled" } else { "failed" }.into();
+                item.error = Some(err.message.clone());
+            }) {
+                (callbacks.on_transfer)(updated);
             }
         }
-        file.flush().await.map_err(|e| ApiError::logged("storage", CANNOT_SAVE, e))?;
-        drop(file);
-        tokio::fs::rename(&part_path, &final_path).await.map_err(|e| ApiError::logged("storage", CANNOT_SAVE, e))?;
-        let digest = hex_encode(&hasher.finalize());
-        if let Some(updated) = transfers.update(fid, |it| {
-            it.size = offset;
-            it.transferred = offset;
-            it.status = "completed".into();
-            it.sha256 = digest;
-            // The server says how large the file is, and the connection already protects its contents.
-            it.verified = size > 0 && offset == size;
-            it.local_path = Some(final_path);
-        }) {
-            (callbacks.on_transfer)(updated);
+        result
+    }
+
+    async fn abandon_file(&self, store: &TransferStore, key: &str, id: &str) {
+        let mut inbound = self.inbound_files.lock().await;
+        if inbound.get(key).is_some_and(|f| f.local_id == id && !f.complete)
+            && let Some(file) = inbound.remove(key)
+        {
+            store.finish_cancel(id);
+            store.cancel(id);
+            let _ = tokio::fs::remove_file(file.part_path).await;
         }
-        Ok(())
     }
 
     async fn handle_inbound_chat_file_rpc(
@@ -2043,10 +2227,11 @@ impl ServerSession {
         let method = payload.get("method").and_then(Value::as_str).unwrap_or("POST");
         let url = payload.get("url").and_then(Value::as_str).unwrap_or_default();
         let action = url.strip_prefix(&format!("{CHAT_FILES_PREFIX}/")).unwrap_or_default();
-        let req_body_bytes = decode_http_response_body(payload);
-        let val: Value = serde_json::from_slice(&req_body_bytes).unwrap_or_else(|_| json!({}));
 
         let reply_result: Result<Value, String> = async {
+            let raw = decode_body(payload,1024*1024).map_err(|e| e.message)?;
+            let val: Value = if raw.is_empty() && method == "GET" {json!({})}
+                else {serde_json::from_slice(&raw).map_err(|_| "invalid file request")?};
             if method == "GET" && action == "limits" {
                 return Ok(json!({
                     "max_bytes": MAX_TRANSFER_BYTES,
@@ -2079,22 +2264,26 @@ impl ServerSession {
                 }
             }
             let mut inbound = self.inbound_files.lock().await;
+            if !self.permits("files"){return Err("files disabled".into());}
             match action {
                 "begin" => {
                     let fid = val.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
                     let tok = val.get("token").and_then(Value::as_str).unwrap_or_default().to_string();
                     let size = val.get("size").and_then(Value::as_u64).ok_or_else(|| "invalid size".to_string())?;
-                    if fid.len() < 8 || tok.len() < 16 || size > MAX_TRANSFER_BYTES {
+                    if !valid_hex(&fid,32) || !valid_hex(&tok,64) || size > MAX_TRANSFER_BYTES || inbound.len() >= 500 || inbound.contains_key(&fid) {
                         return Err("invalid file parameters".into());
                     }
                     let fname = sanitize_filename(val.get("filename").and_then(Value::as_str).unwrap_or("attachment"));
                     let (mime, media_kind) = infer_mime_and_kind(&fname, val.get("mimetype").and_then(Value::as_str), None);
-                    let part_path = transfers.root().join(format!("{fid}.part"));
-                    let f = tokio::fs::File::create(&part_path).await.map_err(|e| e.to_string())?;
+                    let reservation = transfers.reserve_download(size).map_err(|e|e.message)?;
+                    let local_id = new_transfer_id();
+                    let part_path = transfers.root().join(format!("{local_id}.part"));
+                    let f = tokio::fs::File::create_new(&part_path).await.map_err(|e| e.to_string())?;
                     drop(f);
                     inbound.insert(
                         fid.clone(),
                         InboundChatFile {
+                            local_id: local_id.clone(), reservation:Some(reservation), digest:None,
                             filename: fname.clone(),
                             mime: mime.clone(),
                             size,
@@ -2108,8 +2297,15 @@ impl ServerSession {
                             hashed_offset: 0,
                         },
                     );
+                    let mut cancelled=transfers.register_cancel(&local_id);
+                    let (session,store,key,id)=(Arc::downgrade(&self),transfers.clone(),fid.clone(),local_id.clone());
+                    tokio::spawn(async move {
+                        if cancelled.changed().await.is_ok() && let Some(session)=session.upgrade(){
+                            session.abandon_file(&store,&key,&id).await;
+                        }
+                    });
                     let pub_json = transfers.upsert(TransferItem {
-                        id: fid.clone(),
+                        id: local_id.clone(),
                         conversation: self.id.clone(),
                         direction: "download".into(),
                         filename: fname.clone(),
@@ -2142,18 +2338,28 @@ impl ServerSession {
                     let b64_str = val.get("data").and_then(Value::as_str).ok_or_else(|| "missing data".to_string())?;
                     let bytes = STANDARD.decode(b64_str).map_err(|_| "invalid base64".to_string())?;
                     let entry = inbound.get_mut(fid).ok_or_else(|| "unknown transfer".to_string())?;
-                    if entry.token != tok || entry.complete || offset + (bytes.len() as u64) > entry.size {
+                    let local_id = entry.local_id.clone();
+                    if entry.token != tok || entry.complete || offset >= entry.size || !offset.is_multiple_of(CHAT_FILE_CHUNK_BYTES as u64)
+                        || bytes.len() as u64 != (entry.size-offset).min(CHAT_FILE_CHUNK_BYTES as u64)
+                        || !transfers.get(&local_id).is_some_and(|item|item.status == "receiving") {
                         return Err("invalid append".into());
                     }
                     let mut f =
-                        tokio::fs::OpenOptions::new().write(true).open(&entry.part_path).await.map_err(|e| e.to_string())?;
+                        tokio::fs::OpenOptions::new().read(true).write(true).open(&entry.part_path).await.map_err(|e| e.to_string())?;
                     f.seek(SeekFrom::Start(offset)).await.map_err(|e| e.to_string())?;
+                    if entry.chunks.contains(&offset) {
+                        let mut previous=vec![0;bytes.len()];
+                        f.read_exact(&mut previous).await.map_err(|e|e.to_string())?;
+                        if previous != bytes { return Err("changed duplicate".into()); }
+                        return Ok(json!({"offset": offset+bytes.len() as u64}));
+                    }
                     f.write_all(&bytes).await.map_err(|e| e.to_string())?;
+                    f.flush().await.map_err(|e|e.to_string())?;
                     if entry.chunks.insert(offset) {
                         entry.received += bytes.len() as u64;
                         entry.advance_hash(offset, &bytes).await?;
                     }
-                    if let Some(updated) = transfers.update(fid, |it| it.transferred = entry.received) {
+                    if let Some(updated) = transfers.update(&local_id, |it| it.transferred = entry.received) {
                         (callbacks.on_transfer)(updated);
                     }
                     Ok(json!({ "offset": offset + bytes.len() as u64 }))
@@ -2163,19 +2369,28 @@ impl ServerSession {
                     let tok = val.get("token").and_then(Value::as_str).unwrap_or_default();
                     let expected_sha = val.get("sha256").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
                     let entry = inbound.get_mut(fid).ok_or_else(|| "unknown transfer".to_string())?;
-                    if entry.token != tok || entry.received != entry.size {
+                    let local_id = entry.local_id.clone();
+                    if entry.token != tok || entry.received != entry.size || !valid_hex(&expected_sha,64) {
                         return Err("incomplete file".into());
                     }
+                    if entry.complete {
+                        if entry.digest.as_ref()!=Some(&expected_sha) {return Err("checksum mismatch".into());}
+                        return Ok(json!({"id":fid,"token":tok,"filename":entry.filename,"mimetype":entry.mime,"size":entry.size,"complete":true}));
+                    }
+                    if !transfers.get(&local_id).is_some_and(|item|item.status == "receiving") {return Err("cancelled".into());}
                     let actual_sha = entry.finalize_hash().await?;
                     if actual_sha != expected_sha {
                         return Err("checksum mismatch".into());
                     }
-                    let final_path = transfers.root().join(format!("{fid}_{}", entry.filename));
+                    let final_path = transfers.root().join(format!("{local_id}_{}", entry.filename));
                     tokio::fs::rename(&entry.part_path, &final_path).await.map_err(|e| e.to_string())?;
+                    transfers.finish_cancel(&local_id);
                     entry.complete = true;
+                    entry.reservation = None;
+                    entry.digest = Some(actual_sha.clone());
                     entry.chunks.clear();
                     entry.chunk_sizes.clear();
-                    if let Some(updated) = transfers.update(fid, |it| {
+                    if let Some(updated) = transfers.update(&local_id, |it| {
                         it.transferred = entry.size;
                         it.status = "completed".into();
                         it.sha256 = actual_sha;
@@ -2191,7 +2406,10 @@ impl ServerSession {
                 }
                 "remove" => {
                     let fid = val.get("id").and_then(Value::as_str).unwrap_or_default();
+                    if !inbound.get(fid).is_some_and(|entry| val["token"]==entry.token) { return Err("unknown transfer".into()); }
                     if let Some(entry) = inbound.remove(fid) {
+                        transfers.finish_cancel(&entry.local_id);
+                        if !entry.complete{transfers.cancel(&entry.local_id);}
                         let _ = tokio::fs::remove_file(&entry.part_path).await;
                     }
                     Ok(json!({}))
@@ -2233,7 +2451,7 @@ fn plain_proxy_response(status: StatusCode, content_type: &str, text: impl Into<
         .unwrap_or_default()
 }
 
-fn is_loopback_proxy_host(req: &Request<Incoming>) -> bool {
+fn is_loopback_proxy_host(req: &Request<Incoming>, token: &str) -> bool {
     let Some(raw) = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return true;
     };
@@ -2249,7 +2467,8 @@ fn is_loopback_proxy_host(req: &Request<Incoming>) -> bool {
             _ => host.to_string(),
         }
     };
-    matches!(name.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "[::1]")
+    name.eq_ignore_ascii_case(&format!("{}.localhost", cookies::namespace(token)))
+        || matches!(name.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "[::1]")
 }
 
 fn rewrite_loopback_redirect(value: &str, proxy_host: &str) -> String {
@@ -2440,7 +2659,7 @@ async fn write_ws_frame<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, opcode
     writer.flush().await
 }
 
-async fn handle_proxy_websocket(session: Arc<ServerSession>, req: Request<Incoming>) -> Response<ProxyBody> {
+async fn handle_proxy_websocket(session: Arc<ServerSession>, token: &str, req: Request<Incoming>) -> Response<ProxyBody> {
     let ws_key = req.headers().get("sec-websocket-key").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
     let target_url = req.uri().path_and_query().map(|pq| pq.as_str().to_string()).unwrap_or_else(|| "/".into());
     let req_id = session.next_message_id("ws");
@@ -2451,11 +2670,10 @@ async fn handle_proxy_websocket(session: Arc<ServerSession>, req: Request<Incomi
     if let Some(proto) = req.headers().get("sec-websocket-protocol").and_then(|v| v.to_str().ok()) {
         headers_map.insert("Sec-WebSocket-Protocol".into(), json!(proto));
     }
-    if let Some(cookies) = req.headers().get(header::COOKIE).and_then(|v| v.to_str().ok()) {
-        let filtered: Vec<&str> = cookies.split(';').map(str::trim).filter(|c| !c.starts_with("ayc_proxy_token=")).collect();
-        if !filtered.is_empty() {
-            headers_map.insert("Cookie".into(), json!(filtered.join("; ")));
-        }
+    if let Some(filtered) =
+        req.headers().get(header::COOKIE).and_then(|v| v.to_str().ok()).and_then(|v| cookies::to_server(token, v))
+    {
+        headers_map.insert("Cookie".into(), json!(filtered));
     }
 
     let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
@@ -2677,7 +2895,7 @@ impl Drop for StreamCleanupGuard {
 }
 
 async fn handle_proxy_http(session: Arc<ServerSession>, token: &str, req: Request<Incoming>) -> Response<ProxyBody> {
-    if !is_loopback_proxy_host(&req) {
+    if !is_loopback_proxy_host(&req, token) {
         return plain_proxy_response(
             StatusCode::MISDIRECTED_REQUEST,
             "text/plain",
@@ -2721,7 +2939,7 @@ async fn handle_proxy_http(session: Arc<ServerSession>, token: &str, req: Reques
             .unwrap_or_default();
     }
     if is_websocket_upgrade(&req) {
-        return handle_proxy_websocket(session, req).await;
+        return handle_proxy_websocket(session, token, req).await;
     }
     // Exchange `?autoyou_token=...` for an HttpOnly loopback session cookie so subresources load cleanly.
     if let Some(clean_uri) = redirect_clean
@@ -2741,7 +2959,6 @@ async fn handle_proxy_http(session: Arc<ServerSession>, token: &str, req: Reques
     let target_url = req.uri().path_and_query().map(|pq| pq.as_str().to_string()).unwrap_or_else(|| "/".into());
     let accept = req.headers().get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
     let is_sse = accept.contains("text/event-stream");
-    let has_range = req.headers().contains_key(header::RANGE);
 
     let mut headers_map = Map::new();
     for (name, val) in req.headers() {
@@ -2749,12 +2966,14 @@ async fn handle_proxy_http(session: Arc<ServerSession>, token: &str, req: Reques
         if matches!(lower.as_str(), "x-autoyou-proxy-token" | "host" | "connection" | "keep-alive") {
             continue;
         }
+        if lower == "authorization" && val.to_str().is_ok_and(|v| v.split_ascii_whitespace().last() == Some(token)) {
+            continue;
+        }
         if lower == "cookie"
             && let Ok(c_str) = val.to_str()
         {
-            let filtered: Vec<&str> = c_str.split(';').map(str::trim).filter(|c| !c.starts_with("ayc_proxy_token=")).collect();
-            if !filtered.is_empty() {
-                headers_map.insert(name.as_str().to_string(), json!(filtered.join("; ")));
+            if let Some(filtered) = cookies::to_server(token, c_str) {
+                headers_map.insert(name.as_str().to_string(), json!(filtered));
             }
             continue;
         }
@@ -2815,7 +3034,7 @@ async fn handle_proxy_http(session: Arc<ServerSession>, token: &str, req: Reques
         return plain_proxy_response(StatusCode::BAD_GATEWAY, "text/plain", page);
     }
 
-    let timeout_dur = if is_sse || has_range { Duration::from_secs(120) } else { Duration::from_secs(60) };
+    let timeout_dur = Duration::from_secs(900);
     let first = match tokio::time::timeout(timeout_dur, stream_rx.recv()).await {
         Ok(Some(item)) => item,
         _ => {
@@ -2842,7 +3061,12 @@ async fn handle_proxy_http(session: Arc<ServerSession>, token: &str, req: Reques
                 if decoded_body && matches!(lower.as_str(), "content-encoding" | "content-length") {
                     continue;
                 }
-                let final_val = if matches!(lower.as_str(), "location" | "content-location") {
+                let final_val = if lower == "set-cookie" {
+                    let Some(cookie) = cookies::from_server(token, &v) else {
+                        continue;
+                    };
+                    cookie
+                } else if matches!(lower.as_str(), "location" | "content-location") {
                     rewrite_loopback_redirect(&v, &proxy_host)
                 } else {
                     v
@@ -2900,31 +3124,6 @@ fn extract_response_headers(payload: &Value) -> Vec<(String, String)> {
         }
     }
     out
-}
-
-fn decode_http_response_body(payload: &Value) -> Vec<u8> {
-    let compressed = payload.get("compressed").and_then(Value::as_bool) == Some(true);
-    let is_b64 = compressed
-        || payload.get("body_base64").and_then(Value::as_bool) == Some(true)
-        || payload.get("body_encoding").and_then(Value::as_str) == Some("base64");
-    let raw = match payload.get("body") {
-        Some(Value::String(s)) if is_b64 => STANDARD.decode(s).unwrap_or_else(|_| s.as_bytes().to_vec()),
-        Some(Value::String(s)) => s.as_bytes().to_vec(),
-        Some(Value::Null) | None => Vec::new(),
-        Some(other) => other.to_string().into_bytes(),
-    };
-    if !compressed || raw.is_empty() {
-        return raw;
-    }
-    let mut out = Vec::new();
-    if GzDecoder::new(&raw[..]).read_to_end(&mut out).is_ok() {
-        return out;
-    }
-    out.clear();
-    if ZlibDecoder::new(&raw[..]).read_to_end(&mut out).is_ok() {
-        return out;
-    }
-    raw
 }
 
 pub fn parse_ice_servers(val: Option<&Value>) -> Vec<IceServerSpec> {
@@ -3023,6 +3222,7 @@ mod tests {
         let count = Arc::new(AtomicU64::new(0));
         let closed_count = count.clone();
         let callbacks = Arc::new(ServerCallbacks {
+            local_scopes: vec!["chat".into(), "files".into()],
             on_chat: Box::new(|_, _, _| {}),
             on_call: Box::new(|_| {}),
             on_rtt: Box::new(|_| {}),
@@ -3154,8 +3354,8 @@ mod tests {
             total_size: bytes.len(),
             checksum: sum,
         };
-        assert!(r.add_chunk(c0, &STANDARD.encode(&bytes[..mid])).is_none());
-        let out = r.add_chunk(c1.clone(), &STANDARD.encode(&bytes[mid..])).unwrap();
+        assert!(r.add_chunk(c0, &STANDARD.encode(&bytes[..mid])).unwrap().is_none());
+        let out = r.add_chunk(c1.clone(), &STANDARD.encode(&bytes[mid..])).unwrap().unwrap();
         assert_eq!(out["payload"]["message"], "hi");
     }
 
@@ -3188,7 +3388,7 @@ mod tests {
             "http://127.0.0.1:54321/login?next=1"
         );
         assert_eq!(rewrite_loopback_redirect("https://example.test/out", "127.0.0.1:54321"), "https://example.test/out");
-        assert!(finish_rpc_timeout_secs(MAX_TRANSFER_BYTES) >= 480);
+        assert_eq!(finish_rpc_timeout_secs(MAX_TRANSFER_BYTES), 440);
     }
 
     #[tokio::test]
@@ -3215,6 +3415,9 @@ mod tests {
         drop(f);
 
         let mut entry = InboundChatFile {
+            local_id: new_transfer_id(),
+            reservation: None,
+            digest: None,
             filename: "inc.bin".into(),
             mime: "application/octet-stream".into(),
             size: full.len() as u64,
@@ -3273,4 +3476,28 @@ mod tests {
         assert_eq!(unsupported["ok"], false);
         assert!(build_agents_reply(&json!({"event": "agents_request", "op": "catalog"})).is_none());
     }
+}
+
+#[test]
+fn real_server_binary_and_voice_messages() {
+    let data: Value = serde_json::from_str(include_str!("../tests/connect_wire_messages.json")).unwrap();
+    let headers = extract_response_headers(&data);
+    assert!(headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("X-AutoYou-Binary-HTTP") && v == "1"));
+    let frame = data["frame"]
+        .as_str()
+        .unwrap()
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|x| u8::from_str_radix(std::str::from_utf8(x).unwrap(), 16).unwrap())
+        .collect::<Vec<_>>();
+    let (kind, id, seq, bytes) = decode_ayb1_frame(&frame).unwrap();
+    assert_eq!((kind, id.as_str(), seq), (1, "synthetic_1", 1));
+    let file = &data["complete"];
+    assert!(valid_hex(file["id"].as_str().unwrap(), 32) && valid_hex(file["token"].as_str().unwrap(), 64));
+    assert_eq!(file["mimetype"], infer_mime_and_kind("voice.webm", Some("audio/webm;codecs=opus"), Some("voice")).0);
+    assert_eq!(data["chunk_bytes"], CHAT_FILE_CHUNK_BYTES);
+    assert_eq!(read_chunk(&data["read"], 0, file["size"].as_u64().unwrap()).unwrap(), bytes);
+    assert_eq!(hex_encode(&Sha256::digest(&bytes)), data["sha256"]);
 }

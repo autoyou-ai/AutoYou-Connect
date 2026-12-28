@@ -471,9 +471,13 @@ pub async fn stun_discover_srflx(socket: &UdpSocket, stun_url: &str, timeout: Du
     None
 }
 
-/// Active RFC 5766 TURN UDP allocation sharing a peer's UDP socket.
-#[derive(Clone)]
+mod turn_stream;
+use turn_stream::RelayStream;
+
+/// Active TURN allocation. The relayed peer traffic is UDP even when the
+/// connection to the relay itself uses a TCP or TLS stream.
 pub struct TurnAllocation {
+    stream: Option<RelayStream>,
     pub server_addr: SocketAddr,
     pub relayed_addr: SocketAddr,
     pub srflx_addr: Option<SocketAddr>,
@@ -494,16 +498,21 @@ impl TurnAllocation {
         timeout: Duration,
     ) -> Option<Self> {
         let parsed = parse_ice_url(turn_url)?;
-        if !parsed.is_turn || !parsed.udp || !turn_url.trim().starts_with("turn:") || username.is_empty() || credential.is_empty()
-        {
+        let secure = turn_url.trim().starts_with("turns:");
+        if !parsed.is_turn || secure && turn_url.contains("transport=udp") || username.is_empty() || credential.is_empty() {
             return None;
         }
         let server_addr = resolve_ipv4(&parsed.host, parsed.port, timeout).await?;
 
+        let mut stream = if secure || !parsed.udp {
+            Some(tokio::time::timeout(timeout, RelayStream::connect(server_addr, &parsed.host, secure)).await.ok()??)
+        } else {
+            None
+        };
         // Step 1: Unauthenticated Allocate to obtain REALM and NONCE (401 Unauthorized).
         let tx1 = random_tx_id();
         let req1 = build_stun_message(TURN_ALLOCATE_REQUEST, &tx1, &[(ATTR_REQUESTED_TRANSPORT, vec![17, 0, 0, 0])], None);
-        socket.send_to(&req1, server_addr).await.ok()?;
+        turn_stream::send(socket, server_addr, stream.as_ref(), &req1).await?;
 
         let mut buf = [0u8; 2048];
         let mut realm = String::new();
@@ -511,9 +520,9 @@ impl TurnAllocation {
         let deadline = tokio::time::Instant::now() + timeout;
         while tokio::time::Instant::now() < deadline {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let Ok(Ok((n, _))) = tokio::time::timeout(remaining, socket.recv_from(&mut buf)).await else {
-                return None;
-            };
+            let n = tokio::time::timeout(remaining, turn_stream::receive(socket, server_addr, stream.as_mut(), &mut buf))
+                .await
+                .ok()??;
             let Some(msg) = parse_stun_message(&buf[..n]) else { continue };
             if msg.tx_id != tx1 {
                 continue;
@@ -548,14 +557,14 @@ impl TurnAllocation {
             ],
             Some(&key),
         );
-        socket.send_to(&req2, server_addr).await.ok()?;
+        turn_stream::send(socket, server_addr, stream.as_ref(), &req2).await?;
 
         let deadline2 = tokio::time::Instant::now() + timeout;
         while tokio::time::Instant::now() < deadline2 {
             let remaining = deadline2.saturating_duration_since(tokio::time::Instant::now());
-            let Ok(Ok((n, _))) = tokio::time::timeout(remaining, socket.recv_from(&mut buf)).await else {
-                return None;
-            };
+            let n = tokio::time::timeout(remaining, turn_stream::receive(socket, server_addr, stream.as_mut(), &mut buf))
+                .await
+                .ok()??;
             let Some(msg) = parse_stun_message(&buf[..n]) else { continue };
             if msg.tx_id != tx2 {
                 continue;
@@ -576,7 +585,8 @@ impl TurnAllocation {
             return Some(Self {
                 server_addr,
                 relayed_addr,
-                srflx_addr,
+                srflx_addr: if stream.is_none() { srflx_addr } else { None },
+                stream,
                 username: username.to_string(),
                 realm,
                 nonce,
@@ -585,6 +595,22 @@ impl TurnAllocation {
             });
         }
         None
+    }
+
+    pub(crate) fn route_stream(&mut self, tx: tokio::sync::mpsc::Sender<(SocketAddr, Vec<u8>)>) {
+        if let Some(stream) = &mut self.stream {
+            stream.route(self.relayed_addr, tx);
+        }
+    }
+    pub(crate) fn matches_source(&self, source: SocketAddr, stream: bool) -> bool {
+        if stream {
+            self.stream.is_some() && self.relayed_addr == source
+        } else {
+            self.stream.is_none() && self.server_addr == source
+        }
+    }
+    pub(crate) async fn transmit(&self, socket: &UdpSocket, data: &[u8]) {
+        let _ = turn_stream::send(socket, self.server_addr, self.stream.as_ref(), data).await;
     }
 
     /// Build a `CreatePermission` request for a remote peer IP if not yet installed.

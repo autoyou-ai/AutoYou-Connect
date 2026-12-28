@@ -8,6 +8,9 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+autoyou-connect-tls.workspace = true
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+webpki-roots = "1.0.12"
 autoyou-connect-wire.workspace = true
 autoyou-connect-core.workspace = true
 str0m.workspace = true

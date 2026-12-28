@@ -179,6 +179,20 @@ pub struct AppEngine {
     dashboard: tokio::sync::Mutex<Option<String>>,
 }
 
+/// The Android adapter uses a non-exportable Keystore key. Return None on
+/// failure, the password on read, or an empty string after a successful write.
+#[uniffi::export(callback_interface)]
+pub trait AndroidCredentials: Send + Sync {
+    fn access(&self, account: String, password: Option<String>) -> Option<String>;
+}
+
+#[uniffi::export]
+pub fn install_android_credentials(store: Box<dyn AndroidCredentials>) {
+    autoyou_connect_app::pairing_manager::install_android_credentials(Box::new(move |account, value| {
+        store.access(account, value)
+    }));
+}
+
 /// Start the app engine in `state_dir` (required on Android and iOS).
 /// `network`: `public` (anywhere, the default), `direct`, or relay URL(s).
 #[uniffi::export]
@@ -266,7 +280,7 @@ impl AppEngine {
     /// `presence`, `state`, ...). `None` once the engine stops.
     pub async fn next_event(&self) -> Option<String> {
         let mut events = self.events.lock().await;
-        match events.recv().await {
+        match tokio::select! {biased; ()=self.engine.node.stopped()=>return None,event=events.recv()=>event} {
             Ok(event) => Some(event.to_string()),
             // Missed events: the caller reloads `state`.
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some(r#"{"type":"state"}"#.into()),
@@ -407,7 +421,7 @@ impl ConnectNodeHandle {
     /// The next device that connected to this host.
     pub async fn next_session(&self) -> Option<Arc<ConnectSession>> {
         let node = self.node.clone();
-        run(async move { node.next_session().await }).await.ok().flatten().map(ConnectSession::new)
+        node.next_session().await.map(ConnectSession::new)
     }
 
     /// Move a joined session onto a WebRTC data channel (two in-band messages).
@@ -515,7 +529,7 @@ impl ConnectSession {
     /// The next event; `None` once the session is closed.
     pub async fn next_event(&self) -> Option<ConnectEvent> {
         let peer = self.peer.clone();
-        let event = run(async move { peer.next_event().await }).await.ok().flatten()?;
+        let event = peer.next_event().await?;
         let blank = ConnectEvent { kind: String::new(), text: None, json: None, media: None, rtt_ms: None };
         Some(match event {
             SessionEvent::Chat { text, .. } => ConnectEvent { kind: "chat".into(), text: Some(text), ..blank },
@@ -548,4 +562,17 @@ impl ConnectSession {
         self.forwards.lock().unwrap_or_else(|p| p.into_inner()).clear();
         self.peer.close("closed by the application");
     }
+}
+
+#[tokio::test]
+async fn cancelled_mobile_wait_preserves_next_event_and_shutdown_ends_reads() {
+    use std::time::Duration;
+    let dir = std::env::temp_dir().join(format!("connect-ffi-{}-{}", std::process::id(), autoyou_connect::wire::now_ms()));
+    let app = start_app(dir.to_string_lossy().into_owned(), "loopback".into()).await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(20), app.next_event()).await.is_err());
+    let _ = app.engine.events.send(serde_json::json!({"type":"synthetic"}));
+    assert!(app.next_event().await.unwrap().contains("synthetic"));
+    app.shutdown().await;
+    assert!(tokio::time::timeout(Duration::from_secs(2), app.next_event()).await.unwrap().is_none());
+    let _ = std::fs::remove_dir_all(dir);
 }

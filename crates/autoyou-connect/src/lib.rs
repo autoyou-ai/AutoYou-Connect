@@ -131,6 +131,8 @@ impl PeerSession {
 }
 
 struct NodeInner {
+    profile_lock: Mutex<Option<std::fs::File>>,
+    stopped: tokio::sync::watch::Sender<bool>,
     seed: Zeroizing<[u8; 32]>,
     iroh: autoyou_connect_iroh::IrohTransport,
     quic: NoqTransport,
@@ -189,6 +191,18 @@ impl ConnectNode {
             Some(path) => StateDir::open(path)?,
             None => StateDir::open_default()?,
         };
+        let profile_lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.root().join(".profile.lock"))
+            .map_err(|e| NodeError::Invalid(e.to_string()))?;
+        profile_lock.try_lock().map_err(|e| {
+            NodeError::Invalid(format!(
+                "Could not lock this profile. Close the other instance or use a different data folder. {e}"
+            ))
+        })?;
         let seed = dir.identity()?;
         let prefer_quic = options.network.mode == NetworkMode::Quic;
         let quic_bind = match options.network.mode {
@@ -208,6 +222,8 @@ impl ConnectNode {
         let (incoming_tx, incoming_rx) = mpsc::channel(64);
         let node = Self {
             inner: Arc::new(NodeInner {
+                profile_lock: Mutex::new(Some(profile_lock)),
+                stopped: tokio::sync::watch::channel(false).0,
                 seed,
                 iroh,
                 quic,
@@ -451,7 +467,15 @@ impl ConnectNode {
 
     /// Next session a peer opened to this host.
     pub async fn next_session(&self) -> Option<PeerSession> {
-        self.inner.incoming_rx.lock().await.recv().await
+        let mut rx = self.inner.incoming_rx.lock().await;
+        tokio::select! {biased; ()=self.stopped()=>None, peer=rx.recv()=>peer}
+    }
+
+    pub async fn stopped(&self) {
+        let _ = self.inner.stopped.subscribe().wait_for(|done| *done).await;
+    }
+    pub fn is_stopped(&self) -> bool {
+        *self.inner.stopped.borrow()
     }
 
     /// Move a session (client side) onto a WebRTC data channel, negotiated
@@ -477,7 +501,9 @@ impl ConnectNode {
     }
 
     pub async fn shutdown(&self) {
+        self.inner.stopped.send_replace(true);
         self.inner.quic.close().await;
         self.inner.iroh.close().await;
+        self.inner.profile_lock.lock().await.take();
     }
 }

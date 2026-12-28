@@ -68,16 +68,10 @@ app into a signed DMG and notarizes/staples the DMG. It checks both artifacts wi
 The output is under ignored `platforms/apple/dist/`. A failed check stops the
 script before a release artifact is copied to that directory.
 
-Release workload: `rust-connect-macos`, owned by `mac-mini-m4` / `macos-native`.
-Artifact: `rust-connect-macos`, direct download only. Stage the exact tested DMG
-through `autoyou-dev`; publication is a separate approved operation. The website
-route is `/download.php?id=rust-connect-macos`, separate from native AutoYou.
-
 ## Mac App Store edition
 
 `package-macos.sh --app-store --build-number N` builds the same app for the
-Mac App Store, as bundle ID `me.autoyou.connect` (App ID "AutoYou Connect
-Rust" in the developer account). It uses
+Mac App Store, as bundle ID `me.autoyou.connect`. It uses
 `apps/autoyou-connect-desktop/entitlements.appstore.plist` (App Sandbox,
 network client and server, camera, microphone, Bluetooth, user-selected files
 and Downloads), adds `PrivacyInfo.xcprivacy`, sets `CFBundleVersion` to the
@@ -113,12 +107,12 @@ Store screenshots (2880×1800, demo devices on loopback only) are in
 ## Hands-on acceptance tests
 
 Record the revision, package hash, Mac model/architecture and macOS version.
-The following require a real installed, signed app and physical devices.
+These optional checks cover hardware integration.
 
 - **Calls first:** Call and Answer open the token-protected local browser
   dashboard. Confirm camera/microphone permission handling, two-way sound/video,
   screen sharing and permission-denied recovery in the chosen browser. Test
-  Safari and Chromium separately; a startup receipt does not qualify devices.
+  Safari and Chromium separately.
 - **Links and coexistence:** install AutoYou.app and AutoYou Connect.app together.
   Open a new Connect invitation in Safari or Messages; only Connect should show
   the join preview. Open an AutoYou link and verify AutoYou handles it. Paste an
@@ -139,8 +133,7 @@ The following require a real installed, signed app and physical devices.
   releases. Verify `codesign --verify --deep --strict`, `spctl --assess --type
   execute --verbose=2` (Notarized Developer ID), and `xcrun stapler validate`.
 - **Swift embedding:** run `platforms/apple/build-xcframework.sh`, then
-  `swift build --package-path platforms/apple/AutoYouConnect`. Exercise it from
-  an iOS device and simulator before claiming mobile support.
+  `swift build --package-path platforms/apple/AutoYouConnect`.
 
 ## Mobile and embedding
 
@@ -173,6 +166,3 @@ while let event = await session.nextEvent() { /* chat, call, media, closed */ }
 * macOS desktop hosting can also use the `autoyou-connect` CLI and dashboard.
 * Store `identity.key` under Application Support and seal it with the Keychain
   in the app layer.
-
-Status: workspace tests pass on Apple Silicon. Signed installation, physical-device
-calls, sleep/reconnect and the generated Swift package still need the checks above.

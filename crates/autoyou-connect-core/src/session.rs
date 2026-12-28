@@ -262,7 +262,8 @@ impl Session {
 
     /// Next session event; `None` after the session closed and drained.
     pub async fn next_event(&self) -> Option<SessionEvent> {
-        self.inner.events_rx.lock().await.recv().await
+        let mut rx = self.inner.events_rx.lock().await;
+        tokio::select! {biased; event=rx.recv()=>event, _=self.closed()=>rx.try_recv().ok()}
     }
 
     /// Next stream the remote side opened; `None` once closed.
@@ -318,29 +319,37 @@ impl Inner {
         value
     }
 
-    async fn send_frame(&self, lane: Lane, stream_id: u64, payload: Vec<u8>) -> Result<(), ConnectError> {
+    async fn send_frame(self: &Arc<Self>, lane: Lane, stream_id: u64, payload: Vec<u8>) -> Result<(), ConnectError> {
         self.ensure_open()?;
-        let sequence = self.next_sequence(lane, stream_id);
-        let result = self.link.send(Frame::new(lane, self.generation, stream_id, sequence, payload), Delivery::Reliable).await;
-        if let Err(error) = &result {
-            // A reliable frame that cannot be sent leaves a sequence gap the
-            // remote can never fill: the session is over.
-            self.shutdown(error.to_string());
+        if payload.len() > lane.max_payload() {
+            return Err(ConnectError::Invalid("frame exceeds lane limit".into()));
         }
-        result.map_err(ConnectError::from)
+        // Once assigned, a sequence must reach the transport even when the caller cancels.
+        let inner = self.clone();
+        let sequence = self.next_sequence(lane, stream_id);
+        tokio::spawn(async move {
+            let frame = Frame::new(lane, inner.generation, stream_id, sequence, payload);
+            let result = inner.link.send(frame, Delivery::Reliable).await;
+            if let Err(error) = &result {
+                inner.shutdown(error.to_string());
+            }
+            result.map_err(ConnectError::from)
+        })
+        .await
+        .map_err(|err| ConnectError::Invalid(err.to_string()))?
     }
 
-    async fn send_envelope(&self, envelope: &Envelope) -> Result<(), ConnectError> {
+    async fn send_envelope(self: &Arc<Self>, envelope: &Envelope) -> Result<(), ConnectError> {
         // Streams own the non-zero ids of a lane; a bare envelope of any
         // family travels on stream 0 of its lane.
         self.send_frame(envelope.lane(), 0, envelope.to_vec()?).await
     }
 
-    async fn send_record(&self, lane: Lane, id: u64, record: StreamRecord) -> Result<(), ConnectError> {
+    async fn send_record(self: &Arc<Self>, lane: Lane, id: u64, record: StreamRecord) -> Result<(), ConnectError> {
         self.send_frame(lane, id, record.encode()?).await
     }
 
-    async fn send_ping(&self) -> Result<(), ConnectError> {
+    async fn send_ping(self: &Arc<Self>) -> Result<(), ConnectError> {
         let nonce = self.ping_nonce.fetch_add(1, Ordering::Relaxed);
         {
             let mut pings = lock(&self.pings);
@@ -427,7 +436,16 @@ impl Inner {
                 Ok(())
             }
             _ => {
-                let ready = lock(&inner.ordering).receive(frame).map_err(|_| "reorder bound exceeded".to_string())?;
+                let (lane, id) = (frame.lane, frame.stream_id);
+                let ready = match lock(&inner.ordering).receive(frame) {
+                    Ok(frames) => frames,
+                    Err(_) if id != 0 => {
+                        let inner = inner.clone();
+                        tokio::spawn(async move { inner.abort_stream(lane, id, "stream reorder limit").await });
+                        return Ok(());
+                    }
+                    Err(_) => return Err("reorder bound exceeded".into()),
+                };
                 for frame in ready {
                     Inner::dispatch(inner, frame)?;
                 }
@@ -513,7 +531,7 @@ impl Inner {
             let mut streams = lock(&inner.streams);
             match record {
                 StreamRecord::Open(metadata) => {
-                    if inner.ours(id) || streams.contains_key(&key) || streams.len() >= 512 {
+                    if inner.ours(id) || streams.contains_key(&key) || streams.len() >= 256 {
                         abort = Some("invalid stream open");
                     } else {
                         streams.insert(key, StreamEntry::new());
@@ -596,7 +614,7 @@ impl Inner {
         lock(&inner.sequences).remove(&key);
     }
 
-    async fn abort_stream(&self, lane: Lane, id: u64, reason: &str) {
+    async fn abort_stream(self: &Arc<Self>, lane: Lane, id: u64, reason: &str) {
         let key = (lane as u8, id);
         let existed = {
             let mut streams = lock(&self.streams);
@@ -630,13 +648,35 @@ impl Inner {
         {
             let mut entry = StreamEntry::new();
             entry.accept = Some(accept_tx);
-            lock(&inner.streams).insert((lane as u8, id), entry);
+            let mut streams = lock(&inner.streams);
+            if streams.len() >= 256 {
+                return Err(ConnectError::Denied("too many open streams".into()));
+            }
+            streams.insert((lane as u8, id), entry);
         }
+        // An abandoned future must not strand an open entry or its credit.
+        struct PendingOpen(Option<Arc<Inner>>, Lane, u64);
+        impl Drop for PendingOpen {
+            fn drop(&mut self) {
+                if let Some(inner) = self.0.take() {
+                    let (lane, id) = (self.1, self.2);
+                    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                        runtime.spawn(async move {
+                            inner.abort_stream(lane, id, "open cancelled").await;
+                        });
+                    }
+                }
+            }
+        }
+        let mut pending = PendingOpen(Some(inner.clone()), lane, id);
         if let Err(error) = inner.send_record(lane, id, StreamRecord::Open(metadata)).await {
+            pending.0 = None;
             lock(&inner.streams).remove(&(lane as u8, id));
             return Err(error);
         }
-        match tokio::time::timeout(OPEN_TIMEOUT, accept_rx).await {
+        let result = tokio::time::timeout(OPEN_TIMEOUT, accept_rx).await;
+        pending.0 = None;
+        match result {
             Ok(Ok(Ok(reply))) => Ok(Inner::spawn_pumps(inner, lane, id, reply)),
             Ok(Ok(Err(reason))) => Err(ConnectError::Denied(reason)),
             Ok(Err(_)) => Err(ConnectError::Link(crate::LinkError::Closed("session closed".into()))),
@@ -736,6 +776,7 @@ impl Inner {
     fn shutdown(&self, reason: String) {
         let first = self.closed.send_if_modified(|state| {
             if state.is_none() {
+                self.emit(SessionEvent::Closed(reason.clone()));
                 *state = Some(reason.clone());
                 true
             } else {
@@ -761,6 +802,5 @@ impl Inner {
             }
         }
         self.link.close(0, &reason);
-        self.emit(SessionEvent::Closed(reason));
     }
 }

@@ -110,7 +110,9 @@ pub async fn serve(engine: Arc<Engine>, listen: SocketAddr) -> Result<Dashboard,
     let shared_token = Arc::new(token.clone());
     tokio::spawn(async move {
         loop {
-            let Ok((socket, _)) = listener.accept().await else { continue };
+            let Ok((socket, _)) = (tokio::select! {()=engine.node.stopped()=>return, result=listener.accept()=>result}) else {
+                continue;
+            };
             let _ = socket.set_nodelay(true);
             let (engine, token) = (engine.clone(), shared_token.clone());
             tokio::spawn(async move {
@@ -186,6 +188,9 @@ fn authorized(request: &Request<Incoming>, query: &HashMap<String, String>, toke
 
 async fn route(engine: Arc<Engine>, token: &str, request: Request<Incoming>) -> Response<Body> {
     let origin = request.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);
+    if engine.node.is_stopped() {
+        return respond(StatusCode::SERVICE_UNAVAILABLE, "text/plain", NO_PAGE);
+    }
     let response = route_inner(engine, token, request, origin.as_deref()).await;
     with_trusted_cors(response, origin.as_deref())
 }
@@ -286,7 +291,8 @@ async fn serve_transfer_file(
         return respond(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", CANNOT_READ);
     };
     let total = meta.len();
-    let download = query.get("download").is_some_and(|v| v == "1" || v == "true");
+    let safe_media = safe_inline_media(&item.mime);
+    let download = !safe_media || query.get("download").is_some_and(|v| v == "1" || v == "true");
     let disposition = if download {
         format!("attachment; filename=\"{}\"", sanitize_filename(&item.filename))
     } else {
@@ -322,11 +328,12 @@ async fn serve_transfer_file(
 
     let mut builder = Response::builder()
         .status(status)
-        .header(header::CONTENT_TYPE, item.mime)
+        .header(header::CONTENT_TYPE, if safe_media { item.mime.as_str() } else { "application/octet-stream" })
+        .header("content-security-policy", "sandbox; default-src 'none'")
         .header(header::CONTENT_LENGTH, length)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_DISPOSITION, disposition)
-        .header(header::CACHE_CONTROL, "private, max-age=3600")
+        .header(header::CACHE_CONTROL, "private, no-store")
         .header("x-content-type-options", "nosniff");
     if status == StatusCode::PARTIAL_CONTENT {
         builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"));
@@ -427,4 +434,37 @@ fn events(engine: Arc<Engine>) -> Response<Body> {
         .header(header::CACHE_CONTROL, "no-store")
         .body(BodyExt::boxed(StreamBody::new(stream)))
         .unwrap_or_default()
+}
+
+fn safe_inline_media(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png"
+            | "image/jpeg"
+            | "image/webp"
+            | "image/gif"
+            | "image/avif"
+            | "image/heic"
+            | "audio/webm"
+            | "audio/ogg"
+            | "audio/opus"
+            | "audio/mpeg"
+            | "audio/wav"
+            | "audio/mp4"
+            | "audio/flac"
+            | "video/webm"
+            | "video/mp4"
+            | "video/quicktime"
+            | "video/x-matroska"
+    )
+}
+
+#[test]
+fn only_passive_media_may_open_inside_the_dashboard() {
+    for mime in ["text/html", "image/svg+xml", "application/xml", "application/pdf", "text/javascript", "image/png;foo"] {
+        assert!(!safe_inline_media(mime));
+    }
+    for mime in ["image/png", "audio/ogg", "video/mp4"] {
+        assert!(safe_inline_media(mime));
+    }
 }

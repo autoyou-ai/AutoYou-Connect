@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 import re
 import struct
+import subprocess
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -91,6 +93,39 @@ def read_proof(path: Path, binary: Path) -> dict:
     return proof
 
 
+def compare_installer(directory: Path, expected: str, system: str) -> None:
+    if system == "macos":
+        candidates = [directory / "AutoYou Connect.app/Contents/MacOS/autoyou-connect-desktop"]
+    else:
+        candidates = [path for path in directory.rglob("*")
+                      if path.name.lower() in {"autoyou-connect-desktop.exe", "autoyou connect.exe"}]
+    if len(candidates) != 1:
+        raise ValueError("Expected exactly one desktop executable in the installer")
+    binary = candidates[0]
+    if (binary.is_symlink() or not binary.is_file() or not binary.resolve().is_relative_to(directory.resolve())
+            or sha256(binary) != expected):
+        raise ValueError("The installer contains a different desktop executable")
+
+
+def inspect_installer(artifact: Path, expected: str, system: str) -> dict:
+    """Read the actual distributed payload on the native builder without running it."""
+    with tempfile.TemporaryDirectory(prefix="connect-installer-") as tmp:
+        directory = Path(tmp)
+        if system == "macos":
+            subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", tmp, str(artifact)], check=True)
+            try:
+                compare_installer(directory, expected, system)
+            finally:
+                subprocess.run(["hdiutil", "detach", tmp], check=True)
+        else:
+            tool = shutil.which("7z") or shutil.which("7zz")
+            if not tool:
+                raise ValueError("Install 7-Zip to inspect the NSIS installer")
+            subprocess.run([tool, "x", "-y", "-o" + tmp, str(artifact.resolve())], check=True)
+            compare_installer(directory, expected, system)
+    return {"sha256": sha256(artifact), "desktop_sha256": expected, "result": "passed"}
+
+
 def verify_payloads(folder: Path, receipt: dict, root: Path = ROOT) -> None:
     system = TARGETS[receipt["target"]][0]
     primary = [item["name"] for item in receipt["assets"] if not item["name"].endswith((".sha256", ".sbom.json"))]
@@ -113,6 +148,10 @@ def verify_payloads(folder: Path, receipt: dict, root: Path = ROOT) -> None:
                 or {"alg": "SHA-256", "content": expected_hash} not in component.get("hashes", [])):
             raise ValueError("An artifact SBOM does not identify the packaged bytes and version")
         binaries = receipt["binaries"]
+        if name.endswith((".exe", ".dmg")):
+            if receipt.get("qualification", {}).get("installer") != {
+                    "sha256": expected_hash, "desktop_sha256": binaries["desktop"]["sha256"], "result": "passed"}:
+                raise ValueError("Installer qualification does not match the package and tested desktop")
         if name.endswith((".zip", ".tar.gz", ".deb")):
             if system == "windows":
                 expected = {"AutoYou Connect.exe": binaries["desktop"]["sha256"], "autoyou-connect.exe": binaries["cli"]["sha256"]}
@@ -197,6 +236,21 @@ def record(target: str, cli: Path, desktop: Path, output: Path, cli_report: Path
             "result": "passed", "imports": {"cli": release_windows.verify_binary(cli),
                                                "desktop": release_windows.verify_binary(desktop)},
             "scope": "Static CRT import verification; the GUI also requires the documented WebView2 runtime"}
+    system = TARGETS[target][0]
+    if system in {"windows", "macos"}:
+        extension = ".exe" if system == "windows" else ".dmg"
+        installer, = output.glob("*" + extension)
+        receipt["qualification"]["installer"] = inspect_installer(installer, sha256(desktop), system)
+        if os.environ.get("AUTOYOU_CONNECT_SIGN") == "1":
+            if system == "macos":
+                subprocess.run(["xcrun", "stapler", "validate", str(installer)], check=True)
+            else:
+                # The Windows packager locates the matching SDK and checks all three signatures.
+                for executable in [cli, desktop, installer]:
+                    subprocess.run(["pwsh", "-NoProfile", "-Command",
+                                    "if ((Get-AuthenticodeSignature -LiteralPath $env:CONNECT_VERIFY_PATH).Status -ne 'Valid') {exit 1}"],
+                                   env={**os.environ, "CONNECT_VERIFY_PATH": str(executable)}, check=True)
+            receipt["qualification"]["signed"] = True
     verify_payloads(output, receipt)
     path = output / f"AutoYou-Connect-{source_version}-{target}.receipt.json"
     path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")

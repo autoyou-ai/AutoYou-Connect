@@ -33,6 +33,12 @@ fn text(status: StatusCode, message: &str) -> Response<Body> {
 
 /// Is this address on the public internet?
 pub fn is_public(ip: IpAddr) -> bool {
+    internet_address(ip.to_canonical())
+        && local_ip_address::list_afinet_netifas()
+            .is_ok_and(|interfaces| !interfaces.iter().any(|(_, own)| own.to_canonical() == ip.to_canonical()))
+}
+
+fn internet_address(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();

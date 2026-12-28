@@ -33,7 +33,11 @@ impl OrderedReceiver {
         if self.retired_set.contains(&key) {
             return Ok(Vec::new());
         }
-        if !self.streams.contains_key(&key) && self.streams.len() >= MAX_LOGICAL_STREAMS {
+        if key.1 != 0
+            && !self.streams.contains_key(&key)
+            && self.streams.len() >= MAX_LOGICAL_STREAMS
+            && self.streams.keys().filter(|(_, id)| *id != 0).count() >= MAX_LOGICAL_STREAMS
+        {
             return Err(ProtocolError::FrameTooLarge);
         }
         let stream = self.streams.entry(key).or_default();
@@ -104,10 +108,18 @@ mod tests {
     #[test]
     fn stream_flood_cannot_create_unbounded_state() {
         let mut receiver = OrderedReceiver::default();
-        for id in 0..MAX_LOGICAL_STREAMS as u64 {
+        // Zero carries session envelopes and does not consume a logical stream slot.
+        let limit = MAX_LOGICAL_STREAMS as u64;
+        for id in 1..=limit {
             receiver.receive(frame(id, 0)).unwrap();
         }
-        assert!(receiver.receive(frame(MAX_LOGICAL_STREAMS as u64, 0)).is_err());
+        assert!(receiver.receive(frame(limit + 1, 0)).is_err());
+        assert_eq!(receiver.receive(frame(0, 0)).unwrap().len(), 1);
+        assert_eq!(receiver.receive(frame(1, 1)).unwrap().len(), 1);
+        assert!(receiver.receive(frame(limit + 2, 0)).is_err());
+        receiver.retire(Lane::Http as u8, 1);
+        assert_eq!(receiver.receive(frame(limit + 2, 0)).unwrap().len(), 1);
+        assert_eq!(receiver.streams.len(), MAX_LOGICAL_STREAMS + 1);
     }
 
     #[test]

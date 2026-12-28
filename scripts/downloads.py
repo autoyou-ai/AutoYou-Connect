@@ -10,6 +10,7 @@ import zipfile
 
 import release
 
+NOTES = Path(__file__).resolve().parents[1] / "docs/releases"
 RECORDS = "Build-verification.zip"
 CHECKSUMS = "SHA256SUMS"
 RECORD_TYPES = (".receipt.json", ".sha256", ".sbom.json")
@@ -45,6 +46,7 @@ def packages(directory: Path) -> list[Package]:
     for target, (system, arch) in release.TARGETS.items():
         assets = {a["name"] for a in receipts[target]["assets"] if not a["name"].endswith(RECORD_TYPES)}
         chip = "Intel or AMD" if arch == "x64" else "Arm64"
+        signed = receipts[target].get("qualification", {}).get("signed") is True
         if system == "windows":
             os = "Windows"
             kinds = [(".exe", "Setup EXE (unsigned)"), (".zip", "Portable ZIP with CLI (unsigned)")]
@@ -60,9 +62,12 @@ def packages(directory: Path) -> list[Package]:
             if len(matches) != 1:
                 raise ValueError(f"Expected one {suffix} for {target}")
             name = matches[0]
-            if (system == "windows" and "UNOFFICIAL-UNSIGNED" not in name
-                    or system == "macos" and index < 2 and "UNOFFICIAL-ADHOC" not in name):
-                raise ValueError("Review download signing labels before publication")
+            if system == "windows" or system == "macos" and index < 2:
+                marker = "UNOFFICIAL-UNSIGNED" if system == "windows" else "UNOFFICIAL-ADHOC"
+                if signed == (marker in name):
+                    raise ValueError("Review download signing labels before publication")
+                if signed:
+                    kind = kind.split(" (")[0] + (" (signed)" if system == "windows" else " (notarized)")
             result.append(Package(name, os, chip, kind, index == 0))
             assets.remove(name)
         if assets:
@@ -114,10 +119,24 @@ def verification_archive(directory: Path, inventory: Path, output: Path) -> Path
     return bundle
 
 
+def whats_new(tag: str) -> str:
+    """Each version brings its own news, so an old list can't ship again."""
+    path = NOTES / f"{tag.removeprefix('v')}.md"
+    if not path.is_file():
+        raise ValueError(f"Write what changed in docs/releases/{path.name} before publishing {tag}")
+    news = path.read_text(encoding="utf-8").partition("## What's new\n")[2].partition("\n## ")[0].strip()
+    if not news:
+        raise ValueError(f"docs/releases/{path.name} needs a What's new section")
+    return news
+
+
 def release_notes(directory: Path, repository: str, tag: str) -> str:
     rows = []
     base = f"https://github.com/{repository}/releases/download/{tag}/"
-    for item in packages(directory):
+    items = packages(directory)
+    windows = "Check the publisher before installing." if all("unsigned" not in item.kind for item in items if item.system == "Windows") else "The installer is unsigned."
+    mac = "The app is notarized." if all("ad-hoc" not in item.kind for item in items if item.system == "Mac") else "The app is ad-hoc signed without Apple notarization."
+    for item in items:
         if item.primary:
             label = item.kind.split(" (")[0]
             size = (directory / item.name).stat().st_size / 1_000_000
@@ -129,9 +148,9 @@ def release_notes(directory: Path, repository: str, tag: str) -> str:
 | --- | --- | --- |
 {table}
 
-**Windows** - Check System > About. Most PCs use Intel or AMD. The installer is unsigned and uses WebView2.
+**Windows** - Check System > About. Most PCs use Intel or AMD. The app uses WebView2. {windows}
 
-**Mac** - Check About This Mac. M-series chips use Apple silicon. Drag Connect into Applications. The app is ad-hoc signed without Apple notarization.
+**Mac** - Check About This Mac. M-series chips use Apple silicon. Drag Connect into Applications. {mac}
 
 **Ubuntu and WSL2** - Run `dpkg --print-architecture`. Choose Intel or AMD for `amd64` and Arm64 for `arm64`. Install with `sudo apt install ./filename.deb` using the downloaded filename. Built on Ubuntu 24.04. WSL2 needs WSLg to show the window.
 
@@ -139,9 +158,7 @@ Windows and macOS may warn you or block installation. Keep system protections en
 
 ## What's new
 
-- **Check your authenticator.** Choose **Set up authenticator** where you set your password. Scan the QR code and enter a fresh code. Look for **On and verified** after saving. Keep the setup key private.
-- **Finish Auto Pair in order.** Paste the first reply to unlock the second text. Choose **Start over** to discard a pending exchange.
-- **Bring your own call servers.** Under **Settings > Calls**, choose **Import JSON**. Paste a list or choose a file, review the addresses and choose **Save list**. Replace the list when the credentials expire.
+{whats_new(tag)}
 
 [Walk through your first connection](https://autoyou-ai.github.io/AutoYou-Connect/#how) or [try the desktop preview](https://autoyou-ai.github.io/AutoYou-Connect/#desktop).
 

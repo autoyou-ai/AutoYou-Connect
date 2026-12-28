@@ -4,7 +4,9 @@
 
 1. **AutoYou server from the browser, with nothing to install on the computer** (the **Server**, **Chat and files** and **Web pages** tabs):
    - Connects directly from Chrome's side panel or full tab to **AutoYou-Server** using `/otp` invites (both Normal plaintext and Secure / Secure Professional PBKDF2-SHA256 + AES-128-CBC Fernet decryption via WebCrypto) or server URLs.
-   - Implements the full `DataChannelManager` protocol over WebRTC SCTP (`chunk` + `chunk_ack` sliding window, SHA-256 verification), chat, voice/video call control, `/_autoyou/chat-files/v1` bidirectional file transfers, and HTTP-via-SCTP remote web fetching.
+   - Requires HTTPS except on loopback and refuses redirects during sign-in.
+   - Supports chat, individually acknowledged message chunks, SHA-256 checks,
+     file transfers up to 128 MiB and text page previews over WebRTC.
 2. **AutoYou Connect on this computer** (the **This computer** tab):
    - Pairs with a local `autoyou-connect` desktop or CLI node (`http://127.0.0.1:7766/#token=…`) and can route Chrome's traffic through a shared Connect internet proxy with one click via `chrome.proxy`.
 3. **Wire crate WASM compatibility:**

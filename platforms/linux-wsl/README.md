@@ -49,9 +49,9 @@ The [desktop sharing guide](../../docs/NATIVE_DESKTOP.md) can host from a native
 
 Keep the standalone Connect source and Cargo build output on WSL's native Linux
 filesystem, for example `~/projects/AutoYou-Connect`, instead of `/mnt/c`.
-The monorepo's `scripts/export_source.py --output <new-directory>` exports only
-committed Connect sources; it does not include uncommitted fixes or parent Git
-history. Preserve `Cargo.lock` and `vendor/dimpl`.
+Run `python3 scripts/export_source.py --output <new-directory>` to export
+committed Connect sources without Git history. Preserve `Cargo.lock` and
+`vendor/dimpl`.
 
 From the Connect root in Ubuntu:
 

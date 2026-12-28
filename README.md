@@ -14,14 +14,11 @@ answer questions about the rules. You choose what to share.
 
 Pick **one installer** on each computer. Different systems can connect to each other.
 
-| Computer | Download |
-| --- | --- |
-| Windows | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.5/AutoYou-Connect-81.9.5-Windows-x64-UNOFFICIAL-UNSIGNED-setup.exe) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.5/AutoYou-Connect-81.9.5-Windows-arm64-UNOFFICIAL-UNSIGNED-setup.exe) |
-| Mac | [Apple silicon](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.5/AutoYou-Connect-81.9.5-macOS-arm64-UNOFFICIAL-ADHOC.dmg) / [Intel](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.5/AutoYou-Connect-81.9.5-macOS-x86_64-UNOFFICIAL-ADHOC.dmg) |
-| Ubuntu, Mint or WSL2 | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.5/AutoYou-Connect-81.9.5-Ubuntu-x86_64.deb) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.5/AutoYou-Connect-81.9.5-Ubuntu-arm64.deb) |
+[Choose an installer on the latest release page](https://github.com/autoyou-ai/AutoYou-Connect/releases/latest). Use the Windows setup EXE, the Mac DMG or the Ubuntu DEB for your processor. WSL2 uses the Ubuntu package.
 
-Windows builds are unsigned. Mac builds are ad-hoc signed and have no Apple
-notarization. Your computer may warn you or block installation.
+Check the signing details on the release page. Windows may warn you about
+an unsigned installer. Mac builds marked ad-hoc have no Apple notarization.
+Keep your system protections enabled.
 
 <details>
 <summary>Which one do I need? How do I install it?</summary>
@@ -30,15 +27,14 @@ notarization. Your computer may warn you or block installation.
   an x64 processor, or Arm for ARM64. Run the setup EXE. The app uses WebView2.
 - **Mac** - Open About This Mac. An M-series chip means Apple silicon.
   Open the DMG and drag AutoYou Connect into Applications.
-- **Ubuntu** - Run `dpkg --print-architecture`. Choose Intel or AMD for
+- **Ubuntu 24.04 or newer** - Run `dpkg --print-architecture`. Choose Intel or AMD for
   `amd64` and Arm for `arm64`. From the download folder, run
   `sudo apt install ./filename.deb`, replacing `filename.deb` with your file.
-  The packages are built on Ubuntu 24.04. The Intel or AMD package also
-  works on Linux Mint 22.3 Cinnamon.
+  The packages are built on Ubuntu 24.04.
 - **WSL2** - Use the Ubuntu package inside Ubuntu. WSLg displays the app.
   To run it on the Windows side, choose the Windows installer instead.
 
-[Release notes and SHA-256 checksums](https://github.com/autoyou-ai/AutoYou-Connect/releases/tag/v81.9.5)
+[Release notes and SHA-256 checksums](https://github.com/autoyou-ai/AutoYou-Connect/releases/latest)
 
 </details>
 
@@ -240,16 +236,17 @@ on the internet. Stop the host and the app goes offline for your friend.
 If you run Docker, you can [host a space](platforms/docker/README.md) or
 [run your own invite relay](platforms/docker/relay/README.md).
 
-**Peer Link** is a separate way to pair. It uses its own key and can open
-all your shared web apps and use internet sharing if enabled. The regular
-invite password and per-device permissions do not apply to Peer Link.
-Use a regular invite for the steps above.
+**Peer Link** uses its own key. Accepting a link leaves your own key
+unchanged. To share web apps or internet access, open **Devices** and
+enable those permissions for the current connection. They expire when
+the connection closes. Use a regular invite to save device permissions.
 
 </details>
 
 ## From the terminal
 
-With Rust installed, run `cargo build --release --locked -p autoyou-connect-cli`
+Install Rust 1.91 or newer. On Ubuntu also run
+`sudo apt-get install build-essential pkg-config libdbus-1-dev`. Then run `cargo build --release --locked -p autoyou-connect-cli`
 in the source folder to build the CLI. With `target/release` on your path,
 share the same game with one command.
 

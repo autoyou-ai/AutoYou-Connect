@@ -12,7 +12,7 @@
 //!   and strict remote endpoint key pinning in the TLS 1.3 handshake itself;
 //! * **RFC 5705 TLS session exporter** (`EXPORTER-AutoYou-session-v1` /
 //!   `autoyou/admission/1`), byte-identical to `autoyou-connect-iroh` and
-//!   `AutoYou-Server-Iroh`;
+//!   `the server transport`;
 //! * **One `AYIR` frame per unidirectional QUIC stream**, prioritized by lane
 //!   (`16 - lane.priority()`), realtime deadlines enforced with
 //!   [`MEDIA_EXPIRED_CODE`] stream resets, and end-to-end bounded inbound
@@ -478,9 +478,15 @@ impl NoqTransport {
         let endpoint = self.endpoint.clone();
         let local_id = self.local_id;
         tokio::spawn(async move {
+            let handshakes = Arc::new(tokio::sync::Semaphore::new(64));
             while let Some(incoming) = endpoint.accept().await {
+                let Ok(permit) = handshakes.clone().try_acquire_owned() else {
+                    incoming.refuse();
+                    continue;
+                };
                 let tx = tx.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let remote_addr = incoming.remote_address();
                     let connecting = match incoming.accept() {
                         Ok(c) => c,

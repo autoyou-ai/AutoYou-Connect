@@ -119,8 +119,11 @@ async fn autopair_tier_a_cpace_totp_and_tier_b_pake_switch_over_dtls13() {
     assert_dtls13_bidirectional(&cli, &mut incoming, "autopair-cpace-totp").await;
 
     // Replay of the exact same TOTP code must be rejected!
-    let (replay_hello, _) = AutoPairClient::start_hello(pw, Some(&code1), None).unwrap();
-    assert!(host.handle_command("manual:replay", &replay_hello, "auto_pair", false).await.is_err());
+    let (replay_hello, hs) = AutoPairClient::start_hello(pw, Some(&code1), None).unwrap();
+    let reply = host.handle_command("manual:replay", &replay_hello, "auto_pair", false).await.unwrap();
+    let (sealed, _) = AutoPairClient::finish_hello_and_build_offer(&reply, &hs, pw, &RtcPeerConfig::loopback()).await.unwrap();
+    assert!(host.handle_command("manual:replay", &sealed, "auto_pair", false).await.is_err());
+    assert!(host.handle_command("manual:replay", &sealed, "auto_pair", false).await.is_err());
 
     // Audit Finding #6 verification: switch host to Secure (no TOTP), start a Tier A hello that is abandoned,
     // then send a Tier B PAKE1 request from the SAME sender_key — must clear stale CPace & succeed!

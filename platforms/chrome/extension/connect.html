@@ -57,21 +57,12 @@
 <main class="panel hidden" id="view-chat">
   <div class="call-bar">
     <span id="peer-label" class="muted">Not connected</span>
-    <div class="row-actions">
-      <button id="btn-voice" class="btn sm" type="button" disabled>Voice</button>
-      <button id="btn-video" class="btn sm" type="button" disabled>Video</button>
-      <button id="btn-hangup" class="btn danger sm hidden" type="button">Hang up</button>
-    </div>
-  </div>
-  <div id="call-media" class="call-media hidden">
-    <video id="remote-video" autoplay playsinline></video>
-    <video id="local-video" autoplay playsinline muted></video>
   </div>
   <div id="messages" class="messages" role="log" aria-live="polite"></div>
   <form id="chat-form" class="composer">
     <label class="btn sm file-btn" title="Send a file, photo or video">
       Attach
-      <input id="file-input" type="file" multiple hidden>
+      <input id="file-input" type="file" multiple class="visually-hidden">
     </label>
     <input id="chat-input" type="text" placeholder="Write a message…" autocomplete="off">
     <button class="btn primary sm" type="submit">Send</button>

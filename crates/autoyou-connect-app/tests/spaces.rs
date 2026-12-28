@@ -73,6 +73,26 @@ async fn a_hosted_space_chats_together_and_stays_connected() {
     until("host sees two members", || host.my_members().len() == 3).await;
     until("ana sees the member list", || ana.state()["spaces"][0]["members"].as_array().map(Vec::len) == Some(3)).await;
 
+    for (device, name) in [(&ana, "Ana"), (&ben, "Ben")] {
+        dispatch(&host, "rename-peer", &json!({"id":device.node.endpoint_id(),"name":name})).await.unwrap();
+    }
+    until("limited presence", || {
+        ana.state()["spaces"][0]["members"].as_array().is_some_and(|members| members.iter().all(|m| m.get("id").is_none()))
+    })
+    .await;
+    let readers: Vec<_> = (0..4)
+        .map(|_| {
+            let host = host.clone();
+            tokio::task::spawn_blocking(move || {
+                for _ in 0..24 {
+                    let _ = host.state();
+                }
+            })
+        })
+        .collect();
+    for reader in readers {
+        tokio::time::timeout(Duration::from_secs(5), reader).await.unwrap().unwrap();
+    }
     // A member's message reaches the host and the other member, named.
     ana.chat(&host_id, "hello space").await.unwrap();
     until("ben gets ana's message", || has_message(&ben, &host_id, "hello space", "Ana")).await;
@@ -82,7 +102,9 @@ async fn a_hosted_space_chats_together_and_stays_connected() {
     until("ben gets the host's message", || has_message(&ben, &host_id, "welcome both", "Studio")).await;
 
     // A rename reaches the space.
-    dispatch(&ben, "rename", &json!({"name": "Ben K"})).await.unwrap();
+    dispatch(&ben, "rename", &json!({"name": "Ana"})).await.unwrap();
+    assert!(dispatch(&host, "rename-peer", &json!({"id":ben.node.endpoint_id(),"name":"Ana"})).await.is_err());
+    dispatch(&host, "rename-peer", &json!({"id":ben.node.endpoint_id(),"name":"Ben K"})).await.unwrap();
     until("host sees the new name", || host.my_members().iter().any(|m| m["name"] == "Ben K")).await;
 
     // Dropped connections come back by themselves.
@@ -229,7 +251,11 @@ async fn authenticator_requires_proof_and_rotation_is_atomic() {
     let reused =
         dispatch(&restarted, "autopair-client-hello", &json!({"password":"test profile password","code":fresh})).await.unwrap();
     let request = json!({"command":reused["command"],"sender":"test-peer"});
-    assert!(dispatch(&restarted, "autopair-host-handle", &request).await.is_err());
+    let first = dispatch(&restarted, "autopair-host-handle", &request).await.unwrap();
+    let offer = dispatch(&restarted, "autopair-client-offer", &json!({"hello_answer":first["reply"]})).await.unwrap();
+    assert!(
+        dispatch(&restarted, "autopair-host-handle", &json!({"command":offer["command"],"sender":"test-peer"})).await.is_err()
+    );
     // Check the other direction too. Use a fresh test record to avoid waiting for the clock.
     restarted
         .node
@@ -244,7 +270,11 @@ async fn authenticator_requires_proof_and_rotation_is_atomic() {
         .await
         .unwrap();
     let request = json!({"command":hello["command"],"sender":"test-peer"});
-    dispatch(&restarted, "autopair-host-handle", &request).await.unwrap();
+    let first = dispatch(&restarted, "autopair-host-handle", &request).await.unwrap();
+    let offer = dispatch(&restarted, "autopair-client-offer", &json!({"hello_answer":first["reply"]})).await.unwrap();
+    dispatch(&restarted, "autopair-host-handle", &json!({"command":offer["command"],"sender":"test-peer"})).await.unwrap();
+    assert!(!std::fs::read_to_string(dir.join("pairing.json")).unwrap().contains("test profile password"));
+    assert_eq!(autoyou_connect_app::pairing_manager::PairingSettings::load(&dir).host_password, "test profile password");
     assert!(dispatch(&restarted, "authenticator-check", &json!({"code":from_pair})).await.is_err());
     restarted.node.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
@@ -321,4 +351,40 @@ async fn imported_servers_stay_in_the_current_profile() {
     assert!(for_profile(Some(&dir)).unwrap().is_none());
     app.node.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_profile_owner_accepts_live_cli_changes() {
+    let dir = root("local-owner");
+    let host = engine(&dir, "Host").await;
+    let config = IrohConfig { mode: NetworkMode::Loopback, ..IrohConfig::default() };
+    assert!(
+        autoyou_connect_app::start(
+            Some(dir.clone()),
+            Some(config),
+            Platform { shell: "test", calls_in_browser: false, os: "test" },
+            true
+        )
+        .await
+        .is_err()
+    );
+    let request = autoyou_connect_app::profile::request;
+    let guest_dir = root("local-guest");
+    let guest = engine(&guest_dir, "Guest").await;
+    let invite = dispatch(&host, "invite", &json!({})).await.unwrap();
+    dispatch(&guest, "join", &json!({"link":invite["link"]})).await.unwrap();
+    until("guest is live", || !host.state()["visitors"].as_array().unwrap().is_empty()).await;
+    let result = request(Some(&dir), "revoke", &json!({"id":guest.node.endpoint_id()})).await.unwrap().unwrap();
+    assert_eq!(result["removed"], true);
+    until("revoke reached running host", || host.state()["visitors"].as_array().unwrap().is_empty()).await;
+    request(Some(&dir), "role", &json!({"role":"client"})).await.unwrap().unwrap();
+    assert_eq!(host.state()["role"], "client");
+    guest.node.shutdown().await;
+    host.node.shutdown().await;
+    assert!(request(Some(&dir), "role", &json!({})).await.unwrap().is_none());
+    let restarted = engine(&dir, "Host").await;
+    assert!(restarted.node.host().peers().is_empty());
+    restarted.node.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(guest_dir);
 }

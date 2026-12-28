@@ -46,7 +46,10 @@ Build the Rust desktop executable first, then package and verify the unsigned
 Store upload candidate:
 
 ```powershell
-cargo build --manifest-path Cargo.toml --release -p autoyou-connect-desktop --features tauri/custom-protocol
+$IdentityName = Read-Host "Store identity name"
+$Publisher = Read-Host "Store publisher"
+$PublisherDisplayName = Read-Host "Store display name"
+cargo build --manifest-path Cargo.toml --release --locked -p autoyou-connect-desktop --features tauri/custom-protocol
 powershell -NoProfile -ExecutionPolicy Bypass -File platforms\windows\package-msix.ps1 -IdentityName $IdentityName -Publisher $Publisher -PublisherDisplayName $PublisherDisplayName
 ```
 
@@ -57,10 +60,7 @@ after certification. The package declares the WebView2 external dependency;
 devices with WebView2 already installed can run the app without a separate
 runtime download.
 
-The [AutoYou Connect Store listing](https://partner.microsoft.com/en-us/dashboard/products/9PFX2JVXSH0X/overview)
-is separate from AutoYou. Each update must use a higher package version and
-pass Partner Center certification. Local packaging verification does not
-establish certification or publication.
+Each Store update must use a higher package version and pass certification.
 
 ## Notes
 

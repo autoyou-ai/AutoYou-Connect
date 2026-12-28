@@ -74,6 +74,12 @@ fn session(body: &Value) -> Result<u64, ApiError> {
 
 /// Run one UI command.
 pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Result<Value, ApiError> {
+    // The combined networking and pairing future is large. Keep it off the
+    // caller's stack, including on mobile and small Tokio worker stacks.
+    Box::pin(dispatch_inner(engine, command, body)).await
+}
+
+async fn dispatch_inner(engine: &Arc<Engine>, command: &str, body: &Value) -> Result<Value, ApiError> {
     let node = &engine.node;
     match command {
         "state" => Ok(engine.state()),
@@ -144,6 +150,10 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
             engine.announce_name();
             Ok(json!({}))
         }
+        "cancel-invites" => {
+            node.host().cancel_invitations();
+            Ok(json!({}))
+        }
         "invite" => {
             if !engine.settings().accepts_incoming() {
                 return Err(ApiError::invalid(NEEDS_HOST_ROLE));
@@ -180,7 +190,7 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
         "share" => {
             let spec = node.share(&text(body, "name"), &text(body, "target"))?;
             engine.notify_peer_shared_apps();
-            Ok(json!({"name": spec.name}))
+            Ok(json!({"name": spec.name, "target":spec.target}))
         }
         "unshare" => {
             let removed = node.unshare(&text(body, "name"))?;
@@ -242,9 +252,14 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
         "revoke" => {
             let id = text(body, "id");
             engine.library.remove_access(Some(&id))?;
+            if let Some((_, peer)) = node.host().peers().into_iter().find(|(peer, _)| peer == &id) {
+                engine.pap.record_peer_binding(&id, peer.name.as_deref().unwrap_or("Device"), "connect", vec![]);
+            }
+            engine.pap.revoke_peer(&id);
             engine.close_visitor(&id);
             Ok(json!({"removed": node.host().revoke(&id)?}))
         }
+        "rename-peer" => engine.rename_member(&text(body, "id"), &text(body, "name")).map(|_| json!({})),
         "permissions" => {
             let wanted: Vec<String> = body
                 .get("permissions")
@@ -255,7 +270,9 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
                 wanted.into_iter().filter(|s| scope::CONNECT_ALL.contains(&s.as_str()) && s != scope::PEER).collect();
             scopes.push(scope::PEER.into());
             let id = text(body, "id");
-            if id.is_empty() {
+            if let Some(num) = body.get("pairing_session").and_then(Value::as_u64) {
+                engine.set_pairing_permissions(&id, num, scopes)?;
+            } else if id.is_empty() {
                 node.host().set_default_scopes(&scopes)?;
             } else {
                 if !scopes.iter().any(|s| s == scope::PAP) {
@@ -402,6 +419,9 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
             let res = engine.pairing.peer_link_complete(&ans).await?;
             engine.attach_paired_client_session(res, "peer-link://direct".into()).await
         }
+        "local-pair-decide" => Ok(
+            json!({"decided":engine.pairing.decide_local(&text(body,"id"),body["approve"]==true && engine.settings().accepts_incoming())}),
+        ),
         "local-pair-host" => {
             let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(true);
             if enabled && !engine.settings().accepts_incoming() {
@@ -727,6 +747,10 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
         "pap-audit-log" => {
             let limit = body.get("limit").and_then(Value::as_u64).unwrap_or(60) as usize;
             Ok(json!({"events": engine.pap.audit_log(limit)}))
+        }
+        "pap-reapprove-peer" => {
+            engine.pap.reapprove(&text(body, "peer_id"))?;
+            Ok(json!({}))
         }
         "pap-revoke-peer" => {
             engine.library.remove_access(Some(&text(body, "peer_id")))?;

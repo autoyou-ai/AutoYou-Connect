@@ -3,14 +3,15 @@
 //
 // AutoYou Connect Chrome MV3 client: native browser WebRTC SCTP DataChannelManager
 // (chunk/ACK, Fernet PBKDF2 /otp decrypt, /_autoyou/chat-files/v1 bidirectional
-// files, voice/video calls, and HTTP-via-SCTP remote web proxy) + local Rust
+// files, and HTTP-via-SCTP remote web proxy) + local Rust
 // Connect daemon companion.
 
 'use strict';
 (() => {
-  const CHUNK_LIMIT = 4096;
+  const CHUNK_LIMIT = 1024;
+  const MAX_REPLY = 128 * 1024 * 1024;
   const FILE_CHUNK = 256 * 1024;
-  let state = { pc: null, dc: null, sessionId: null, serverName: '', url: '', ackWaiters: new Map(), httpWaiters: new Map(), reassembly: new Map(), callStream: null };
+  let state = { pc: null, dc: null, sessionId: null, serverName: '', url: '', ackWaiters: new Map(), httpWaiters: new Map(), reassembly: new Map() };
 
   const $ = (id) => document.getElementById(id);
 
@@ -92,6 +93,16 @@
     return new TextDecoder().decode(plain);
   }
 
+  function secureServer(raw) {
+    const server = new URL(raw);
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(server.hostname);
+    if (server.username || server.password || server.search || server.hash ||
+        (server.protocol !== 'https:' && !(local && server.protocol === 'http:'))) {
+      throw plainError('Use HTTPS for a server on another computer.');
+    }
+    return server.href.replace(/\/+$/, '');
+  }
+
   async function resolveCredentials(raw, password, code) {
     let body = raw.trim();
     if (body.startsWith('/otp')) body = body.slice(4).trim().replace(/\\n/g, '\n').trim();
@@ -153,7 +164,35 @@
     return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   }
 
+  function timedReply(map, id, ms, transmit) {
+    return new Promise((resolve, reject) => {
+      const done = (result, error) => {
+        clearTimeout(timer);
+        map.delete(id);
+        if (error) reject(error); else resolve(result);
+      };
+      const timer = setTimeout(() => done(null, plainError('Your AutoYou server stopped answering. Check your connection and try again.')), ms);
+      map.set(id, done);
+      try { Promise.resolve(transmit()).catch(error => done(null, error)); }
+      catch (error) { done(null, error); }
+    });
+  }
+
+  function resetChannel() {
+    const failure = plainError('You are not connected to your AutoYou server.');
+    for (const map of [state.ackWaiters, state.httpWaiters]) {
+      for (const done of map.values()) done(null, failure);
+    }
+    state.reassembly.clear();
+    const pc = state.pc;
+    state.pc = null;
+    state.dc = null;
+    pc?.close();
+    setConnectedUi(false);
+  }
+
   async function sendEnvelope(type, payload, customId = null) {
+    const channel = state.dc;
     if (!state.dc || state.dc.readyState !== 'open') throw plainError('You are not connected to your AutoYou server. Open the Server tab and connect first.', 'SCTP channel is not open.');
     const msg = {
       header: { message_id: customId || nextId(), message_type: type, timestamp: Date.now() / 1000, session_id: state.sessionId, user_id: 'autoyou_chrome' },
@@ -165,6 +204,7 @@
       state.dc.send(json);
       return;
     }
+    if (bytes.length > MAX_REPLY) throw plainError('The message was too large.');
     const checksum = await sha256Hex(bytes);
     const chunkSize = 2400;
     const totalChunks = Math.ceil(bytes.length / chunkSize);
@@ -172,16 +212,12 @@
     for (let i = 0; i < totalChunks; i++) {
       const slice = bytes.slice(i * chunkSize, (i + 1) * chunkSize);
       const key = `${chunkId}:${i}`;
-      const ackPromise = new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { state.ackWaiters.delete(key); reject(plainError('Your AutoYou server stopped answering. Check your connection and try again.', 'Chunk ACK timeout')); }, 8000);
-        state.ackWaiters.set(key, () => { clearTimeout(timer); resolve(); });
-      });
-      state.dc.send(JSON.stringify({
+      if (channel !== state.dc) throw plainError('The connection changed. Try again.');
+      await timedReply(state.ackWaiters, key, 8000, () => channel.send(JSON.stringify({
         header: { message_id: nextId('f'), message_type: 'chunk', timestamp: Date.now() / 1000, session_id: state.sessionId, user_id: 'autoyou_chrome' },
         payload: { original_message_id: msg.header.message_id, original_message_type: type, chunk_data_b64: b64Encode(slice) },
         chunk_info: { chunk_id: chunkId, total_chunks: totalChunks, chunk_index: i, chunk_size: slice.length, total_size: bytes.length, checksum },
-      }));
-      await ackPromise;
+      })));
     }
   }
 
@@ -192,20 +228,49 @@
     const type = msg?.header?.message_type;
     if (type === 'chunk' && msg.chunk_info) {
       const ci = msg.chunk_info;
-      sendEnvelope('chunk_ack', { chunk_id: ci.chunk_id, chunk_index: ci.chunk_index, total_chunks: ci.total_chunks, checksum: ci.checksum, original_message_id: msg.payload?.original_message_id }).catch(() => {});
-      let entry = state.reassembly.get(ci.chunk_id);
-      if (!entry) { entry = { total: ci.total_chunks, parts: new Map(), checksum: ci.checksum }; state.reassembly.set(ci.chunk_id, entry); }
-      entry.parts.set(ci.chunk_index, b64Decode(msg.payload.chunk_data_b64));
+      const id = ci.chunk_id;
+      if (!id || typeof id !== 'string' || id.length > 256 ||
+          !Number.isSafeInteger(ci.total_chunks) || ci.total_chunks < 1 || ci.total_chunks > 262144 ||
+          !Number.isSafeInteger(ci.chunk_index) || ci.chunk_index < 0 || ci.chunk_index >= ci.total_chunks ||
+          !Number.isSafeInteger(ci.total_size) || ci.total_size < 1 || ci.total_size > MAX_REPLY ||
+          !/^[0-9a-f]{64}$/i.test(ci.checksum) || typeof msg.payload?.chunk_data_b64 !== 'string' ||
+          msg.payload.chunk_data_b64.length > 65536) return;
+      let part;
+      try { part = b64Decode(msg.payload.chunk_data_b64); } catch { return; }
+      if (!part.length || part.length !== ci.chunk_size) return;
+      const now = Date.now();
+      let reserved = 0;
+      for (const [key, active] of state.reassembly) {
+        if (now - active.last > 60000) state.reassembly.delete(key);
+        else reserved += active.size;
+      }
+      let entry = state.reassembly.get(id);
+      if (!entry) {
+        if (state.reassembly.size >= 32 || reserved + ci.total_size > MAX_REPLY) return;
+        entry = { total: ci.total_chunks, parts: new Map(), checksum: ci.checksum, size: ci.total_size, bytes: 0 };
+        state.reassembly.set(id, entry);
+      }
+      if (entry.total !== ci.total_chunks || entry.size !== ci.total_size || entry.checksum !== ci.checksum) return;
+      entry.last = now;
+      if (!entry.parts.has(ci.chunk_index)) {
+        if (entry.bytes + part.length > entry.size) return;
+        entry.parts.set(ci.chunk_index, part);
+        entry.bytes += part.length;
+      }
+      const ack = () => sendEnvelope('chunk_ack', { chunk_id: id, chunk_index: ci.chunk_index, total_chunks: ci.total_chunks, checksum: ci.checksum, original_message_id: msg.payload.original_message_id }).catch(() => {});
       if (entry.parts.size === entry.total) {
         state.reassembly.delete(ci.chunk_id);
-        const totalLen = [...entry.parts.values()].reduce((a, b) => a + b.length, 0);
+        if (entry.bytes !== entry.size) return;
+        const totalLen = entry.size;
         const full = new Uint8Array(totalLen);
         let offset = 0;
         for (let i = 0; i < entry.total; i++) { const part = entry.parts.get(i); full.set(part, offset); offset += part.length; }
-        if ((await sha256Hex(full)) === entry.checksum.toLowerCase()) {
+        const channel = state.dc;
+        if ((await sha256Hex(full)) === entry.checksum.toLowerCase() && state.dc === channel) {
+          await ack();
           await onInboundMessage(new TextDecoder().decode(full));
         }
-      }
+      } else await ack();
       return;
     }
     if (type === 'chunk_ack') {
@@ -248,17 +313,12 @@
 
   async function sctpHttp(method, url, body = null) {
     const rid = nextId('cf');
-    const wait = new Promise((resolve, reject) => {
-      const t = setTimeout(() => { state.httpWaiters.delete(rid); reject(plainError('Your AutoYou server took too long to answer. Try again.', 'SCTP HTTP timeout')); }, 45000);
-      state.httpWaiters.set(rid, (resp) => { clearTimeout(t); resolve(resp); });
-    });
-    await sendEnvelope('http_request', {
+    const resp = await timedReply(state.httpWaiters, rid, 900000, () => sendEnvelope('http_request', {
       request_id: rid, method, url,
       headers: body ? { 'Content-Type': 'application/json' } : {},
       body: body ? JSON.stringify(body) : null,
       compressed: false,
-    }, rid);
-    const resp = await wait;
+    }, rid));
     resp.body = await bodyText(resp);
     return resp;
   }
@@ -270,7 +330,20 @@
     const bytes = b64Decode(resp.body);
     if (!resp.compressed) return new TextDecoder().decode(bytes);
     const format = bytes[0] === 0x1f && bytes[1] === 0x8b ? 'gzip' : 'deflate';
-    return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format))).text();
+    const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format)).getReader();
+    const parts = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_REPLY) {
+        await reader.cancel();
+        throw plainError('The reply was too large to open.');
+      }
+      parts.push(value);
+    }
+    return new Blob(parts).text();
   }
 
   async function chatFile(action, body, failed) {
@@ -282,36 +355,43 @@
 
   async function pullAttachment(att) {
     const { id, token } = att.file_ref;
+    const size = Number(att.size_bytes ?? att.file_ref.size);
+    if (!/^[0-9a-f]{32}$/.test(id) || !/^[0-9a-f]{64}$/.test(token) ||
+        !Number.isSafeInteger(size) || size < 0 || size > MAX_REPLY) throw plainError('Ask for it again.');
     const chunks = [];
     let offset = 0;
-    while (offset < (att.size_bytes || 1)) {
+    while (offset < size) {
       const parsed = await chatFile('read', { id, token, offset }, 'Ask for it again.');
       const bytes = b64Decode(parsed.data || '');
+      if (bytes.length > FILE_CHUNK || bytes.length > size - offset ||
+          (parsed.offset != null && parsed.offset !== offset)) throw plainError('Ask for it again.');
       chunks.push(bytes);
       offset += bytes.length;
       if (parsed.end || !bytes.length) break;
     }
-    if (att.size_bytes && offset !== Number(att.size_bytes)) throw plainError('Ask for it again.', `got ${offset} of ${att.size_bytes} bytes`);
+    if (offset !== size) throw plainError('Ask for it again.', `got ${offset} of ${att.size_bytes} bytes`);
     const blob = new Blob(chunks, { type: att.mimetype || 'application/octet-stream' });
     addBubble(`Received ${att.filename} (${fileSize(offset)})`, false, blob, att.filename);
   }
 
   async function uploadFile(file) {
+    if (file.size > MAX_REPLY) throw plainError('Send files over 128 MB from the desktop app.');
     const buf = new Uint8Array(await file.arrayBuffer());
     const sha = await sha256Hex(buf);
-    const id = (await sha256Hex(`${file.name}-${Date.now()}-${Math.random()}`)).slice(0, 32);
-    const token = await sha256Hex(`tok-${Date.now()}-${Math.random()}`);
+    const id = crypto.randomUUID().replaceAll('-', '');
+    const token = await sha256Hex(crypto.getRandomValues(new Uint8Array(32)));
     const refused = 'Your AutoYou server did not accept it. Try again, or send a smaller file.';
-    await chatFile('begin', { id, token, filename: file.name, mimetype: file.type || 'application/octet-stream', size: buf.length }, refused);
+    await chatFile('begin', { id, token, filename: file.name, mimetype: file.type.split(';')[0] || 'application/octet-stream', size: buf.length }, refused);
     for (let offset = 0; offset < buf.length; offset += FILE_CHUNK) {
       const slice = buf.slice(offset, Math.min(offset + FILE_CHUNK, buf.length));
       await chatFile('append', { id, token, offset, data: b64Encode(slice) }, refused);
     }
     // The server sets `complete` only after its SHA-256 of the file matches ours.
     const verified = (await chatFile('finish', { id, token, sha256: sha }, refused)).complete === true;
+    if (!verified) throw plainError(refused);
     await sendEnvelope('chat', {
       message: `Shared file: ${file.name}`,
-      context: [{ type: 'attachments', attachments: [{ filename: file.name, mimetype: file.type || 'application/octet-stream', size_bytes: buf.length, file_ref: { id, token }, meta: { kind: 'file' } }] }],
+      context: [{ type: 'attachments', attachments: [{ filename: file.name, mimetype: file.type.split(';')[0] || 'application/octet-stream', size_bytes: buf.length, file_ref: { id, token }, meta: { kind: 'file' } }] }],
     });
     addBubble(`Sent ${file.name} (${fileSize(buf.length)}${verified ? ' · Verified' : ''})`, true, file, file.name);
   }
@@ -320,10 +400,11 @@
     $('srv-error').textContent = '';
     $('btn-connect').disabled = true;
     try {
-      const { url, otp } = await resolveCredentials($('srv-input').value, $('srv-password').value, $('srv-code').value);
+      const { url: address, otp } = await resolveCredentials($('srv-input').value, $('srv-password').value, $('srv-code').value);
+      const url = secureServer(address);
       const authHash = await sha256Hex(`${otp}:${$('srv-password').value}`);
       const authRes = await fetch(`${url}/auth`, {
-        method: 'POST',
+        method: 'POST', redirect: 'error', credentials: 'omit',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ hash: authHash, client_display_name: 'Chrome Connect' }),
       });
@@ -332,6 +413,7 @@
       if (!authRes.ok || !authJson.success) {
         throw plainError('Your AutoYou server did not accept the code or password. The code may have expired, so get a new one and try again.', authJson.error || 'Authentication failed.');
       }
+      resetChannel();
       state.sessionId = authJson.session_id || authJson.sessionId;
       state.serverName = authJson.server_name || authJson.serverName || 'AutoYou server';
       if (state.url !== url) {
@@ -344,7 +426,6 @@
 
       const pc = new RTCPeerConnection({ iceServers: authJson.iceServers || [] });
       state.pc = pc;
-      pc.ontrack = (ev) => { $('remote-video').srcObject = ev.streams[0]; $('call-media').classList.remove('hidden'); };
       const dc = pc.createDataChannel('chat');
       state.dc = dc;
       const opened = new Promise((resolve, reject) => {
@@ -352,8 +433,8 @@
         dc.onopen = () => { clearTimeout(t); resolve(); };
         dc.onerror = () => { clearTimeout(t); reject(plainError('The connection to your AutoYou server failed. Try connecting again.', 'SCTP channel error.')); };
       });
-      dc.onmessage = (ev) => onInboundMessage(ev.data);
-      dc.onclose = () => { stopCall(); setConnectedUi(false); };
+      dc.onmessage = (ev) => { if (dc === state.dc) onInboundMessage(ev.data); };
+      dc.onclose = () => { if (dc === state.dc) resetChannel(); };
 
       await pc.setLocalDescription(await pc.createOffer());
       await new Promise((r) => {
@@ -362,7 +443,7 @@
         pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); r(); } };
       });
       const sigRes = await fetch(`${url}/signal/${state.sessionId}`, {
-        method: 'POST',
+        method: 'POST', redirect: 'error', credentials: 'omit',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type: 'offer', sdp: pc.localDescription.sdp, client_display_name: 'Chrome Connect', platform: 'chrome' }),
       });
@@ -383,24 +464,9 @@
     $('status-line').textContent = on ? `Connected · ${state.serverName}` : IDLE_STATUS;
     $('peer-label').textContent = on ? state.serverName : 'Not connected';
     $('btn-disconnect').classList.toggle('hidden', !on);
-    $('btn-voice').disabled = !on;
-    $('btn-video').disabled = !on;
   }
 
-  function stopCall() {
-    state.callStream?.getTracks().forEach((track) => track.stop());
-    state.callStream = null;
-    $('local-video').srcObject = null;
-    $('call-media').classList.add('hidden');
-    $('btn-hangup').classList.add('hidden');
-  }
-
-  $('btn-disconnect').onclick = () => {
-    stopCall();
-    if (state.pc) state.pc.close();
-    state.pc = null; state.dc = null;
-    setConnectedUi(false);
-  };
+  $('btn-disconnect').onclick = resetChannel;
 
   function draftKey(url) {
     const server = new URL(url);
@@ -457,28 +523,6 @@
     }
   };
 
-  async function startCall(video) {
-    if (!state.pc) return;
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video });
-    stopCall(); // A call that is already running gives up its microphone and camera first.
-    state.callStream = stream;
-    $('local-video').srcObject = state.callStream;
-    $('call-media').classList.toggle('hidden', !video);
-    $('btn-hangup').classList.remove('hidden');
-    try {
-      await sendEnvelope('voice_call_control', { event: 'call_state', call_id: nextId('call'), state: 'invite', audio: true, video });
-    } catch (err) {
-      stopCall();
-      throw err;
-    }
-  }
-  $('btn-voice').onclick = () => startCall(false).catch((e) => addBubble(errorText(e, 'Could not start the call. Let Chrome use your microphone, then try again.'), false));
-  $('btn-video').onclick = () => startCall(true).catch((e) => addBubble(errorText(e, 'Could not start the call. Let Chrome use your camera and microphone, then try again.'), false));
-  $('btn-hangup').onclick = () => {
-    stopCall();
-    sendEnvelope('voice_call_control', { event: 'call_state', call_id: nextId('call'), state: 'ended' }).catch(() => {});
-  };
-
   // Daemon companion controls
   chrome.storage?.local.get(['daemonUrl', 'proxyAddr'], (saved) => {
     if (saved?.daemonUrl) $('daemon-url').value = saved.daemonUrl;
@@ -486,12 +530,15 @@
   });
   $('btn-open-daemon').onclick = () => {
     const url = $('daemon-url').value.trim();
-    if (!url.startsWith('http://127.0.0.1:') && !url.startsWith('http://localhost:')) {
+    let local;
+    try { local = new URL(url); } catch {}
+    if (local?.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(local.hostname) ||
+        local.username || local.password || !local.port) {
       $('daemon-status').textContent = 'Paste the whole address that AutoYou Connect shows when it starts. It begins with http://127.0.0.1.';
       return;
     }
     $('daemon-status').textContent = '';
-    chrome.storage?.local.set({ daemonUrl: url });
+    chrome.storage?.local.set({ daemonUrl: local.origin });
     chrome.runtime.sendMessage({ type: 'open-tab', url });
   };
   $('btn-enable-proxy').onclick = () => {

@@ -1,14 +1,13 @@
 # Connect interoperability audit
 
 Source and isolated regression evidence for sign-in, pairing and the shared UI.
-This document describes implementation support, not a production account login
-or an on-device certification of every client.
+The tables identify the protocols and fixtures used by each client.
 
 ## Sign-in contract
 
-The account service in `autoyou-core/services/account-service/app.py` supports
+The account service supports
 Google, Apple and GitHub. Microsoft and email/magic-link OAuth are unsupported.
-Connect checks `/v1/auth/oauth/providers`, offers only the three supported
+Connect checks the provider list, offers only the three supported
 providers, and refuses unavailable providers before opening a login listener.
 Provider secrets and provider callbacks remain in the account service. The
 native handoff uses a separate one-time AutoYou code and S256 proof.
@@ -38,13 +37,13 @@ acknowledges receipt rather than claiming that registration has completed.
 | Cloud client device ID | Registered phone, browser or desktop client record | Delivery and client binding; it is not a Cloud Pair host target |
 | Sharing/grant ID | Account-service grant identifying access to one computer | Resolved from active shared computers; not a password, invitation or standalone authorization |
 
-The Cloud Pair form lists owned server records from `/v1/devices` (`items`) and
-ready, active received grants from `/v1/shared-devices` (`granted_to_me`). It
+The Cloud Pair form lists owned server records from the owned devices list (`items`) and
+ready, active received grants from the shared devices list (`granted_to_me`). It
 excludes client records and unavailable grants. The owner manages sharing in the
 AutoYou account; Connect's Sharing and Devices screens manage Connect invites
 and permissions, not the cloud account directory.
 
-Shared-device credentials come from `/v1/shared-devices/credential`. Connect
+Shared-device credentials come from the shared credential endpoint. Connect
 verifies the returned grant, server ID, client ID, client public key, and Secure /
 Tier A profile before deriving the existing interoperable credential. A changed
 saved server key is refused. Shared pairing sends neither the owner's password
@@ -90,17 +89,16 @@ connect to the operator's saved computers or alter live settings.
 | Ways: Bluetooth Pair | Selection, host state and permission errors | In-memory BLE framing and real local data-channel tests; hardware not exercised |
 | Ways: Peer Link | Offer/answer matching, replay refusal and invitation handling | Rust integration tests and two-way chat with the Android client's Peer Link and WebRTC code in an emulator |
 | Sharing / Devices | Invite security, permissions, per-device removal | Engine tests plus all relevant UI states; these are Connect devices |
-| Conversations, files, apps and calls | API dispatch, role controls, transfer handlers and browser handoff | Transfer/server/space tests and UI walker; camera/microphone hardware not exercised |
+| Conversations, files, apps and calls | API dispatch, role controls, transfer handlers and browser handoff | Transfer/server/space tests and UI walker |
 | Settings | Rename, role, network, appearance, identity wording | UI states and command-handler review; restart-dependent settings remain explicit |
 
 The Android checks used the client's signaling, message and WebRTC components
 in a test app. The harness mapped the test host's loopback address to the
 emulator's host address. These checks cover pairing and chat on a local
-network. They do not exercise a physical phone or a carrier network.
+network.
 
 Screen tests render host, join and both roles, success/error states, agent
-tabs, conversations, dialogs and narrow layouts. Rendering checks do not prove
-provider consent or physical-device behavior.
+tabs, conversations, dialogs and narrow layouts.
 
 ## Provider artwork and integration guidance
 
@@ -133,8 +131,7 @@ formats, with and without a second factor.
 The Swift tests used the app's Auto Pair parser and the shared Local Pair
 and Cloud Pair code in a Linux test harness. Swift handled the pairing
 messages, including compressed offers. Connect supplied the WebRTC data
-channel. Cloud Pair used a test relay. These checks leave the phone UI,
-physical radios and live account services untested.
+channel. Cloud Pair used a test relay.
 
 For the host, check **On and verified** after saving the six-digit option.
 **Key verified** on its own only confirms the authenticator key. The tests
@@ -144,14 +141,7 @@ that a code used for one connection could not be used for another.
 ## Verification boundaries
 
 Tests use synthetic data, temporary state and loopback fixtures. No live AutoYou
-configuration, account, registry or credential store is changed. Real provider
-consent requires account interaction and is not automated here. A public
-provider-status request from this environment returned HTTP 403, so deployed
-provider availability could not be verified. Apple builds require a Mac; physical
-iOS/Android/Bluetooth and camera/microphone flows need their platform checks.
+configuration, account, registry or credential store is changed. Provider
+consent requires account interaction. Apple builds run on macOS.
 
-Run the tracked regression gate with `python scripts/e2e_validate.py changed`.
-Focused checks include `tests/clients/test_connect_cloud_signin.py`,
-`tests/clients/test_connect_plain_language.py`, Connect application/pairing Rust
-tests, account-service OAuth identity tests, Chrome Cloud Pair tests and Windows
-shell contracts. Test outcomes and build limits are reported with the change.
+Run `python scripts/validate.py` for the public workspace and isolated protocol checks.

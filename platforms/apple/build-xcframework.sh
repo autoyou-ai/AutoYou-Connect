@@ -8,25 +8,37 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 out=${1:-"$here/AutoYouConnect"}
 cd "$root"
+fail() { echo "Error: $*" >&2; exit 1; }
+for tool in cargo rustup python3; do command -v "$tool" >/dev/null || fail "Missing tool: $tool"; done
+[ "$(uname -s)" = Darwin ] || fail "Run on macOS with Xcode installed"
+for tool in xcodebuild lipo; do command -v "$tool" >/dev/null || fail "Missing tool: $tool"; done
+installed=$(rustup target list --installed)
+for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin; do
+    echo "$installed" | grep -qx "$target" || fail "Run: rustup target add $target"
+done
+# Follow CARGO_TARGET_DIR and .cargo/config.toml instead of assuming ./target.
+target_dir=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin; do
     cargo build --release --locked -p autoyou-connect-ffi --target "$target"
 done
 cargo build --release --locked -p autoyou-connect-ffi --features bindgen
 generated=$(mktemp -d)
-target/release/autoyou-connect-bindgen target/release/libautoyou_connect_ffi.dylib "$generated"
-headers=$(mktemp -d)
+trap 'rm -rf "$generated"' EXIT
+"$target_dir/release/autoyou-connect-bindgen" "$target_dir/release/libautoyou_connect_ffi.dylib" "$generated"
+headers="$generated/headers"
+mkdir "$headers"
 cp "$generated/autoyou_connect_ffiFFI.h" "$headers/"
 cp "$generated/autoyou_connect_ffiFFI.modulemap" "$headers/module.modulemap"
 lib=libautoyou_connect_ffi.a
-mkdir -p target/ios-sim target/macos
-lipo -create target/aarch64-apple-ios-sim/release/$lib target/x86_64-apple-ios/release/$lib -output target/ios-sim/$lib
-lipo -create target/aarch64-apple-darwin/release/$lib target/x86_64-apple-darwin/release/$lib -output target/macos/$lib
+mkdir -p "$target_dir/ios-sim" "$target_dir/macos"
+lipo -create "$target_dir/aarch64-apple-ios-sim/release/$lib" "$target_dir/x86_64-apple-ios/release/$lib" -output "$target_dir/ios-sim/$lib"
+lipo -create "$target_dir/aarch64-apple-darwin/release/$lib" "$target_dir/x86_64-apple-darwin/release/$lib" -output "$target_dir/macos/$lib"
 rm -rf "$out/AutoYouConnectFFI.xcframework"
 mkdir -p "$out/Sources/AutoYouConnect"
 xcodebuild -create-xcframework \
-    -library target/aarch64-apple-ios/release/$lib -headers "$headers" \
-    -library target/ios-sim/$lib -headers "$headers" \
-    -library target/macos/$lib -headers "$headers" \
+    -library "$target_dir/aarch64-apple-ios/release/$lib" -headers "$headers" \
+    -library "$target_dir/ios-sim/$lib" -headers "$headers" \
+    -library "$target_dir/macos/$lib" -headers "$headers" \
     -output "$out/AutoYouConnectFFI.xcframework"
 cp "$generated/autoyou_connect_ffi.swift" "$out/Sources/AutoYouConnect/"
 cp "$here/Package.swift" "$out/"
@@ -36,4 +48,5 @@ done
 mkdir -p "$out/licenses/dimpl"
 cp "$root/vendor/dimpl/LICENSE-MIT.txt" "$root/vendor/dimpl/LICENSE-APACHE.txt" "$out/licenses/dimpl/"
 cp "$root/docs/launch/dependencies.json" "$out/licenses/dependencies.json"
+cp "$root/licenses/cargo-notices.zip" "$out/licenses/cargo-notices.zip"
 echo "Swift package written to $out"

@@ -281,10 +281,14 @@ async fn signed_ticket_pairs_over_the_link_with_pin_limit_and_anti_replay() {
     assert_eq!(replay.code, "denied");
     assert!(replay.message.contains("already used"));
 
+    let outstanding = invite().await["ticket"].as_str().unwrap().to_string();
     let rev = dispatch(&host, "pap-revoke-peer", &json!({"peer_id": guest_id})).await.unwrap();
     assert_eq!(rev["revoked"], true);
     let changed = dispatch(&host, "pap-set-peer-agents", &json!({"peer_id": guest_id, "allowed_agents": ["page_agent"]})).await;
     assert!(changed.is_err());
+    assert!(redeem(&outstanding, "739201").await.is_err());
+    dispatch(&host, "pap-reapprove-peer", &json!({"peer_id":guest_id})).await.unwrap();
+    assert!(redeem(&outstanding, "739201").await.is_ok());
 
     // The same key signs after a restart, so the fingerprint people compare stays the same.
     let fingerprint = host.state()["pap"]["host_fingerprint"].clone();

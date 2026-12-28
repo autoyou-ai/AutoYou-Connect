@@ -5,6 +5,7 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +31,10 @@ class Downloads(unittest.TestCase):
                     files.append({"name": name + ending})
                     (self.assets / (name + ending)).write_bytes((name + ending).encode())
             (self.assets / (target + ".receipt.json")).write_text(json.dumps({"target": target, "assets": files}))
+        (self.root / "1.2.3.md").write_text("# Example\n\n## What's new\n\n- Synthetic news\n\n## Other\n\nHidden\n")
+        notes = patch.object(downloads, "NOTES", self.root)
+        notes.start()
+        self.addCleanup(notes.stop)
         self.report = self.root / "QUALIFICATION.json"
         self.report.write_bytes(b'{"synthetic":true}\n')
 
@@ -46,6 +51,34 @@ class Downloads(unittest.TestCase):
         (self.assets / "aarch64-apple-darwin.receipt.json").unlink()
         with self.assertRaisesRegex(ValueError, "target"):
             downloads.release_notes(self.assets, "example/project", "v1.2.3")
+
+    def test_signed_labels_require_matching_receipts(self):
+        for receipt in self.assets.glob("*.receipt.json"):
+            record = json.loads(receipt.read_text())
+            if downloads.release.TARGETS[record["target"]][0] == "linux":
+                continue
+            record["qualification"] = {"signed": True}
+            for asset in record["assets"]:
+                old = asset["name"]
+                new = old.replace("UNOFFICIAL-UNSIGNED", "signed").replace("UNOFFICIAL-ADHOC", "signed")
+                if old != new:
+                    (self.assets / old).rename(self.assets / new)
+                    asset["name"] = new
+            receipt.write_text(json.dumps(record))
+        notes = downloads.release_notes(self.assets, "example/project", "v1.2.3")
+        self.assertIn("The app is notarized.", notes)
+        self.assertNotIn("installer is unsigned", notes)
+        receipt = self.assets / "aarch64-apple-darwin.receipt.json"
+        record = json.loads(receipt.read_text())
+        record["qualification"].clear()
+        receipt.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "signing labels"):
+            downloads.packages(self.assets)
+
+    def test_each_version_needs_its_own_news(self):
+        self.assertEqual(downloads.whats_new("v1.2.3"), "- Synthetic news")
+        with self.assertRaisesRegex(ValueError, "1.2.4.md"):
+            downloads.whats_new("v1.2.4")
 
     def test_keep_all_records_but_only_publish_installers_and_sums(self):
         first = downloads.public_files(self.assets, self.root)
@@ -81,14 +114,9 @@ class Downloads(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected public download"):
             downloads.public_files(self.assets, self.root)
 
-    def test_readme_and_landing_page_offer_the_same_six_installers(self):
-        def links(path):
-            text = (ROOT / path).read_text(encoding="utf-8")
-            return re.findall(r'https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v[\w.]+/'
-                              r'AutoYou-Connect-[\w.-]+\.(?:exe|dmg|deb)', text)
-        urls = links("README.md")
-        self.assertEqual(len(set(urls)), 6)
-        self.assertCountEqual(urls, links("site/index.html"))
-        self.assertEqual(len({url.split("/download/")[1].split("/")[0] for url in urls}), 1)
-        for suffix in [".exe", ".dmg", ".deb"]:
-            self.assertEqual(sum(url.endswith(suffix) for url in urls), 2)
+    def test_install_guides_follow_the_live_release(self):
+        for page in ["README.md", "site/index.html"]:
+            text = (ROOT / page).read_text(encoding="utf-8")
+            self.assertIn("https://github.com/autoyou-ai/AutoYou-Connect/releases/latest", text)
+            self.assertNotIn("/releases/download/v", text)
+            self.assertNotIn("Mint 22.3", text)

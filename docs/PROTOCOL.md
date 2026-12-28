@@ -1,7 +1,7 @@
 # AutoYou Connect protocol
 
 Everything below is implemented in `crates/autoyou-connect-wire` and is
-byte-compatible with `AutoYou-Server-Iroh/transport-rust/autoyou-protocol`
+byte-compatible with `the server transport`
 (protocol 1) unless marked **Connect**.
 
 ## 1. The link — **Connect**
@@ -122,20 +122,20 @@ File, image, video, audio, and voice-note transfers open a `Lane::Binary`
 stream (`files` scope) with:
 
 ```json
-{ "kind": "file", "transfer_id": "<id>", "filename": "clip.mp4",
+{ "kind": "file-transfer", "transfer_id": "<id>", "filename": "clip.mp4",
   "mime": "video/mp4", "media_kind": "video", "size": 327680,
   "sha256": "<64-char hex>", "caption": "", "from_id": "…",
   "from_name": "Ana", "space": false, "duration_ms": null }
 ```
 
-The receiver inspects `<transfer_id>.part` (or an already-verified final file),
+The receiver inspects a partial file keyed by the authenticated peer, transfer ID and digest (or an already-verified final file),
 hashes any existing partial prefix on disk, and accepts with
 `Accept({"ok": true, "offset": <resume_bytes>})`. The sender seeks to `offset`,
 streams 64 KiB disk chunks up to 5 GiB without RAM buffering, closes its write
 half (`End`), and reads one newline-delimited JSON receipt
 (`{"ok": true, "verified": true}`) sent by the receiver only after constant-time
 SHA-256 verification and atomic rename from `.part` to final path. Hosted spaces
-fan out verified incoming files to all other online space members.
+fan out verified incoming files to other online members with file access.
 
 ## 6. Full `AutoYou-Server` WebRTC SCTP client & HTTP proxy
 
@@ -148,10 +148,10 @@ In addition to `autoyou/pair/1` answers, `autoyou-connect-app` speaks the live
    `SHA-256("{otp}:{password}")` to `POST /auth` and exchanges WebRTC SDP +
    candidates at `POST/GET /signal/{session_id}` for the ordered `"chat"` SCTP
    DataChannel.
-2. **SCTP framing (`shared/datachannel_manager.py`)**: JSON envelopes > 12 KiB
+2. **SCTP framing (`shared/datachannel_manager.py`)**: JSON envelopes over 1,024 bytes
    split into `chunk` frames (`chunk_id`, `chunk_index`, `total_chunks`,
    `total_size`, full-payload SHA-256 `checksum`, `chunk_data_b64`) with a
-   64-chunk `chunk_ack` sliding window and bounded reassembly pool.
+   bounded `chunk_ack` window. Connect accepts at most 128 MiB per reassembled message and 256 MiB across incomplete messages. Use file transfers for larger content.
 3. **HTTP-via-SCTP secure remote web proxy**: binds a loopback listener
    (`127.0.0.1:<port>`) gated by a per-session random token (`?autoyou_token=`
    exchanged via `303` into an `HttpOnly; SameSite=Lax` cookie, or
@@ -163,7 +163,9 @@ In addition to `autoyou/pair/1` answers, `autoyou-connect-app` speaks the live
 4. **Server file transfers (`/_autoyou/chat-files/v1`)**: uploads use `limits`,
    `begin`, 4x pipelined 256 KiB `append` chunks, and SHA-256 `finish` before
    emitting a `chat` attachment `file_ref`; incoming server `file_ref`
-   attachments are automatically pulled via `read` and SHA-256-verified.
+   attachments are pulled via `read` only when a push has not already delivered the file. The final offset must equal the advertised size. Connect marks a download verified only after matching the supplied SHA-256 digest. Transfer IDs contain 32 lowercase hexadecimal digits and tokens contain 64. Both are wire identifiers. The receiver generates its own storage names.
+5. **Web responses** use the server's `X-AutoYou-Binary-HTTP: 1` header for binary streams. Each session has its own localhost name and cookie namespace. Live responses stream until completion or cancellation.
+6. **Auto Pair with a code** carries the code in the encrypted offer alongside `sealed_offer` after the password exchange. Update both peers together. A successful offer consumes the pending exchange. Candidate updates retain a separate binding to the established peer.
 
 ## Shared agents (Personal Agent Protocol) — **Connect**
 

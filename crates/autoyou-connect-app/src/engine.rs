@@ -26,10 +26,8 @@ use autoyou_connect::{
     wire::{MessageType, call::CallEvent, call::CallState, envelope::Envelope, now_ms},
 };
 use autoyou_connect_pairing::autopair::{AutoPairClientResult, IncomingPairedSession};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper_util::rt::TokioIo;
 pub(crate) use preview::Preview;
 use serde_json::{Value, json};
@@ -247,7 +245,6 @@ pub struct Engine {
     conversations: Mutex<HashMap<String, VecDeque<Value>>>,
     pending_calls: Mutex<HashMap<u64, Vec<Value>>>,
     presence: Mutex<HashMap<String, Vec<Value>>>,
-    names: Mutex<HashMap<String, String>>,
     statuses: Mutex<HashMap<String, HostStatus>>,
     joining: Mutex<HashSet<String>>,
     message_id: AtomicU64,
@@ -308,7 +305,6 @@ impl Engine {
             conversations: Mutex::new(HashMap::new()),
             pending_calls: Mutex::new(HashMap::new()),
             presence: Mutex::new(HashMap::new()),
-            names: Mutex::new(HashMap::new()),
             statuses: Mutex::new(HashMap::new()),
             joining: Mutex::new(HashSet::new()),
             message_id: AtomicU64::new(1),
@@ -333,7 +329,9 @@ impl Engine {
         if let Some(mut paired_rx) = lock(&self.incoming_paired_rx).take() {
             let engine = self.clone();
             tokio::spawn(async move {
-                while let Some(incoming) = paired_rx.recv().await {
+                while let Some(incoming) =
+                    tokio::select! {biased; ()=engine.node.stopped()=>None, incoming=paired_rx.recv()=>incoming}
+                {
                     if !engine.settings().accepts_incoming() && incoming.pairing_mode != "peer_link" {
                         incoming.peer.close();
                         continue;
@@ -356,6 +354,9 @@ impl Engine {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let Some(engine) = engine.upgrade() else { return };
+                if engine.node.is_stopped() {
+                    return;
+                }
                 engine.reconnect_due();
             }
         });
@@ -382,6 +383,12 @@ impl Engine {
         })?;
         self.node.set_accept_enabled(updated.accepts_incoming());
         if !updated.accepts_incoming() {
+            self.node.host().cancel_invitations();
+            for live in lock(&self.live_servers).values().filter(|l| l.server.pairing_mode == "peer_link") {
+                live.server
+                    .set_permissions(live.server.permissions().into_iter().filter(|s| s != "browser" && s != "proxy").collect());
+            }
+            self.notify_peer_shared_apps();
             let visitor_ids: Vec<u64> =
                 lock(&self.sessions).iter().filter(|(_, live)| live.role == SessionRole::Host).map(|(id, _)| *id).collect();
             for id in visitor_ids {
@@ -448,10 +455,39 @@ impl Engine {
     }
 
     fn peer_name(&self, id: &str) -> Option<String> {
-        if let Some(name) = lock(&self.names).get(id) {
-            return Some(name.clone());
-        }
         self.node.host().peers().into_iter().find(|(peer, _)| peer == id).and_then(|(_, record)| record.name)
+    }
+
+    pub(crate) fn rename_member(&self, id: &str, name: &str) -> Result<(), ApiError> {
+        let name = name.trim();
+        if name.is_empty()
+            || name.chars().count() > 64
+            || name.chars().any(char::is_control)
+            || self.my_name().eq_ignore_ascii_case(name)
+            || self
+                .node
+                .host()
+                .peers()
+                .iter()
+                .any(|(other, peer)| other != id && peer.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            || lock(&self.live_host_sctp).iter().any(|(other, peer)| other != id && peer.sender_label.eq_ignore_ascii_case(name))
+        {
+            return Err(ApiError::invalid("Choose a unique display name up to 64 characters."));
+        }
+        if id.starts_with("sctp:") {
+            let mut visitors = lock(&self.live_host_sctp);
+            let peer = visitors.get_mut(id).ok_or_else(|| ApiError::invalid("This connection ended."))?;
+            peer.sender_label = name.to_string();
+        } else {
+            self.node.host().rename_peer(id, name)?;
+        }
+        self.broadcast_presence();
+        self.emit(json!({"type":"state"}));
+        Ok(())
+    }
+
+    fn member_name(&self, id: &str) -> String {
+        self.peer_name(id).unwrap_or_else(|| "Guest".to_string())
     }
 
     fn host_name(&self, id: &str) -> Option<String> {
@@ -575,6 +611,9 @@ impl Engine {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let role = peer.role();
         let remote = peer.remote_id().to_string();
+        if role == SessionRole::Host && self.peer_name(&remote).is_none() {
+            let _ = self.node.host().rename_peer(&remote, &format!("Guest {}", &new_transfer_id()[..6]));
+        }
         lock(&self.sessions).insert(
             id,
             Live { peer: peer.clone(), role, remote: remote.clone(), forwards: Vec::new(), offers: OfferOrder::default() },
@@ -607,6 +646,11 @@ impl Engine {
     async fn pump_streams(self: Arc<Self>, peer: PeerSession, role: SessionRole, remote: String) {
         while let Some(incoming) = peer.accept_app_stream().await {
             if is_file_stream(&incoming) {
+                if role == SessionRole::Host && !peer.session().permits("files") {
+                    incoming.reject("Files are disabled").await;
+                    continue;
+                }
+                let admitted = peer.session().clone();
                 let engine = self.clone();
                 let remote_clone = remote.clone();
                 tokio::spawn(async move {
@@ -621,7 +665,7 @@ impl Engine {
                             .unwrap_or_else(|| "Other device".into());
                         (fid, fname, remote_clone.clone())
                     } else {
-                        let fname = engine.peer_name(&remote_clone).unwrap_or_else(|| short_id(&remote_clone));
+                        let fname = engine.member_name(&remote_clone);
                         let conv = engine.conversation_of(role, &remote_clone);
                         (remote_clone.clone(), fname, conv)
                     };
@@ -635,7 +679,9 @@ impl Engine {
                         move |ev| emit_engine.emit(ev),
                     )
                     .await;
-                    if let Ok(item) = result {
+                    if let Ok(item) = result
+                        && (role != SessionRole::Host || admitted.permits("files"))
+                    {
                         let msg = engine.attachment_message(&item);
                         engine.record(&conversation, msg);
                         // In a hosted space, relay the verified file to all other online members!
@@ -656,11 +702,13 @@ impl Engine {
     fn relay_space_file(self: &Arc<Self>, except: Option<&str>, item: &TransferItem, path: PathBuf) {
         let targets: Vec<PeerSession> = lock(&self.sessions)
             .values()
-            .filter(|live| live.role == SessionRole::Host && except != Some(live.remote.as_str()))
+            .filter(|live| {
+                live.role == SessionRole::Host && live.peer.session().permits("files") && except != Some(live.remote.as_str())
+            })
             .map(|live| live.peer.clone())
             .collect();
         for peer in targets {
-            let relay_id = format!("{}-{}", item.id, short_id(peer.remote_id()));
+            let relay_id = new_transfer_id();
             let spec = OutgoingSpec {
                 id: relay_id.clone(),
                 conversation: MY_SPACE.into(),
@@ -670,17 +718,20 @@ impl Engine {
                 media_kind: item.media_kind.clone(),
                 size: item.size,
                 sha256: item.sha256.clone(),
-                from_id: item.from_id.clone(),
+                from_id: String::new(),
                 from_name: item.from_name.clone(),
                 caption: item.caption.clone(),
                 space: true,
                 duration_ms: item.duration_ms,
             };
             let store = self.transfers.clone();
+            let events = self.events.clone();
             let cancel_rx = store.register_cancel(&relay_id);
             let session = peer.session().clone();
             tokio::spawn(async move {
-                let _ = send_stream(store.clone(), session, spec, cancel_rx, |_| {}).await;
+                if send_stream(store.clone(), session, spec, cancel_rx, |_| {}).await.is_err() {
+                    let _ = events.send(json!({"type":"relay-failed","count":1}));
+                }
                 store.finish_cancel(&relay_id);
             });
         }
@@ -690,6 +741,9 @@ impl Engine {
         while let Some(event) = peer.next_event().await {
             match event {
                 SessionEvent::Chat { text, envelope } => {
+                    if role == SessionRole::Host && !peer.session().permits("chat") {
+                        continue;
+                    }
                     self.on_chat(role, &remote, &text, &envelope);
                     if envelope.payload.get("space") != Some(&Value::Bool(true))
                         && envelope.str_field("from_id").is_none_or(|s| s == remote)
@@ -784,37 +838,54 @@ impl Engine {
             self.record(remote, message);
             return;
         }
-        let name = self.peer_name(remote).unwrap_or_else(|| short_id(remote));
+        let name = self.member_name(remote);
         let conversation = self.conversation_of(role, remote);
         let mut message = self.message(remote, &name, false, &text);
         agents::label_assistant(&mut message, envelope.payload.get("metadata"));
         self.record(&conversation, message);
         if conversation == MY_SPACE {
-            self.relay(Some(remote), &text, remote, &name);
+            drop(self.relay(Some(remote), &text, &name));
         }
     }
 
-    /// Send a group message to every member of the space this device hosts.
-    fn relay(&self, except: Option<&str>, text: &str, from_id: &str, from_name: &str) {
-        let envelope =
-            Envelope::new(MessageType::Chat, json!({"message": text, "from_id": from_id, "from_name": from_name, "space": true}));
+    /// Collect recipients under the locks and release them before sending.
+    fn relay(&self, except: Option<&str>, text: &str, from_name: &str) -> tokio::task::JoinHandle<Result<(), ApiError>> {
+        let envelope = Envelope::new(MessageType::Chat, json!({"message":text,"from_name":from_name,"space":true}));
+        let mut sends = tokio::task::JoinSet::new();
         for live in lock(&self.sessions).values() {
-            if live.role == SessionRole::Host && except != Some(live.remote.as_str()) {
+            if live.role == SessionRole::Host && live.peer.session().permits("chat") && except != Some(live.remote.as_str()) {
                 let (peer, envelope) = (live.peer.clone(), envelope.clone());
-                tokio::spawn(async move {
-                    let _ = peer.send_envelope(&envelope).await;
-                });
+                sends.spawn(async move { peer.send_envelope(&envelope).await.map_err(ApiError::from) });
             }
         }
         for (id, sctp) in lock(&self.live_host_sctp).iter() {
-            if except != Some(id.as_str()) {
+            if sctp.session.permits("chat") && except != Some(id.as_str()) {
                 let srv = sctp.session.clone();
                 let line = format!("{from_name}: {text}");
-                tokio::spawn(async move {
-                    let _ = srv.send_chat(&line, None).await;
-                });
+                sends.spawn(async move { srv.send_chat(&line, None).await });
             }
         }
+        let events = self.events.clone();
+        let from_host = except.is_none();
+        tokio::spawn(async move {
+            if sends.is_empty() && from_host {
+                return Err(ApiError::new("offline", "No members with chat access are online."));
+            }
+            let mut failed = 0;
+            while let Some(result) = sends.join_next().await {
+                if !matches!(result, Ok(Ok(()))) {
+                    failed += 1;
+                }
+            }
+            if failed > 0 {
+                let _ = events.send(json!({"type":"relay-failed","count":failed}));
+                return Err(ApiError::new(
+                    "network",
+                    "Some members missed the message. Check their connections before retrying.",
+                ));
+            }
+            Ok(())
+        })
     }
 
     fn send_agent_offers(&self, session_id: u64, event_name: &str) {
@@ -1204,15 +1275,7 @@ impl Engine {
     fn on_peer_control(self: &Arc<Self>, session_id: u64, role: SessionRole, remote: &str, envelope: &Envelope) {
         let event_name = envelope.str_field("event");
         match (role, event_name) {
-            (SessionRole::Host, Some("hello")) => {
-                let name: String = envelope.str_field("name").unwrap_or_default().trim().chars().take(64).collect();
-                if !name.is_empty() {
-                    lock(&self.names).insert(remote.to_string(), name.clone());
-                    let _ = self.node.host().rename_peer(remote, &name);
-                }
-                self.broadcast_presence();
-                self.emit(json!({"type": "state"}));
-            }
+            (SessionRole::Host, Some("hello")) => self.broadcast_presence(),
             (SessionRole::Client, Some("presence")) => {
                 let members: Vec<Value> = envelope
                     .payload
@@ -1412,7 +1475,7 @@ impl Engine {
             if live.role == SessionRole::Host && seen.insert(live.remote.clone()) {
                 members.push(json!({
                     "id": live.remote,
-                    "name": self.peer_name(&live.remote).unwrap_or_else(|| short_id(&live.remote)),
+                    "name": self.member_name(&live.remote),
                     "host": false,
                 }));
             }
@@ -1433,9 +1496,10 @@ impl Engine {
         if !self.space_enabled() {
             return;
         }
-        let envelope = Envelope::new(MessageType::PeerControl, json!({"event": "presence", "members": self.my_members()}));
+        let members: Vec<_> = self.my_members().iter().map(|m| json!({"name":m["name"],"host":m["host"]})).collect();
+        let envelope = Envelope::new(MessageType::PeerControl, json!({"event": "presence", "members": members}));
         for live in lock(&self.sessions).values() {
-            if live.role == SessionRole::Host {
+            if live.role == SessionRole::Host && live.peer.session().permits("chat") {
                 let (peer, envelope) = (live.peer.clone(), envelope.clone());
                 tokio::spawn(async move {
                     let _ = peer.send_envelope(&envelope).await;
@@ -1502,7 +1566,7 @@ impl Engine {
         let me = self.node.endpoint_id();
         let name = self.my_name();
         if conversation == MY_SPACE {
-            self.relay(None, text, &me, &name);
+            self.relay(None, text, &name).await.map_err(|_| ApiError::new("network", "The space stopped sending."))??;
         } else if conversation.starts_with("server:") {
             let srv = lock(&self.live_servers)
                 .get(conversation)
@@ -1862,6 +1926,7 @@ impl Engine {
                     eng.emit(json!({"type": "state"}));
                 }
             }),
+            local_scopes: vec!["chat".into(), "files".into(), "media".into(), "pap".into()],
             on_http_request: None,
             on_pap_event: Some(Box::new(move |ev_name, payload| {
                 if let Some(eng) = cb_engine_pap.upgrade() {
@@ -2007,6 +2072,11 @@ impl Engine {
                     eng.emit(json!({"type": "state"}));
                 }
             }),
+            local_scopes: if res.pairing_mode == "peer_link" {
+                self.pairing_defaults()
+            } else {
+                vec!["chat".into(), "files".into(), "media".into(), "pap".into()]
+            },
             on_http_request: (res.pairing_mode == "peer_link").then(|| self.sctp_http_handler()),
             on_pap_event: Some(Box::new(move |ev_name, payload| {
                 if let Some(eng) = cb_engine_pap.upgrade() {
@@ -2038,8 +2108,6 @@ impl Engine {
 
         let is_peer_link = srv.pairing_mode == "peer_link";
         if is_peer_link {
-            let shared_apps = self.shared_app_names();
-            let has_internet_proxy = self.has_internet_proxy();
             let _ = srv
                 .send_peer_control(json!({
                     "event": "peer_hello",
@@ -2049,9 +2117,9 @@ impl Engine {
                     "platform": autoyou_connect_pairing::peer_link::current_platform_name(),
                     "requested": ["browser", "chat", "downstream_media", "peer_media"],
                     "call_signaling": "media_signal",
-                    "can_serve_browser": true,
-                    "shared_apps": shared_apps,
-                    "has_internet_proxy": has_internet_proxy,
+                    "can_serve_browser": false,
+                    "shared_apps": [],
+                    "has_internet_proxy": false,
                 }))
                 .await;
         }
@@ -2110,8 +2178,8 @@ impl Engine {
     /// Local Pair, Telegram Link, Cloud Pair, or Bluetooth Pair!
     async fn admit_incoming_sctp(self: &Arc<Self>, incoming: IncomingPairedSession) -> Result<(), ApiError> {
         let session_num = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let visitor_id = format!("sctp:{}", incoming.session_id);
-        let sender_label = visitor_label(&incoming.sender_key, &incoming.pairing_mode);
+        let visitor_id = format!("sctp:{}", new_transfer_id());
+        let sender_label = format!("Guest {session_num}");
 
         let cb_chat = Arc::downgrade(self);
         let cb_call = Arc::downgrade(self);
@@ -2124,17 +2192,15 @@ impl Engine {
         let vid_rtt = visitor_id.clone();
         let vid_tx = visitor_id.clone();
         let vid_close = visitor_id.clone();
-        let label_chat = sender_label.clone();
 
         let callbacks = Arc::new(ServerCallbacks {
-            on_chat: Box::new(move |sender_name, text, payload| {
+            on_chat: Box::new(move |_sender_name, text, payload| {
                 if let Some(eng) = cb_chat.upgrade()
                     && payload["metadata"]["is_progress"] != true
                     && payload["metadata"]["is_streaming"] != true
                     && !text.trim().is_empty()
                 {
-                    let display =
-                        if sender_name.is_empty() || sender_name == label_chat { label_chat.clone() } else { sender_name };
+                    let Some(display) = lock(&eng.live_host_sctp).get(&vid_chat).map(|v| v.sender_label.clone()) else { return };
                     let conv = if eng.space_enabled() { MY_SPACE.to_string() } else { vid_chat.clone() };
                     let mut msg = eng.message(&vid_chat, &display, false, &text);
                     agents::label_assistant(&mut msg, payload.get("metadata"));
@@ -2143,7 +2209,7 @@ impl Engine {
                         eng.maybe_answer(session_num, &vid_chat, &text, &payload);
                     }
                     if conv == MY_SPACE {
-                        eng.relay(Some(&vid_chat), &text, &vid_chat, &display);
+                        drop(eng.relay(Some(&vid_chat), &text, &display));
                     }
                 }
             }),
@@ -2187,6 +2253,7 @@ impl Engine {
                     eng.emit(json!({"type": "state"}));
                 }
             }),
+            local_scopes: self.pairing_defaults(),
             on_http_request: Some(self.sctp_http_handler()),
             on_pap_event: None,
             on_peer_control: None,
@@ -2207,9 +2274,12 @@ impl Engine {
 
         if let Some(mut welcome) = incoming.peer_welcome {
             if let Some(obj) = welcome.as_object_mut() {
-                obj.insert("can_serve_browser".into(), json!(true));
-                obj.insert("shared_apps".into(), json!(self.shared_app_names()));
-                obj.insert("has_internet_proxy".into(), json!(self.has_internet_proxy()));
+                obj.insert("can_serve_browser".into(), json!(false));
+                if let Some(caps) = obj.get_mut("capabilities").and_then(Value::as_array_mut) {
+                    caps.retain(|v| v != "browser");
+                }
+                obj.insert("shared_apps".into(), json!([]));
+                obj.insert("has_internet_proxy".into(), json!(false));
             }
             let _ = session.send_peer_control(welcome).await;
         }
@@ -2255,8 +2325,12 @@ impl Engine {
             return self.join_autoyou_server(&saved.url, pw, code).await;
         }
         lock(&self.joining).insert(host.to_string());
-        lock(&self.statuses)
-            .insert(host.to_string(), HostStatus { status: "connecting", attempt: 0, next_at: Instant::now(), error: None });
+        lock(&self.statuses).entry(host.to_string()).and_modify(|s| s.status = "connecting").or_insert(HostStatus {
+            status: "connecting",
+            attempt: 0,
+            next_at: Instant::now(),
+            error: None,
+        });
         let result = self.node.reconnect(host, credentials).await;
         lock(&self.joining).remove(host);
         match result {
@@ -2383,7 +2457,8 @@ impl Engine {
     }
 
     pub fn close_visitor(&self, peer: &str) {
-        if let Some(sctp) = lock(&self.live_host_sctp).remove(peer) {
+        let removed = lock(&self.live_host_sctp).remove(peer);
+        if let Some(sctp) = removed {
             sctp.session.close("closed by the host");
             self.broadcast_presence();
             self.emit(json!({"type": "state"}));
@@ -2413,11 +2488,12 @@ impl Engine {
     pub fn state(&self) -> Value {
         let node = &self.node;
         let host = node.host().snapshot();
+        let members = if host.space { self.my_members() } else { Vec::new() };
         let sessions = lock(&self.sessions);
         let live_for = |remote: &str, role: SessionRole| {
             sessions.iter().rev().find(|(_, live)| live.remote == remote && live.role == role).map(|(id, live)| (*id, live))
         };
-        let devices: Vec<Value> = node
+        let mut devices: Vec<Value> = node
             .host()
             .peers()
             .into_iter()
@@ -2425,7 +2501,7 @@ impl Engine {
                 let online = live_for(&id, SessionRole::Host).is_some();
                 json!({
                     "id": id, "short_id": short_id(&id),
-                    "name": record.name.or_else(|| lock(&self.names).get(&id).cloned()),
+                    "name": record.name,
                     "permissions": record.grant.scopes, "paired_at_ms": record.paired_at_ms,
                     "last_seen_ms": record.last_seen_ms, "online": online,
                 })
@@ -2559,6 +2635,16 @@ impl Engine {
                 "rtt_ms": sctp.session.rtt_ms(),
             }));
         }
+        for (id, visitor) in lock(&self.live_host_sctp).iter() {
+            devices.push(json!({"id":id,"short_id":visitor.pairing_mode,"name":visitor.sender_label,"online":true,
+                "pairing_session":visitor.session_num,"permissions":visitor.session.permissions()}));
+        }
+        for (id, live) in lock(&self.live_servers).iter() {
+            if live.server.pairing_mode == "peer_link" {
+                devices.push(json!({"id":id,"short_id":"Peer Link","name":live.server.server_name,"online":true,
+                    "pairing_session":live.session_num,"permissions":live.server.permissions()}));
+            }
+        }
         let apps: Vec<Value> = node
             .services()
             .list()
@@ -2590,7 +2676,7 @@ impl Engine {
             "spaces": spaces,
             "visitors": visitors,
             "active_transfers": active_transfers,
-            "my_space": {"enabled": host.space, "members": if host.space { self.my_members() } else { Vec::new() }},
+            "my_space": {"enabled": host.space, "members": members},
             "settings": {
                 "role": settings.role,
                 "network": settings.network, "network_label": settings.network_label(),
@@ -2602,6 +2688,7 @@ impl Engine {
                 "shell": self.platform.shell, "os": self.platform.os,
             },
             "pending_calls": pending,
+            "local_requests":self.pairing.local_requests(),
             "pap": self.pap.summary(),
             "personal_agents": self.library.stats(),
         })
@@ -2616,6 +2703,21 @@ impl Engine {
 
     /// Broadcast updated Sharing-tab web server list to all connected Peer Link sessions
     /// (both incoming hosts and outgoing guests) so mobile peers enable Shared Web Apps immediately.
+    fn pairing_defaults(&self) -> Vec<String> {
+        self.node.host().snapshot().scopes.into_iter().filter(|s| matches!(s.as_str(), "chat" | "files" | "media")).collect()
+    }
+
+    pub(crate) fn set_pairing_permissions(&self, id: &str, num: u64, mut scopes: Vec<String>) -> Result<(), ApiError> {
+        let srv = self
+            .server_by_session_num(num)
+            .filter(|s| s.id == id && !s.is_closed() && (id.starts_with("sctp:") || s.pairing_mode == "peer_link"))
+            .ok_or_else(|| ApiError::invalid("This connection ended."))?;
+        scopes.retain(|s| matches!(s.as_str(), "chat" | "files" | "media" | "browser" | "proxy"));
+        srv.set_permissions(scopes);
+        self.notify_peer_shared_apps();
+        Ok(())
+    }
+
     pub fn notify_peer_shared_apps(&self) {
         let payload = json!({
             "event": "peer_shared_apps",
@@ -2636,7 +2738,14 @@ impl Engine {
             }
         }
         for srv in targets {
-            let msg = payload.clone();
+            let mut msg = payload.clone();
+            if !srv.permits("browser") || !self.settings().accepts_incoming() {
+                msg["can_serve_browser"] = json!(false);
+                msg["shared_apps"] = json!([]);
+                msg["has_internet_proxy"] = json!(false);
+            } else if !srv.permits("proxy") {
+                msg["has_internet_proxy"] = json!(false);
+            }
             tokio::spawn(async move {
                 let _ = srv.send_peer_control(msg).await;
             });
@@ -2671,13 +2780,23 @@ impl Engine {
             let weak = weak.clone();
             Box::pin(async move {
                 let Some(eng) = weak.upgrade() else { return };
-                let (status, headers, body) = eng.resolve_sctp_http_request(&payload).await;
-                let _ = session.send_http_reply(&req_id, status, headers, body).await;
+                let (status, headers, body) = eng.resolve_sctp_http_request(&session, &payload).await;
+                match body {
+                    WebBody::Page(data) => {
+                        let _ = session.send_http_reply(&req_id, status, headers, data).await;
+                    }
+                    WebBody::Stream(stream) => {
+                        let _ = session.send_http_stream(&req_id, status, headers, *stream).await;
+                    }
+                }
             })
         })
     }
 
-    async fn resolve_sctp_http_request(&self, payload: &Value) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    async fn resolve_sctp_http_request(&self, session: &ServerSession, payload: &Value) -> WebReply {
+        if !self.settings().accepts_incoming() || !session.permits("browser") {
+            return text_page(403, "Web apps are disabled for this device.");
+        }
         let services = self.node.services();
         let all_specs = services.list();
         let shared_apps: Vec<ServiceSpec> = all_specs.iter().filter(|s| s.kind != ServiceKind::Proxy).cloned().collect();
@@ -2686,13 +2805,15 @@ impl Engine {
         let method = payload.get("method").and_then(Value::as_str).unwrap_or("GET");
         let raw_url = payload.get("url").and_then(Value::as_str).unwrap_or("/");
         let req_headers = extract_sctp_req_headers(payload);
-        let req_body = decode_sctp_req_body(payload);
+        let Ok(req_body) = crate::server_client::decode_body(payload, 32 * 1024 * 1024) else {
+            return text_page(413, "Invalid or oversized request.");
+        };
 
         // External absolute URL (e.g. `https://example.com/...` from mobile browser):
         // forward only if Internet sharing is enabled in Sharing, respecting `allow_private`.
         if let Some((is_https, host, port, path_and_query)) = parse_external_http_url(raw_url) {
             if !is_loopback_target(&host) {
-                let Some(proxy) = proxy_spec else {
+                let Some(proxy) = proxy_spec.filter(|_| session.permits("proxy")) else {
                     return text_page(403, INTERNET_NOT_SHARED);
                 };
                 return proxy_external_http(
@@ -2723,7 +2844,7 @@ impl Engine {
         path_and_query: &str,
         req_headers: &[(String, String)],
         req_body: Vec<u8>,
-    ) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    ) -> WebReply {
         let (path_only, query) = match path_and_query.split_once('?') {
             Some((p, q)) => (p, Some(q)),
             None => (path_and_query, None),
@@ -2755,7 +2876,7 @@ impl Engine {
             return (
                 200,
                 vec![("content-type".into(), "application/json".into()), ("cache-control".into(), "no-store".into())],
-                body,
+                WebBody::Page(body),
             );
         }
 
@@ -2767,7 +2888,7 @@ impl Engine {
                 return (
                     200,
                     vec![("content-type".into(), "text/html; charset=utf-8".into()), ("cache-control".into(), "no-store".into())],
-                    html.into_bytes(),
+                    WebBody::Page(html.into_bytes()),
                 );
             }
             let status = json!({
@@ -2777,7 +2898,11 @@ impl Engine {
                 "path": path_and_query,
                 "shared_apps": app_names,
             });
-            return (200, vec![("content-type".into(), "application/json".into())], status.to_string().into_bytes());
+            return (
+                200,
+                vec![("content-type".into(), "application/json".into())],
+                WebBody::Page(status.to_string().into_bytes()),
+            );
         }
 
         // 3. Explicit shared app prefix: `/agent/<name>/...` or `/shared/<name>/...`.
@@ -2789,7 +2914,7 @@ impl Engine {
                         loc.push('?');
                         loc.push_str(q);
                     }
-                    return (307, vec![("location".into(), loc)], Vec::new());
+                    return (307, vec![("location".into(), loc)], WebBody::Page(Vec::new()));
                 }
                 let mut upstream_uri = sub_path.unwrap_or("/").to_string();
                 if let Some(q) = query {
@@ -2813,7 +2938,11 @@ impl Engine {
             return proxy_to_shared_service(spec, &mount, method, path_and_query, req_headers, req_body).await;
         }
 
-        (404, vec![("content-type".into(), "text/html; charset=utf-8".into())], visitor_page(host_name, &app_names).into_bytes())
+        (
+            404,
+            vec![("content-type".into(), "text/html; charset=utf-8".into())],
+            WebBody::Page(visitor_page(host_name, &app_names).into_bytes()),
+        )
     }
 }
 
@@ -2827,15 +2956,15 @@ const LOCAL_NETWORK_NOT_SHARED: &str = "The other device shares its internet con
                                         \"Include this computer and its local network\" under Sharing in AutoYou Connect.";
 
 /// A short message shown in the visitor's browser instead of the page it asked for.
-fn text_page(status: u16, text: impl Into<String>) -> (u16, Vec<(String, String)>, Vec<u8>) {
-    (status, vec![("content-type".into(), "text/plain; charset=utf-8".into())], text.into().into_bytes())
+fn text_page(status: u16, text: impl Into<String>) -> WebReply {
+    (status, vec![("content-type".into(), "text/plain; charset=utf-8".into())], WebBody::Page(text.into().into_bytes()))
 }
 
 const CHECK_APP: &str = "Check that it is running on the other device, then reload this page.";
 const CHECK_WEBSITE: &str = "Check the address, or try again in a few minutes.";
 
 /// Why a page didn't open, in plain words. The technical reason goes to the log. `name` is the app or the website.
-fn page_failed(name: &str, advice: &str, technical: &str) -> (u16, Vec<(String, String)>, Vec<u8>) {
+fn page_failed(name: &str, advice: &str, technical: &str) -> WebReply {
     tracing::debug!(name, error = technical, "page request failed");
     if technical.contains("length limit exceeded") {
         text_page(502, format!("That page or file from {name} is too big to open this way."))
@@ -2886,25 +3015,6 @@ fn extract_sctp_req_headers(payload: &Value) -> Vec<(String, String)> {
         }
     }
     out
-}
-
-fn decode_sctp_req_body(payload: &Value) -> Vec<u8> {
-    let Some(raw) = payload.get("body").and_then(Value::as_str) else { return Vec::new() };
-    if raw.is_empty() {
-        return Vec::new();
-    }
-    let is_b64 = payload.get("body_base64").and_then(Value::as_bool) == Some(true)
-        || payload.get("body_encoding").and_then(Value::as_str) == Some("base64");
-    let bytes = if is_b64 { STANDARD.decode(raw).unwrap_or_else(|_| raw.as_bytes().to_vec()) } else { raw.as_bytes().to_vec() };
-    if payload.get("compressed").and_then(Value::as_bool) == Some(true) {
-        use std::io::Read as _;
-        let mut dec = flate2::read::GzDecoder::new(&bytes[..]);
-        let mut inflated = Vec::new();
-        if dec.read_to_end(&mut inflated).is_ok() {
-            return inflated;
-        }
-    }
-    bytes
 }
 
 fn split_shared_app_path(path: &str) -> Option<(&'static str, String, Option<&str>)> {
@@ -2985,7 +3095,11 @@ fn is_loopback_target(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-const MAX_SCTP_HTTP_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+type WebReply = (u16, Vec<(String, String)>, WebBody);
+enum WebBody {
+    Page(Vec<u8>),
+    Stream(Box<hyper::body::Incoming>),
+}
 
 async fn proxy_to_shared_service(
     spec: &ServiceSpec,
@@ -2994,7 +3108,7 @@ async fn proxy_to_shared_service(
     upstream_uri: &str,
     req_headers: &[(String, String)],
     req_body: Vec<u8>,
-) -> (u16, Vec<(String, String)>, Vec<u8>) {
+) -> WebReply {
     let host_header = spec.server_name.clone().unwrap_or_else(|| spec.address.clone());
     let tcp = match tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(&spec.address)).await {
         Ok(Ok(s)) => s,
@@ -3039,7 +3153,7 @@ async fn proxy_external_http(
     req_headers: &[(String, String)],
     req_body: Vec<u8>,
     allow_private: bool,
-) -> (u16, Vec<(String, String)>, Vec<u8>) {
+) -> WebReply {
     let addrs: Vec<std::net::SocketAddr> = match tokio::net::lookup_host((host, port)).await {
         Ok(iter) => iter.collect(),
         Err(_) => return text_page(502, format!("Couldn't find {host}. Check the address, then try again.")),
@@ -3071,7 +3185,7 @@ async fn send_http1_over_stream(
     uri: &str,
     req_headers: &[(String, String)],
     req_body: Vec<u8>,
-) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
+) -> Result<WebReply, String> {
     let mut builder = http::Request::builder().method(method).uri(uri);
     for (k, v) in req_headers {
         let lower = k.to_ascii_lowercase();
@@ -3099,7 +3213,7 @@ async fn send_http1_over_stream(
         tokio::spawn(async move {
             let _ = conn.await;
         });
-        tokio::time::timeout(Duration::from_secs(60), sender.send_request(request))
+        tokio::time::timeout(Duration::from_secs(900), sender.send_request(request))
             .await
             .map_err(|_| "Upstream timed out.".to_string())?
             .map_err(|e| format!("Upstream request failed: {e}"))?
@@ -3109,7 +3223,7 @@ async fn send_http1_over_stream(
         tokio::spawn(async move {
             let _ = conn.await;
         });
-        tokio::time::timeout(Duration::from_secs(60), sender.send_request(request))
+        tokio::time::timeout(Duration::from_secs(900), sender.send_request(request))
             .await
             .map_err(|_| "Upstream timed out.".to_string())?
             .map_err(|e| format!("Upstream request failed: {e}"))?
@@ -3123,31 +3237,7 @@ async fn send_http1_over_stream(
         }
         headers.push((k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()));
     }
-    let limited = http_body_util::Limited::new(response.into_body(), MAX_SCTP_HTTP_RESPONSE_BYTES);
-    let bytes = limited.collect().await.map_err(|e| format!("Response body error: {e}"))?.to_bytes().to_vec();
-    Ok((status, headers, bytes))
-}
-
-/// What to call a visitor that paired without saying its name, such as `Device 192.0.2.5 (Local Pair)`.
-fn visitor_label(sender_key: &str, pairing_mode: &str) -> String {
-    if pairing_mode == "peer_link" {
-        let name = sender_key.trim();
-        return if name.is_empty() { "Device (Peer Link)".into() } else { format!("{name} (Peer Link)") };
-    }
-    let way = match pairing_mode {
-        "telegram_link" => "Telegram Link",
-        "local_pair" => "Local Pair",
-        "auto_pair" => "Auto Pair",
-        "cloud_pair" => "Cloud Pair",
-        "bluetooth_pair" => "Bluetooth Pair",
-        _ => "paired",
-    };
-    let known = ["tg:", "lan:", "cloud:", "ble:", "manual:paste"];
-    let id = known.into_iter().find_map(|prefix| sender_key.strip_prefix(prefix)).unwrap_or(sender_key);
-    // Local Pair adds its own id after the address: `192.0.2.5:connect-1a2b3c4d`.
-    let address = id.match_indices(':').map(|(end, _)| &id[..end]).rfind(|part| part.parse::<std::net::IpAddr>().is_ok());
-    let id = address.unwrap_or(id);
-    if id.is_empty() { format!("Device ({way})") } else { format!("Device {id} ({way})") }
+    Ok((status, headers, WebBody::Stream(Box::new(response.into_body()))))
 }
 
 fn load_servers(path: &Path) -> BTreeMap<String, SavedServer> {
@@ -3168,7 +3258,7 @@ pub fn short_id(id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHECK_APP, INTERNET_NOT_SHARED, LOCAL_NETWORK_NOT_SHARED, page_failed, visitor_label, visitor_page};
+    use super::{CHECK_APP, INTERNET_NOT_SHARED, LOCAL_NETWORK_NOT_SHARED, page_failed, visitor_page};
 
     #[test]
     fn delayed_agent_lists_cannot_undo_a_grant_or_restore_withdrawn_offers() {
@@ -3198,6 +3288,7 @@ mod tests {
         let page = |technical| {
             let (status, _, body) = page_failed("photos", CHECK_APP, technical);
             assert_eq!(status, if technical.contains("timed out") { 504 } else { 502 });
+            let super::WebBody::Page(body) = body else { panic!() };
             String::from_utf8(body).unwrap()
         };
         let texts = [
@@ -3218,19 +3309,31 @@ mod tests {
         }
     }
 
-    #[test]
-    fn visitors_are_named_by_address_and_way_to_connect() {
-        for (key, way, label) in [
-            ("lan:192.0.2.5:connect-1a2b3c4d", "local_pair", "Device 192.0.2.5 (Local Pair)"),
-            ("lan:2001:db8::5:connect-1a2b3c4d", "local_pair", "Device 2001:db8::5 (Local Pair)"),
-            ("lan:192.0.2.5:lan", "local_pair", "Device 192.0.2.5 (Local Pair)"),
-            ("tg:1000001", "telegram_link", "Device 1000001 (Telegram Link)"),
-            ("manual:paste", "auto_pair", "Device (Auto Pair)"),
-            ("Guest phone", "peer_link", "Guest phone (Peer Link)"),
-            ("", "peer_link", "Device (Peer Link)"),
-        ] {
-            assert_eq!(visitor_label(key, way), label);
-        }
+    #[tokio::test]
+    async fn shared_web_stream_delivers_events_before_the_response_finishes() {
+        use super::{ServiceSpec, WebBody, proxy_to_shared_service};
+        use http_body_util::BodyExt as _;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let spec = ServiceSpec::parse("events", &format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let (finish, wait) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.read_exact(&mut [0; 4]).await.unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n9\r\ndata: 1\n\n\r\n").await.unwrap();
+            wait.await.unwrap();
+            socket.write_all(b"0\r\n\r\n").await.unwrap();
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let (status, _, body) = proxy_to_shared_service(&spec, "/agent/events", "GET", "/", &[], Vec::new()).await;
+            assert_eq!(status, 200);
+            let WebBody::Stream(mut body) = body else { panic!() };
+            assert_eq!(body.frame().await.unwrap().unwrap().data_ref().unwrap().as_ref(), b"data: 1\n\n");
+            finish.send(()).unwrap();
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -3262,7 +3365,9 @@ mod tests {
         // 1. HTML response gets proxied and stamps `__ayc_service=demo` cookie for root-relative assets.
         let (status, headers, body) = proxy_to_shared_service(&spec, "/agent/demo", "GET", "/hello", &[], Vec::new()).await;
         assert_eq!(status, 200);
-        assert_eq!(body, b"<h1>hi-local</h1>");
+        let super::WebBody::Stream(body) = body else { panic!() };
+        let data = http_body_util::BodyExt::collect(body).await.unwrap().to_bytes();
+        assert_eq!(&data[..], b"<h1>hi-local</h1>");
         assert!(headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("set-cookie") && v.contains("__ayc_service=demo")));
 
         // 2. Relative Location redirect is rewritten under `/agent/demo`.

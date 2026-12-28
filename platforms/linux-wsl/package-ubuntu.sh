@@ -8,7 +8,7 @@
 #   - AutoYou-Connect-<version>-Ubuntu-<arch>.tar.gz (+ .sha256)
 #
 # Usage:
-#   bash AutoYou-Connect/platforms/linux-wsl/package-ubuntu.sh [--check] [--cli-only] [--output DIR] [--stage-website]
+#   bash platforms/linux-wsl/package-ubuntu.sh [--check] [--cli-only] [--output DIR] [--stage-website]
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -113,10 +113,14 @@ cp "$cli_bin" "$deb_root/usr/bin/autoyou-connect"
 chmod 0755 "$deb_root/usr/bin/autoyou-connect"
 
 exec_bin="/usr/bin/autoyou-connect host"
+terminal=true
+mime=""
 if $has_desktop_deps && [[ -x "$desktop_bin" ]]; then
     cp "$desktop_bin" "$deb_root/usr/bin/autoyou-connect-desktop"
     chmod 0755 "$deb_root/usr/bin/autoyou-connect-desktop"
     exec_bin="/usr/bin/autoyou-connect-desktop %u"
+    terminal=false
+    mime="MimeType=x-scheme-handler/autoyou-connect;"
 fi
 
 # Match the desktop entry on low and high DPI panels, including Cinnamon.
@@ -167,11 +171,25 @@ Comment=Private connections between your devices
 Exec=$exec_bin
 Icon=autoyou-connect
 StartupWMClass=Autoyou-connect-desktop
-Terminal=false
+Terminal=$terminal
 Type=Application
 Categories=Network;Utility;
+$mime
+EOF
+if [[ -z $mime ]]; then
+    # Without the desktop app, an invite link joins in a terminal. It must
+    # never start hosting, which is what the menu entry above does.
+    cat >"$deb_root/usr/share/applications/autoyou-connect-link.desktop" <<EOF
+[Desktop Entry]
+Name=AutoYou Connect invite
+Exec=/usr/bin/autoyou-connect open %u
+Icon=autoyou-connect
+Terminal=true
+Type=Application
+NoDisplay=true
 MimeType=x-scheme-handler/autoyou-connect;
 EOF
+fi
 
 cat >"$deb_root/DEBIAN/control" <<EOF
 Package: autoyou-connect
@@ -181,6 +199,7 @@ Priority: optional
 Architecture: $arch
 Maintainer: AutoYou Connect contributors <support@autoyou.me>
 Depends: $deb_depends
+Recommends: xdg-utils
 Description: Private connections between your devices
  Invite someone to try a web app on your computer, exchange files, chat
  or ask your personal agent a question. Both devices use Connect.
@@ -198,6 +217,7 @@ sha256sum "$deb_name" >"$deb_name.sha256"
 sha256sum "$tar_name" >"$tar_name.sha256"
 
 if $stage_website; then
+    [[ -d "$repo_root/autoyou-website" ]] || fail "--stage-website works only inside the AutoYou repository"
     web_files="$repo_root/autoyou-website/files"
     mkdir -p "$web_files"
     cp "$out/$deb_name" "$out/$deb_name.sha256" "$out/$tar_name" "$out/$tar_name.sha256" "$web_files/"

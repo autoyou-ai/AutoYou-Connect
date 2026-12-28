@@ -90,6 +90,20 @@ async fn peer_link_disconnect_removes_online_state_and_web_proxy_on_both_compute
         let joined = dispatch(&guest, "peer-link-complete", &json!({"answer": answer["share_url"]})).await.unwrap();
         let conversation = joined["conversation"].as_str().unwrap();
         until("incoming Peer Link", || !host.state()["visitors"].as_array().unwrap().is_empty()).await;
+        let device = host.state()["devices"][0].clone();
+        assert!(!device["permissions"].as_array().unwrap().iter().any(|s| s == "browser" || s == "proxy"));
+        assert!(
+            dispatch(&host, "permissions", &json!({"id":device["id"],"pairing_session":0,"permissions":["browser"]}))
+                .await
+                .is_err()
+        );
+        dispatch(
+            &host,
+            "permissions",
+            &json!({"id":device["id"],"pairing_session":device["pairing_session"],"permissions":["browser","chat"]}),
+        )
+        .await
+        .unwrap();
         until("online computer and proxy", || {
             guest.state()["spaces"]
                 .as_array()
@@ -585,10 +599,11 @@ async fn run_mock_datachannel(dc: RtcChannel, state: Arc<MockServerState>) {
                             state.verified_uploads.lock().unwrap().insert(fid, actual);
 
                             // Also send a server -> client attachment back to verify bidirectional chat-files!
-                            let srv_id = "srv_file_001".to_string();
-                            let srv_tok = "srv_tok_synthetic_001".to_string();
+                            let srv_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+                            let srv_tok = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
                             let srv_bytes = format!("AutoYou-Server processed upload ({})", "OK-".repeat(8192)).into_bytes();
                             let srv_len = srv_bytes.len();
+                            let srv_hash = hex_sha256(&srv_bytes);
                             state.server_files.lock().unwrap().insert(srv_id.clone(), (srv_tok.clone(), srv_bytes));
                             let dc_clone = dc.clone();
                             tokio::spawn(async move {
@@ -604,7 +619,7 @@ async fn run_mock_datachannel(dc: RtcChannel, state: Arc<MockServerState>) {
                                             "attachments": [{
                                                 "filename": "server_summary.txt",
                                                 "mimetype": "text/plain",
-                                                "size_bytes": srv_len,
+                                                "size_bytes": srv_len, "sha256":srv_hash,
                                                 "file_ref": { "id": srv_id, "token": srv_tok }
                                             }]
                                         }]
@@ -624,7 +639,7 @@ async fn run_mock_datachannel(dc: RtcChannel, state: Arc<MockServerState>) {
                             let slice = &data[off..end];
                             json!({
                                 "data": STANDARD.encode(slice),
-                                "offset": end,
+                                "offset": off,
                                 "end": end >= data.len()
                             })
                         }
@@ -683,13 +698,12 @@ async fn run_mock_datachannel(dc: RtcChannel, state: Arc<MockServerState>) {
                         json!({
                             "request_id": req_id,
                             "status_code": 200,
-                            "binary": true,
-                            "headers": {"content-type": "application/octet-stream"},
+                            "headers": {"content-type": "application/octet-stream", "X-AutoYou-Binary-HTTP":"1"},
                         }),
                     );
                     send_mock_sctp_json(&dc, &open).await;
-                    let part1 = vec![0xA5u8; 32_768];
-                    let part2 = vec![0x5Au8; 32_768];
+                    let part1 = vec![0xA5u8; 8_192];
+                    let part2 = vec![0x5Au8; 8_192];
                     dc.send_binary(&encode_ayb1_response_frame(&req_id, 1, &part1)).await.unwrap();
                     dc.send_binary(&encode_ayb1_response_frame(&req_id, 2, &part2)).await.unwrap();
                     dc.send_binary(&encode_ayb1_response_frame(&req_id, 3, &part1)).await.unwrap();
@@ -861,7 +875,8 @@ async fn autoyou_server_encrypted_otp_sctp_chat_proxy_and_bidirectional_files() 
     let entry_url = opened["url"].as_str().unwrap().to_string();
     let proxy_token = entry_url.split("autoyou_token=").nth(1).unwrap().to_string();
     let host_port = entry_url.strip_prefix("http://").unwrap().split('/').next().unwrap();
-    let proxy_addr: SocketAddr = host_port.parse().unwrap();
+    assert!(host_port.contains(".localhost:"));
+    let proxy_addr = SocketAddr::from(([127, 0, 0, 1], host_port.rsplit_once(':').unwrap().1.parse::<u16>().unwrap()));
 
     // Unauthenticated API access is strictly rejected with 401 JSON; browser HTML gets unlock form.
     let (unauth_status, unauth_hdrs, _) = raw_http(proxy_addr, Method::GET, "/workspace/hello", &[], Bytes::new()).await;
@@ -955,11 +970,11 @@ async fn autoyou_server_encrypted_otp_sctp_chat_proxy_and_bidirectional_files() 
         raw_http(proxy_addr, Method::GET, "/workspace/binary-stream", &[("x-autoyou-proxy-token", &proxy_token)], Bytes::new())
             .await;
     assert_eq!(bin_status, StatusCode::OK);
-    assert_eq!(bin_body.len(), 131_072);
-    assert!(bin_body[..32_768].iter().all(|&b| b == 0xA5));
-    assert!(bin_body[32_768..65_536].iter().all(|&b| b == 0x5A));
-    assert!(bin_body[65_536..98_304].iter().all(|&b| b == 0xA5));
-    assert!(bin_body[98_304..].iter().all(|&b| b == 0x5A));
+    assert_eq!(bin_body.len(), 32_768);
+    assert!(bin_body[..8_192].iter().all(|&b| b == 0xA5));
+    assert!(bin_body[8_192..16_384].iter().all(|&b| b == 0x5A));
+    assert!(bin_body[16_384..24_576].iter().all(|&b| b == 0xA5));
+    assert!(bin_body[24_576..].iter().all(|&b| b == 0x5A));
 
     // 5. Bidirectional `/_autoyou/chat-files/v1` file transfer (600 KiB 4x pipelined upload + automatic server attachment pull)!
     let mut pdf_bytes = vec![0u8; 600 * 1024];
@@ -990,7 +1005,7 @@ async fn autoyou_server_encrypted_otp_sctp_chat_proxy_and_bidirectional_files() 
     // Wait for the server's pushed attachment (`server_summary.txt`) to be pulled & verified automatically!
     let expected_srv_sha = {
         let map = srv_state.server_files.lock().unwrap();
-        hex_sha256(&map["srv_file_001"].1)
+        hex_sha256(&map["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"].1)
     };
     until("AutoYou-Connect pulls and verifies server_summary.txt from AutoYou-Server", || {
         find_completed_transfer(&client, "server_summary.txt", &expected_srv_sha).is_some()
@@ -1046,11 +1061,21 @@ async fn shared_agents_run_on_the_connected_server_and_each_approval_runs_once()
     assert_eq!(read["body"]["text"], "Ran: Summarize  this [REDACTED]");
     let sent = runs().remove(0);
     assert_eq!(sent["agent_name"], "page_agent");
-    assert_eq!(sent["on_behalf_of"], "Synthetic Guest");
+    let owner_label = host
+        .node
+        .host()
+        .peers()
+        .into_iter()
+        .find(|(id, _)| *id == guest.node.endpoint_id())
+        .and_then(|(_, peer)| peer.name)
+        .unwrap();
+    assert!(owner_label.starts_with("Guest "));
+    assert_eq!(sent["on_behalf_of"], owner_label);
     assert_eq!(sent["on_behalf_of_id"], guest.node.endpoint_id());
 
     // A write waits for the owner, who sees all of it. Asking again adds no second card.
-    let long = format!("Create a note about {}", "synthetic ".repeat(60));
+    // An unfamiliar language still needs approval on a write-capable agent.
+    let long = format!("整理我的笔记 {}", "synthetic ".repeat(60));
     let asked = ask("notes_agent", &long, None).await;
     assert_eq!(asked["body"]["error"], "approval_required", "{asked}");
     let id = asked["body"]["operation"]["operation_id"].as_str().unwrap().to_string();

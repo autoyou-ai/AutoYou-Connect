@@ -235,7 +235,6 @@ fn is_transfer_url_prefix(prefix: &str) -> bool {
             | "https://www.autoyou.me/share"
             | "https://www.autoyou.me/share/"
             | "https://app.autoyou.me/peer/connect"
-            | "https://staging-app.autoyou.me/peer/connect"
             | "autoyou://peer/connect"
     )
 }

@@ -5,6 +5,7 @@ import argparse
 import base64
 import json
 import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -109,6 +110,17 @@ def main():
             b.call("join", {"link": a.call("invite")["link"]})
             check(a, b)
             check(b, a)
+            guest = b.call("state")["me"]["id"]
+            def cli(*command):
+                return subprocess.check_output(
+                    [str(args.binary.resolve()), "--state", str(a.root / "profile"), *command],
+                    text=True, timeout=20,
+                )
+            assert guest in cli("peers")
+            cli("revoke", guest)
+            assert all(device["id"] != guest for device in a.call("state")["devices"])
+            assert guest not in cli("peers")
+            print("PASS live CLI revocation", flush=True)
         except urllib.error.HTTPError as err:
             print("Agent request failed", err.code, json.load(err).get("error"), file=sys.stderr)
             raise

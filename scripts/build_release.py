@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -31,6 +32,8 @@ def build(target: str, output: Path):
     architecture = {"AMD64": "x64", "x86_64": "x64", "ARM64": "arm64", "arm64": "arm64", "aarch64": "arm64"}.get(platform.machine())
     if (system, architecture) != expected:
         raise ValueError("Release qualification must run natively on the target OS and architecture")
+    if system == "linux" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        raise ValueError("The desktop check needs a display. Run this inside: dbus-run-session -- xvfb-run -a")
     if output.exists() and any(output.iterdir()):
         raise ValueError("Use an empty output directory; stale release files are never promoted")
     output.mkdir(parents=True, exist_ok=True)
@@ -40,14 +43,15 @@ def build(target: str, output: Path):
         raise ValueError("Commit the Connect source before building a release candidate")
     metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"], cwd=ROOT, text=True))
     target_dir = Path(metadata["target_directory"])
+    signed = os.environ.get("AUTOYOU_CONNECT_SIGN") == "1"
     if system == "windows":
         run("pwsh", "-NoProfile", "-File", ROOT / "platforms/windows/package-windows.ps1",
-            "-Target", target, "-UnsignedDev", "-OutputDir", output)
+            "-Target", target, *([] if signed else ["-UnsignedDev"]), "-OutputDir", output)
         cli = target_dir / target / "release/autoyou-connect.exe"
         desktop = target_dir / target / "release/autoyou-connect-desktop.exe"
     elif system == "macos":
         run("cargo", "build", "--release", "--locked", "--target", target, "-p", "autoyou-connect-cli")
-        run("bash", ROOT / "platforms/apple/package-macos.sh", "--unsigned-dev", "--assemble-app", "--target", target, "--output", output)
+        run("bash", ROOT / "platforms/apple/package-macos.sh", *([] if signed else ["--unsigned-dev"]), "--assemble-app", "--target", target, "--output", output)
         cli = target_dir / target / "release/autoyou-connect"
         desktop = target_dir / target / "release/bundle/macos/AutoYou Connect.app/Contents/MacOS/autoyou-connect-desktop"
         release.cli_archive(cli, target, output)

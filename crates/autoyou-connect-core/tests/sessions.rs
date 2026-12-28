@@ -389,3 +389,19 @@ async fn repairing_advances_generation_floor_and_preserves_peer_name() {
     assert_eq!(saved.grant.authorization_epoch, 2);
     assert_eq!(saved.name.as_deref(), Some("Synthetic Laptop"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reusing_a_link_keeps_a_known_devices_limits() {
+    let mut world = world("limits");
+    world.host.set_security(SecurityMode::Link, None, false, FAST_KDF).unwrap();
+    let ticket = world.host.ticket(world.route.clone(), None).unwrap();
+    let (registry, connector) = client(&mut world, "restricted");
+    let first = joined(registry.join(&connector, &ticket, &Credentials::none()).await.unwrap());
+    let peer = host_session(&mut world).await;
+    world.host.set_peer_scopes(peer.remote_id(), &["peer".into(), "chat".into()]).unwrap();
+    first.close("reconnect");
+    let _second = joined(registry.join(&connector, &ticket, &Credentials::none()).await.unwrap());
+    let session = host_session(&mut world).await;
+    assert!(session.permits("chat"));
+    assert!(!session.permits("browser"));
+}

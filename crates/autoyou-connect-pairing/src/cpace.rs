@@ -43,6 +43,7 @@ pub enum CPaceError {
 pub struct CPaceClientHandshake {
     pub purpose: String,
     pub sid: [u8; SID_LENGTH],
+    pub(crate) offer_code: Option<Zeroizing<String>>,
     private_scalar: Zeroizing<[u8; 32]>,
     pub public_share: [u8; 32],
 }
@@ -209,9 +210,6 @@ pub fn build_cpace_hello(
     payload.insert("purpose".into(), json!(purpose));
     payload.insert("sid".into(), json!(b64e(&sid)));
     payload.insert("ya".into(), json!(b64e(&public_share)));
-    if let Some(totp) = totp_code.map(str::trim).filter(|s| !s.is_empty()) {
-        payload.insert("totp".into(), json!(totp));
-    }
     if let Some(dev) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
         payload.insert("device".into(), json!(dev));
     }
@@ -220,6 +218,7 @@ pub fn build_cpace_hello(
     let hs = CPaceClientHandshake {
         purpose: purpose.to_string(),
         sid,
+        offer_code: totp_code.map(str::trim).filter(|c| !c.is_empty()).map(|c| Zeroizing::new(c.to_string())),
         private_scalar: Zeroizing::new(scalar.to_bytes()),
         public_share,
     };
@@ -366,7 +365,8 @@ mod tests {
         let (hello_env, hs) = build_cpace_hello("synthetic-passphrase-2026", "autopair", Some("123456"), Some("dev-1")).unwrap();
         assert!(is_cpace_hello(&hello_env));
         let parsed = parse_cpace_hello(&hello_env).unwrap();
-        assert_eq!(parsed.totp_code.as_deref(), Some("123456"));
+        assert!(parsed.totp_code.is_none());
+        assert_eq!(hs.offer_code.as_ref().unwrap().as_str(), "123456");
         assert_eq!(parsed.device_id.as_deref(), Some("dev-1"));
 
         let (ans_env, srv_sess) = build_cpace_hello_answer(&parsed, "synthetic-passphrase-2026").unwrap();

@@ -283,6 +283,10 @@ impl AutoPairClient {
         let peer = Arc::new(peer);
         let offer_json = build_offer_json(password, &offer_sdp, &rtc_cfg.ice_servers);
         let compressed = compress_payload(&offer_json);
+        let compressed = match handshake.offer_code.as_ref() {
+            Some(code) => json!({"sealed_offer":compressed, "totp":code.as_str()}).to_string(),
+            None => compressed,
+        };
         let encrypted = encrypt_cpace_message(&compressed, &session).map_err(|e| e.to_string())?;
         let command = format!("{AUTOPAIR_PREFIX}{encrypted}");
         Ok((command, AutoPairClientPending { peer, cpace_session: Some(session), pake_session: None }))
@@ -477,6 +481,8 @@ struct PendingCPace {
 }
 
 struct ActiveHostPeer {
+    sender: String,
+    candidate_key: Option<CPaceSessionKey>,
     peer: Arc<RtcPeer>,
     created_at: Instant,
 }
@@ -485,11 +491,13 @@ type ProfileVerifier = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// Host shared by Auto Pair, Local Pair, Telegram Link, Cloud Pair and Bluetooth Pair.
 pub struct AutoPairHost {
+    approvals: Mutex<HashMap<String, (String, tokio::sync::oneshot::Sender<bool>)>>,
     config: Mutex<AutoPairHostConfig>,
     cpace_sessions: Mutex<HashMap<String, PendingCPace>>,
     active_peers: Mutex<HashMap<String, ActiveHostPeer>>,
     last_totp_step: Mutex<Option<u64>>,
     profile_verifier: std::sync::OnceLock<ProfileVerifier>,
+    attempts: Mutex<crate::telegram_link::SlidingWindowLimiter>,
     failed_totp_attempts: Mutex<HashMap<String, (u32, Instant)>>,
     incoming_tx: mpsc::Sender<IncomingPairedSession>,
 }
@@ -499,10 +507,12 @@ impl AutoPairHost {
         let (tx, rx) = mpsc::channel(32);
         let host = Arc::new(Self {
             config: Mutex::new(config),
+            approvals: Mutex::default(),
             cpace_sessions: Mutex::new(HashMap::new()),
             active_peers: Mutex::new(HashMap::new()),
             last_totp_step: Mutex::new(None),
             profile_verifier: std::sync::OnceLock::new(),
+            attempts: Mutex::new(crate::telegram_link::SlidingWindowLimiter::new(20, Duration::from_secs(600))),
             failed_totp_attempts: Mutex::new(HashMap::new()),
             incoming_tx: tx,
         });
@@ -511,7 +521,50 @@ impl AutoPairHost {
 
     pub fn update_config(&self, f: impl FnOnce(&mut AutoPairHostConfig)) {
         let mut guard = self.config.lock().unwrap_or_else(|p| p.into_inner());
+        let mode = guard.security_mode;
+        let password = guard.password.clone();
         f(&mut guard);
+        if mode != guard.security_mode || password != guard.password {
+            self.cancel_local_requests();
+            self.cpace_sessions.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        }
+    }
+
+    pub fn pending_local(&self) -> Vec<Value> {
+        self.approvals
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|(_, (_, tx))| !tx.is_closed())
+            .map(|(id, (address, _))| json!({"id":id,"address":address}))
+            .collect()
+    }
+
+    pub fn decide_local(&self, id: &str, approved: bool) -> bool {
+        self.approvals.lock().unwrap_or_else(|p| p.into_inner()).remove(id).is_some_and(|(_, tx)| tx.send(approved).is_ok())
+    }
+    pub fn cancel_local_requests(&self) {
+        self.approvals.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+    async fn confirm_local(&self, sender: &str) -> Result<(), AutoPairHostError> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        {
+            let mut pending = self.approvals.lock().unwrap_or_else(|p| p.into_inner());
+            pending.retain(|_, (_, tx)| !tx.is_closed());
+            if pending.len() >= 8 {
+                return Err(AutoPairHostError::RateLimited);
+            }
+            let addr = sender.strip_prefix("lan:").and_then(|s| s.split_once('|')).map_or("Local network", |(ip, _)| ip);
+            pending.insert(id.clone(), (addr.to_owned(), tx));
+        }
+        let result = tokio::time::timeout(Duration::from_secs(60), rx).await;
+        self.approvals.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+        if matches!(result, Ok(Ok(true))) {
+            Ok(())
+        } else {
+            Err(AutoPairHostError::AuthFailed("The owner did not approve this connection.".into()))
+        }
     }
 
     /// Use the host's persistent replay counter across every enrollment route.
@@ -603,6 +656,7 @@ impl AutoPairHost {
         let trimmed = raw_command.trim();
 
         if trimmed.starts_with("/autopair_hello") || is_cpace_hello(trimmed) {
+            self.reserve_attempt()?;
             return self.handle_hello(sender_key, trimmed);
         }
         if trimmed.starts_with("/autopair_candidates") {
@@ -614,9 +668,20 @@ impl AutoPairHost {
             || trimmed.starts_with("z:")
             || trimmed.starts_with('{')
         {
+            if !is_cpace_message(strip_command_prefix(trimmed, AUTOPAIR_PREFIX)) {
+                self.reserve_attempt()?;
+            }
             return self.handle_offer(sender_key, trimmed, pairing_mode_label, require_cpace_only).await;
         }
         Err(AutoPairHostError::BadRequest("unsupported pairing command".into()))
+    }
+
+    fn reserve_attempt(&self) -> Result<(), AutoPairHostError> {
+        if self.attempts.lock().unwrap_or_else(|p| p.into_inner()).allow("host") {
+            Ok(())
+        } else {
+            Err(AutoPairHostError::RateLimited)
+        }
     }
 
     fn handle_hello(&self, sender_key: &str, raw: &str) -> Result<String, AutoPairHostError> {
@@ -626,7 +691,9 @@ impl AutoPairHost {
         }
         let body = strip_command_prefix(raw, AUTOPAIR_HELLO_PREFIX);
         let hello = parse_cpace_hello(body).map_err(|e| AutoPairHostError::BadRequest(e.to_string()))?;
-        self.verify_totp(sender_key, hello.totp_code.as_deref(), &cfg)?;
+        if hello.purpose != "autopair" || hello.totp_code.is_some() {
+            return Err(AutoPairHostError::AuthFailed("Send the code inside the encrypted offer.".into()));
+        }
 
         let (answer_env, session) =
             build_cpace_hello_answer(&hello, &cfg.password).map_err(|e| AutoPairHostError::BadRequest(e.to_string()))?;
@@ -658,12 +725,15 @@ impl AutoPairHost {
                 .cpace_sessions
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .get(sender_key)
-                .map(|p| p.session.clone())
+                .remove(sender_key)
+                .map(|p| p.session)
                 .ok_or_else(|| AutoPairHostError::AuthFailed("missing or expired CPace hello session".into()))?;
             let dec = decrypt_cpace_message(body, &pending)
                 .map_err(|_| AutoPairHostError::AuthFailed("CPace decryption failed (wrong password)".into()))?;
-            (dec, ReplyCipher::CPace(pending))
+            let wrapper = serde_json::from_str::<Value>(&dec).unwrap_or(Value::Null);
+            self.verify_totp(sender_key, wrapper["totp"].as_str(), &cfg)?;
+            let offer = wrapper["sealed_offer"].as_str().unwrap_or(&dec).to_string();
+            (offer, ReplyCipher::CPace(pending))
         } else if is_pake_request(body) {
             if require_cpace_only {
                 return Err(AutoPairHostError::AuthFailed("LAN Local Pair requires CPace (cpace1)".into()));
@@ -705,6 +775,14 @@ impl AutoPairHost {
             .or_else(|| req_val.get("sdp").and_then(Value::as_str))
             .ok_or_else(|| AutoPairHostError::BadRequest("missing offer SDP".into()))?;
 
+        if pairing_mode_label == "local_pair" && require_cpace_only && !cfg.security_mode.needs_password() {
+            self.confirm_local(sender_key).await?;
+            let current = self.config_snapshot();
+            if current.security_mode != cfg.security_mode || current.password != cfg.password {
+                return Err(AutoPairHostError::AuthFailed("Host settings changed. Pair again.".into()));
+            }
+        }
+
         // Merge host ICE servers with any client-provided ICE servers (e.g. from Cloud Pair TURN creds).
         let mut ice_servers = cfg.ice_servers.clone();
         ice_servers.extend(parse_ice_servers_value(req_val.get("iceServers")));
@@ -721,10 +799,18 @@ impl AutoPairHost {
         let peer = Arc::new(peer);
         let session_id = format!("ayp-{}", uuid::Uuid::new_v4().simple());
 
-        self.active_peers
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(session_id.clone(), ActiveHostPeer { peer: peer.clone(), created_at: Instant::now() });
+        self.active_peers.lock().unwrap_or_else(|p| p.into_inner()).insert(
+            session_id.clone(),
+            ActiveHostPeer {
+                sender: sender_key.to_string(),
+                candidate_key: match &reply_cipher {
+                    ReplyCipher::CPace(key) => Some(key.clone()),
+                    _ => None,
+                },
+                peer: peer.clone(),
+                created_at: Instant::now(),
+            },
+        );
 
         // Spawn background waiter that hands the opened DTLS 1.3 `"chat"` channel to Engine!
         let incoming_tx = self.incoming_tx.clone();
@@ -773,24 +859,35 @@ impl AutoPairHost {
 
     async fn handle_candidates(&self, sender_key: &str, raw: &str) -> Result<String, AutoPairHostError> {
         let body = strip_command_prefix(raw, AUTOPAIR_CANDIDATES_PREFIX);
-        let decrypted = if is_cpace_message(body) {
-            let pending = self
-                .cpace_sessions
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(sender_key)
-                .map(|p| p.session.clone())
-                .ok_or_else(|| AutoPairHostError::AuthFailed("missing CPace session for candidates".into()))?;
-            decrypt_cpace_message(body, &pending)
-                .map_err(|_| AutoPairHostError::AuthFailed("CPace candidate decrypt failed".into()))?
+        let secure = self.config_snapshot().security_mode.needs_password();
+        let (decrypted, bound_session) = if is_cpace_message(body) {
+            let peers = self.active_peers.lock().unwrap_or_else(|p| p.into_inner());
+            peers
+                .iter()
+                .filter(|(_, peer)| peer.sender == sender_key)
+                .find_map(|(sid, peer)| {
+                    decrypt_cpace_message(body, peer.candidate_key.as_ref()?).ok().map(|text| (text, Some(sid.clone())))
+                })
+                .ok_or_else(|| AutoPairHostError::AuthFailed("missing candidate key".into()))?
+        } else if secure {
+            return Err(AutoPairHostError::AuthFailed("encrypted candidates required".into()));
         } else {
-            body.to_string()
+            (body.to_string(), None)
         };
         let plain = decompress_payload(&decrypted).map_err(AutoPairHostError::BadRequest)?;
         let val: Value =
             serde_json::from_str(&plain).map_err(|e| AutoPairHostError::BadRequest(format!("invalid candidates JSON: {e}")))?;
         let sid = val.get("session_id").and_then(Value::as_str).unwrap_or_default();
-        let peer = self.active_peers.lock().unwrap_or_else(|p| p.into_inner()).get(sid).map(|p| p.peer.clone());
+        if bound_session.is_some_and(|s| s != sid) {
+            return Err(AutoPairHostError::AuthFailed("candidate session mismatch".into()));
+        }
+        let peer = self
+            .active_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(sid)
+            .filter(|p| p.sender == sender_key)
+            .map(|p| p.peer.clone());
         if let Some(peer) = peer
             && let Some(cands) = val.get("candidates").and_then(Value::as_array)
         {
@@ -803,4 +900,35 @@ impl AutoPairHost {
         }
         Ok("/autopair_candidates_ok".into())
     }
+}
+
+#[tokio::test]
+async fn rotating_senders_share_the_host_budget() {
+    let (host, _) = AutoPairHost::new(Default::default());
+    for i in 0..21 {
+        let err = host
+            .handle_command(
+                &format!("synthetic-{i}"),
+                "/autopair_hello\ninvalid",
+                if i % 2 == 0 { "cloud_pair" } else { "bluetooth_pair" },
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(matches!(err, AutoPairHostError::RateLimited), i == 20);
+    }
+}
+
+#[tokio::test]
+async fn lan_approval_is_limited_to_one_offer() {
+    let (host, _) = AutoPairHost::new(Default::default());
+    let other = host.clone();
+    let waiting = tokio::spawn(async move { other.confirm_local("lan:192.0.2.8|synthetic").await });
+    tokio::task::yield_now().await;
+    let request = host.pending_local().pop().unwrap();
+    assert_eq!(request["address"], "192.0.2.8");
+    let id = request["id"].as_str().unwrap();
+    assert!(host.decide_local(id, true));
+    assert!(!host.decide_local(id, true));
+    waiting.await.unwrap().unwrap();
 }

@@ -95,6 +95,22 @@ async fn get(local: SocketAddr, method: &str, path: &str, body: Vec<u8>) -> (u16
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn chat_only_peer_cannot_open_a_registered_service_stream() {
+    let (host, peer, roots) = sessions_with(Some(&["chat"])).await;
+    let services = ServiceTable::new();
+    services.insert(ServiceSpec::parse("web", &format!("http://{}", start_app().await)).unwrap());
+    tokio::spawn(serve_streams(host, services));
+    let denied = forward(peer.clone(), "web", "127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let (status, _) = get(denied.local_addr, "GET", "/hello", Vec::new()).await;
+    assert_eq!(status, 502);
+    assert!(!peer.is_closed());
+    peer.close("done");
+    for root in roots {
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn peer_reaches_a_shared_local_app_three_ways() {
     let app = start_app().await;
     let (host_session, peer, roots) = sessions().await;

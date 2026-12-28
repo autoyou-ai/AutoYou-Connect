@@ -91,6 +91,28 @@ def collect():
             if license_path.is_relative_to(root.resolve()) and license_path.is_file():
                 files[license_path.relative_to(root).as_posix()] = (license_path.read_bytes(), "Cargo license-file")
         pending.append((package, key, files))
+    # Reuse vetted, version-specific notices for crates that ship no text.
+    previous = ROOT / "licenses/cargo-notices.zip"
+    if previous.is_file():
+        with zipfile.ZipFile(previous) as archive:
+            index = {(p["name"], p["version"], p["license"], p["source"]): p
+                     for p in json.loads(archive.read("CARGO-LICENSES.json"))["packages"]}
+            for package, key, files in pending:
+                if files or not package.get("source"):
+                    continue
+                name, version = package["name"], package["version"]
+                source = f"https://crates.io/api/v1/crates/{name}/{version}/download"
+                saved = index.get((name, version, package.get("license"), source), {})
+                for notice in saved.get("notices", []):
+                    path = notice["path"]
+                    if not path.startswith(key + "/") or ".." in path.split("/"):
+                        raise ValueError("Invalid cached notice path")
+                    data = archive.read(path)
+                    if digest(data) != notice["sha256"]:
+                        raise ValueError("Invalid cached notice for " + key)
+                    relative = path[len(key) + 1:]
+                    if relative != "CARGO-DECLARED-AUTHORS.txt":
+                        files[relative] = (data, notice["origin"])
     # One lookup per upstream commit; multiple subcrates often share its license.
     groups = {}
     for package, key, files in pending:

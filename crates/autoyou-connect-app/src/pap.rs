@@ -870,6 +870,9 @@ impl PapManager {
         let ticket = read_ticket(raw)?;
         let now = now_ms();
         let mut st = lock(&self.state);
+        if st.peers.get(peer_id).is_some_and(|p| p.revoked) {
+            return Err(ApiError::new("denied", "The owner must approve this device again."));
+        }
         // Only what was stored when the ticket was made counts from here on.
         let stored = st
             .issued_tickets
@@ -991,10 +994,23 @@ impl PapManager {
         false
     }
 
+    pub(crate) fn reapprove(&self, peer_id: &str) -> Result<(), ApiError> {
+        let mut st = lock(&self.state);
+        let peer = st.peers.get_mut(peer_id).filter(|p| p.revoked).ok_or_else(|| ApiError::invalid("Unknown removed device."))?;
+        peer.revoked = false;
+        peer.allowed_agents.clear();
+        peer.granted_scopes.clear();
+        self.save(&st);
+        Ok(())
+    }
+
     pub fn revoke_peer(&self, peer_id: &str) -> bool {
         let mut st = lock(&self.state);
         let removed = if let Some(p) = st.peers.get_mut(peer_id) {
             p.revoked = true;
+            p.granted_scopes.clear();
+            p.allowed_agents.clear();
+            lock(&self.approvals).retain(|_, a| a.source_id != peer_id);
             true
         } else {
             false
@@ -1245,8 +1261,10 @@ impl PapManager {
             };
         }
 
+        // Only the built-in, tool-free model is known to be unable to act.
+        // Neither a caller's intent label nor the language of a prompt proves safety.
         let needs_approval = policy.access_mode == PapAccessMode::AskEveryCall
-            || (policy.access_mode == PapAccessMode::AskBeforeWrite && is_mutating);
+            || (policy.access_mode == PapAccessMode::AskBeforeWrite && norm != LOCAL);
         if needs_approval {
             let request_hash = hash_request(&norm, prompt, action);
             let claimed = approval_id.and_then(|aid| self.claim_approval(aid, peer_id, &request_hash));
@@ -1427,6 +1445,8 @@ impl PapManager {
         let shared_count = matrix.iter().filter(|r| r["effectively_shared"].as_bool() == Some(true)).count();
         let pending_count = self.list_approvals().into_iter().filter(|a| a.status == "pending").count();
         let st = lock(&self.state);
+        let removed: Vec<_> =
+            st.peers.values().filter(|p| p.revoked).map(|p| json!({"id":p.peer_id,"name":p.peer_name})).collect();
         let active_peers: Vec<Value> = st.peers.values().filter(|p| !p.revoked).map(|p| sanitize_pap_value(&json!(p))).collect();
         json!({
             "enabled": st.settings.enabled,
@@ -1439,7 +1459,7 @@ impl PapManager {
             "shared_agents_count": shared_count,
             "pending_approvals_count": pending_count,
             "offline_peers_count": active_peers.len(),
-            "offline_peers": active_peers,
+            "removed_peers":removed,"offline_peers": active_peers,
         })
     }
 

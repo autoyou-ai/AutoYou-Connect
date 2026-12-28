@@ -1,15 +1,49 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Export only committed Connect sources, never the surrounding private tree."""
+"""Export the committed Connect tree and print its receipt on stdout."""
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import tarfile
 import tempfile
 import tomllib
+
+
+# Match families of internal URLs and paths without embedding real examples.
+PRIVATE_MARKERS = re.compile(
+    rb"\b(?:partner[.][a-z0-9-]+[.]com/|staging[-.][a-z0-9.-]+[.][a-z]{2,}\b)"
+    rb"|\bautoyou-(?:dev\b|core/|server-iroh\b)|\bmac-mini-\w+"
+    rb"|[.]llm/components/|tests/clients/test[_]connect_|app-store-metadata[.]md"
+    rb"|maintainers[/]connect/|github[.]com[/:]autoyou-ai/autoyou(?:[.]git|/|\b(?!-))"
+    rb"|/(?:users|volumes)/[a-z0-9_.-]+/",
+    re.IGNORECASE,
+)
+
+EXCLUDED_NAMES = {
+    ".git", ".gitmodules", ".ds_store", ".codex", ".claude", ".agents", ".llm", ".env",
+    "target", "dist", "private", "support_training", "private-fixture.json", "source.json",
+    "config.keystore.enc", "config.encrypted", "identity.json", "client.json", "host.json",
+    "hosts.json", "peers.json", "settings.json", "ui.json", "agent_install_registry.json",
+    "agent_frontends_registry.json",
+}
+EXCLUDED_SUFFIXES = (".key", ".pem", ".p12", ".pfx", ".sqlite", ".sqlite3", ".db", ".log")
+
+
+def check_public_path(path: PurePosixPath) -> None:
+    for part in path.parts:
+        name = part.casefold()
+        if name in EXCLUDED_NAMES or name.startswith(".env.") or name.endswith(EXCLUDED_SUFFIXES):
+            raise ValueError(f"Source archive contains a forbidden distribution input: {path}")
+
+
+def check_public_content(name: str, content: bytes) -> None:
+    normalized = (name.encode() + b"\n" + content).replace(b"\\", b"/")
+    if PRIVATE_MARKERS.search(normalized):
+        raise ValueError(f"Private maintainer detail in {name}")
 
 
 def export_source(root: Path, destination: Path, revision: str = "HEAD") -> dict:
@@ -19,8 +53,10 @@ def export_source(root: Path, destination: Path, revision: str = "HEAD") -> dict
         raise ValueError("Destination must not exist; existing files are never replaced")
     top = Path(subprocess.check_output(["git", "-C", str(root), "rev-parse", "--show-toplevel"], text=True).strip()).resolve()
     prefix = root.relative_to(top).as_posix()
-    commit = subprocess.check_output(["git", "-C", str(top), "rev-parse", "--verify", revision + "^{commit}"], text=True).strip()
-    tree = commit if prefix == "." else commit + ":" + prefix
+    # Archive a tree object even in a standalone checkout. Commit archives
+    # include a commit ID in the tar header and can expand export-subst fields.
+    spec = revision + ("^{tree}" if prefix == "." else "^{commit}:" + prefix)
+    tree = subprocess.check_output(["git", "-C", str(top), "rev-parse", "--verify", "--end-of-options", spec], text=True).strip()
     with tempfile.TemporaryFile() as archive:
         subprocess.run(["git", "-C", str(top), "archive", "--format=tar", tree], stdout=archive, check=True)
         archive.seek(0)
@@ -30,16 +66,15 @@ def export_source(root: Path, destination: Path, revision: str = "HEAD") -> dict
                 path = PurePosixPath(member.name)
                 if path.is_absolute() or ".." in path.parts or "\\" in member.name or any(":" in part for part in path.parts) or not (member.isfile() or member.isdir()):
                     raise ValueError("Source archive contains an unsafe path or non-regular file")
-                if any(part in {".git", "target", "dist", ".env", "private", "support_training", "private-fixture.json", "identity.key", "config.keystore.enc", "config.encrypted"} for part in path.parts):
-                    raise ValueError("Source archive contains a forbidden distribution input")
+                check_public_path(path)
+                if member.isfile():
+                    with source.extractfile(member) as data:
+                        check_public_content(member.name, data.read())
             destination.mkdir(parents=True)
             source.extractall(destination, members=members, filter="data")
     version = tomllib.loads((destination / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
-    receipt = {"product": "AutoYou Connect", "version": version, "revision": commit,
-               "scope": "Committed Connect tree only; no parent repository or Git history",
-               "files": sum(member.isfile() for member in members)}
-    (destination / "SOURCE.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    return receipt
+    return {"product": "AutoYou Connect", "version": version, "tree": tree,
+            "files": sum(member.isfile() for member in members)}
 
 
 def main() -> None:

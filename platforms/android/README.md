@@ -22,6 +22,7 @@ For the full app behaviour (spaces, reconnection, the same command API the
 desktop UI uses), start the app engine instead and drive it with JSON:
 
 ```kotlin
+installAndroidCredentials(KeystoreCredentials(context.applicationContext))
 val app = startApp(stateDir = context.filesDir.resolve("connect").path, network = "public")
 val invite = app.call("invite", "{}")                       // {"link": "autoyou-connect://connect#t=…", …}
 app.call("join", """{"link": "$link"}""")
@@ -32,15 +33,24 @@ while (true) { val event = app.nextEvent() ?: break }       // chat, call, prese
   `autoyou` scheme) to `node.join(intent.data.toString(), …)` or
   `app.call("join", …)`.
 * To embed the shared UI in your own Android app,
-  use [`ConnectWebViewActivity.kt`](ConnectWebViewActivity.kt), which calls
+  use [`src/main/java/me/autoyou/connect/ConnectWebViewActivity.kt`](src/main/java/me/autoyou/connect/ConnectWebViewActivity.kt), which calls
   `app.startLocalUi()` and hosts the full UI inside a camera/microphone/file-chooser
   `WebView`.
-  Supply the host application, manifest, permissions, lifecycle integration and
-  signing separately. This directory is not a standalone installable APK project.
+  The sample includes a manifest and lifecycle handling. Supply your own
+  application identity and signing configuration for distribution.
 * Voice/video: use the platform WebRTC stack and carry its offer/answer
   with `session.sendCallEvent("""{"event":"media_signal",…}""")`.
 * Keep `stateDir` inside app storage; seal `identity.key` with the Android
   Keystore in the app layer.
 
-Status: the scripts and API are written against the Windows-verified crate;
-an Android build has not been run yet.
+## Build the sample
+
+Install JDK 17, the Android SDK for API 35, the NDK and Gradle 8.11.1.
+From this directory run `sh build-android.sh`, then `gradle assembleDebug`.
+The sample limits cleartext WebView traffic to the local dashboard and requests
+camera or microphone access only for that dashboard's origin.
+
+The sample installs its Android Keystore credential adapter before starting
+the engine. Custom Activities should install the adapter once per process.
+The key stays in Android Keystore. Only the sealed pairing password and its
+initialization vector are written to private preferences.

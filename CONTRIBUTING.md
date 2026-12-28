@@ -15,7 +15,9 @@ the desktop requirements.
 python scripts/validate.py
 ```
 
-On systems where Python is named `python3`, use that command. The script
+On systems where Python is named `python3`, use that command. A full run
+builds everything and needs about 10 GB of free disk. It first lists any
+missing tool or library. The script
 checks versions, notices, links and packaging tests. It then checks Rust
 formatting, runs the workspace tests and runs Clippy with warnings treated
 as errors. Use `--check` for just the source and Python checks.
@@ -39,12 +41,11 @@ involved, include its version and the name of the failing tool.
 
 Replace private information with made-up examples. Keep invite links,
 dashboard URLs, IDs, tokens, account details and personal logs out of
-public issues. Use a private reporting channel for security problems.
+public issues. Email [security@autoyou.me](mailto:security@autoyou.me) to report security problems privately.
 
 ## Sending a change
 
-Describe how you tested the change and which devices you used. For a new
-platform, distinguish building the app from running it on a real device.
+Describe the change and include the commands that verified it.
 Update the instructions people will use and identify any illustrations
 that show a concept instead of the running app.
 
@@ -55,6 +56,14 @@ can work with different providers.
 Original Connect code uses the [Apache 2.0 license](LICENSE). Contributions
 intended for inclusion use its section 5 terms unless explicitly stated
 otherwise. Keep upstream notices, license texts and attribution intact.
+
+If you change `Cargo.lock`, refresh the third-party records or the checks
+stop with "Cargo.lock changed". The collector can reuse matching, verified notices. Sign in to the GitHub CLI to fetch missing upstream texts.
+
+```sh
+python scripts/collect_licenses.py
+python scripts/export_dependency_inventory.py --output docs/launch/dependencies.json
+```
 
 ## Where to make a change
 
@@ -113,7 +122,9 @@ stops on NSIS failure rather than renaming a bare executable into an installer
 or reusing stale output. Optional MSIX packaging needs Windows SDK `makeappx.exe`:
 
 ```powershell
-pwsh -NoProfile -File platforms\windows\package-msix.ps1 -Build
+pwsh -NoProfile -File platforms\windows\package-msix.ps1 -Build `
+  -IdentityName "YOUR.PackageIdentity" -Publisher "CN=YOUR-PUBLISHER-ID" `
+  -PublisherDisplayName "YOUR NAME"
 ```
 
 It verifies unpacked executable bytes, identity and version and writes a local
@@ -136,11 +147,10 @@ bash platforms/apple/package-macos.sh --unsigned-dev --output /tmp/ayc-macos-can
 The script can assemble an app bundle without cargo-tauri. Local ad-hoc signing
 is not Apple notarization. Official Developer ID and Mac App Store lanes need
 their own identities, profiles and checks. Do not disable Gatekeeper or reuse
-another app's identity. Universal packages need both Rust targets; physical
-device acceptance is separate from native build/startup qualification.
+another app's identity. Universal packages need both Rust targets.
 [Apple build, signing and permission details](platforms/apple/README.md).
 
-### Linux, Ubuntu, Mint and WSL
+### Linux, Ubuntu and WSL
 
 Ubuntu x64 and ARM64 have native packaging lanes. On Ubuntu 24.04, install the build inputs:
 
@@ -148,7 +158,8 @@ Ubuntu x64 and ARM64 have native packaging lanes. On Ubuntu 24.04, install the b
 sudo apt-get update
 sudo apt-get install build-essential pkg-config libdbus-1-dev libssl-dev \
   libasound2-dev libxkbcommon-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-  librsvg2-dev dpkg-dev python3
+  librsvg2-dev dpkg-dev python3 git curl \
+  xvfb xauth dbus-x11 pulseaudio pulseaudio-utils
 cargo build --release --locked -p autoyou-connect-cli
 bash platforms/linux-wsl/package-ubuntu.sh --check
 bash platforms/linux-wsl/package-ubuntu.sh
@@ -159,8 +170,7 @@ The default build checks the desktop headers before compiling. Use
 `--cli-only` to package just the CLI and dashboard. Install a selected `.deb` with `sudo apt install
 ./path/to/package.deb`, or unpack the portable archive. Calls use Firefox/Chrome.
 
-Mint depends on its Ubuntu base and libraries; it has not been physically
-validated here. WSL has its own networking, filesystem and GUI requirements.
+WSL has its own networking, filesystem and GUI requirements.
 Build on the oldest Ubuntu release you intend to support; a binary built on a
 newer distribution can require newer system libraries. The included Docker
 builder targets Ubuntu 24.04. Without a tray host the desktop stays visible,
@@ -280,7 +290,7 @@ swift build --package-path platforms/apple/AutoYouConnect
 Embed the generated Swift package and `ConnectWebView.swift` in your own Xcode
 application. Supply its identity, URL scheme, usage descriptions, entitlements
 and permission handling. Seal identity material with your Keychain integration.
-Test device and simulator flows. [Swift API and embedding instructions](platforms/apple/README.md#mobile-and-embedding).
+[Swift API and embedding instructions](platforms/apple/README.md#mobile-and-embedding).
 
 ### Android / Kotlin
 
@@ -292,12 +302,10 @@ cargo install cargo-ndk --locked
 sh platforms/android/build-android.sh
 ```
 
-Copy generated JNI libraries, Kotlin bindings and notices into your Android
-module. Embed `ConnectWebViewActivity.kt`, add the documented JNA dependency,
-declare the URL intent, and handle runtime media/file permissions. Keep state
-app-private and integrate Android Keystore in the app layer.
+Build the sample with Gradle 8.11.1 from platforms/android using
+`gradle assembleDebug`. The module includes the Activity, JNA dependency,
+intent filter, permission handling and Android Keystore adapter.
 [Kotlin examples and embedding details](platforms/android/README.md).
-Physical mobile calls and feature parity need separate acceptance checks.
 
 ## Chrome
 
@@ -316,5 +324,7 @@ Run `python3 -m http.server 8769 --bind 127.0.0.1 --directory site` and visit
 
 For a standalone snapshot, run
 `python scripts/export_source.py --revision HEAD --output /new/path/AutoYou-Connect`.
-The destination must be new. This exports the committed tree and adds
-`SOURCE.json`. Validate it before starting a [native release](docs/NATIVE_RELEASES.md).
+The destination must be new. The exporter writes only committed Connect files
+and prints a JSON receipt with the Connect Git tree ID, file count and version.
+Keep the receipt outside the source directory. Validate the snapshot before
+starting a [native release](docs/NATIVE_RELEASES.md).

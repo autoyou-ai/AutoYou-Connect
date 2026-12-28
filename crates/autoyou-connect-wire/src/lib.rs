@@ -4,7 +4,7 @@
 //! The AutoYou Connect wire contract.
 //!
 //! Frames, lanes, envelopes and the enrollment records are byte-compatible
-//! with `AutoYou-Server-Iroh/transport-rust/autoyou-protocol` (protocol 1), so
+//! with `the server transport` (protocol 1), so
 //! a Connect peer speaks the same language as an AutoYou Iroh host. Connect
 //! adds its own records only where the server has none: password/authenticator
 //! proofs on the enrollment lane ([`auth`]), the WebRTC identity proof

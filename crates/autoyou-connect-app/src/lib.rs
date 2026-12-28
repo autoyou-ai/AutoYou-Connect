@@ -19,6 +19,7 @@ pub mod linux;
 mod local_model;
 pub mod pairing_manager;
 pub mod pap;
+pub mod profile;
 pub mod qr;
 pub mod server_client;
 pub mod settings;
@@ -88,6 +89,8 @@ pub async fn start(
     }
     let node = ConnectNode::start(options).await?;
     let engine = Engine::new_with_network(node, dir, settings, platform, loopback_only);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    profile::listen(&engine).await?;
     engine.start();
     Ok(engine)
 }

@@ -1,0 +1,21 @@
+{
+  "headers": {
+    "X-AutoYou-Binary-HTTP": "1"
+  },
+  "frame": "41594231010b0000000173796e7468657469635f310001ff73796e746865746963",
+  "complete": {
+    "id": "01010101010101010101010101010101",
+    "token": "2323232323232323232323232323232323232323232323232323232323232323",
+    "filename": "voice.webm",
+    "mimetype": "audio/webm",
+    "size": 12,
+    "complete": true
+  },
+  "read": {
+    "offset": 0,
+    "data": "AAH/c3ludGhldGlj",
+    "end": true
+  },
+  "sha256": "89f14e854a1ab2a66bc3517633132a14344e4aa08fde93cf1bbb0ee40c817564",
+  "chunk_bytes": 262144
+}

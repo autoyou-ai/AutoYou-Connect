@@ -28,6 +28,23 @@ sbom = load("generate_sbom")
 
 
 class ReleaseTools(unittest.TestCase):
+    def test_maintainer_markers_are_rejected_in_paths_and_contents(self):
+        name = "app-store-" + "metadata.md"
+        with self.assertRaisesRegex(ValueError, "Private maintainer"):
+            exporter.check_public_content("docs/" + name, b"")
+        with self.assertRaisesRegex(ValueError, "Private maintainer"):
+            exporter.check_public_content("README.md", ("private: " + name.upper()).encode())
+        exporter.check_public_content("docs/public.md", b"Public packaging instructions")
+
+    def test_local_build_inputs_and_receipts_are_excluded(self):
+        for path in ("SOURCE.json", ".env.local", "dist/app.zip", "logs/runtime.LOG",
+                     "state/host.json", "state/store.sqlite", "identity.KEY", "certificate.p12"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "forbidden"):
+                exporter.check_public_path(Path(path))
+        with self.assertRaisesRegex(ValueError, "Private"):
+            exporter.check_public_content("README.md", b"C:\\Users\\Example\\project")
+        exporter.check_public_content("README.md", b"https://github.com/autoyou-ai/AutoYou-Connect/")
+
     def test_committed_export_excludes_parent_untracked_and_history(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
@@ -54,7 +71,14 @@ class ReleaseTools(unittest.TestCase):
             self.assertFalse((output / "private-parent.txt").exists())
             self.assertFalse((output / "private-fixture.json").exists())
             self.assertFalse((output / ".git").exists())
-            self.assertEqual(len(receipt["revision"]), 40)
+            tree = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD:AutoYou-Connect"],
+                                           env=git_env, text=True).strip()
+            self.assertEqual(receipt, {"product": "AutoYou Connect", "version": "1.2.3", "tree": tree, "files": 2})
+            self.assertEqual(sorted(p.name for p in output.iterdir()), ["Cargo.toml", "README.md"])
+            (repo / "private-parent.txt").write_text("Unrelated revision")
+            git("add", "private-parent.txt")
+            git(*author, "commit", "-qm", "Parent-only change")
+            self.assertEqual(exporter.export_source(connect, base / "second"), receipt)
             with self.assertRaises(ValueError):
                 exporter.export_source(connect, output)
             (connect / "identity.key").write_text("Synthetic sensitive state must not be exported")

@@ -1,7 +1,6 @@
 """Build the AutoYou Connect app icons from the AutoYou client logo.
 
-The square `assets/logo-alt` tile is the client brand mark (see
-`.llm/components/clients.md`). The Windows icon is the original `.ico`
+The square `assets/logo-alt` tile is the client brand mark. The Windows icon is the original `.ico`
 byte for byte; the PNG and ICNS sizes are the same artwork scaled, never
 redrawn. Run from anywhere:
 

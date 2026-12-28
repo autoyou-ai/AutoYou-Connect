@@ -3,8 +3,12 @@
 # Run a private PulseAudio instance without hardware modules or network listeners.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-command -v pulseaudio >/dev/null
-command -v pactl >/dev/null
+need() {
+    command -v "$1" >/dev/null || { echo "Missing $1. On Ubuntu run: sudo apt-get install $2" >&2; exit 1; }
+}
+need pulseaudio pulseaudio
+need pactl pulseaudio-utils
+need cargo rustup
 root=$(mktemp -d "${AUTOYOU_TEST_ROOT:-${TMPDIR:-/tmp}}/connect-audio.XXXXXXXX")
 export AUTOYOU_TEST_ROOT=$root XDG_RUNTIME_DIR=$root/run XDG_CONFIG_HOME=$root/config
 export PULSE_RUNTIME_PATH=$root/run/pulse PULSE_STATE_PATH=$root/pulse-state
@@ -22,4 +26,5 @@ for i in {1..100}; do
 done
 test "$(pactl get-default-sink)" = synthetic
 test "$(pactl get-default-source)" = synthetic.monitor
-cargo test --locked -p autoyou-connect-desktop private_audio_round_trip -- --ignored
+cargo test --locked -p autoyou-connect-desktop private_audio_round_trip -- --ignored | tee "$root/test.log"
+grep -q "test result: ok. 1 passed" "$root/test.log" || { echo "The sound test did not run." >&2; exit 1; }

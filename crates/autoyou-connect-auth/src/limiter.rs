@@ -29,6 +29,12 @@ impl AttemptLimiter {
             let oldest = self.global.first().copied().unwrap_or(now);
             return Err(GLOBAL_WINDOW.saturating_sub(now.duration_since(oldest)).as_millis() as u64 + 1);
         }
+        self.check_known(peer)
+    }
+
+    /// A pinned endpoint still has its individual backoff.
+    pub fn check_known(&self, peer: &str) -> Result<(), u64> {
+        let now = Instant::now();
         match self.peers.get(peer) {
             Some((_, Some(until))) if *until > now => Err(until.duration_since(now).as_millis() as u64 + 1),
             _ => Ok(()),
@@ -37,7 +43,9 @@ impl AttemptLimiter {
 
     pub fn failed(&mut self, peer: &str) {
         let now = Instant::now();
-        self.global.push(now);
+        if self.global.len() < GLOBAL_FAILURES as usize {
+            self.global.push(now);
+        }
         if self.peers.len() >= MAX_TRACKED && !self.peers.contains_key(peer) {
             self.peers.retain(|_, (_, until)| until.is_some_and(|u| u > now));
         }
@@ -81,5 +89,10 @@ mod tests {
             limiter.failed(&format!("peer-{index}"));
         }
         assert!(limiter.check("fresh-peer").is_err());
+        assert!(limiter.check_known("paired").is_ok());
+        for _ in 0..FREE_ATTEMPTS {
+            limiter.failed("paired");
+        }
+        assert!(limiter.check_known("paired").is_err());
     }
 }

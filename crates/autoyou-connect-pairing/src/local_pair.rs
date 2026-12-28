@@ -132,13 +132,15 @@ impl LocalPairHost {
                 let local = socket.local_addr().ok().filter(|addr| addr.ip().is_loopback() && peer_addr.ip().is_loopback());
                 let session = Arc::new(LocalSession { local, checked: Mutex::new(None) });
                 let host = autopair_host.clone();
+                let mut stopped = stop_rx.clone();
                 let lim = limiter.clone();
                 tokio::spawn(async move {
                     let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
                         let (host, lim, session) = (host.clone(), lim.clone(), session.clone());
                         async move { Ok::<_, Infallible>(handle_lan_http(req, peer_addr, host, lim, session).await) }
                     });
-                    let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(socket), svc).await;
+                    let builder = hyper::server::conn::http1::Builder::new();
+                    tokio::select! {_=stopped.changed()=>{},_=builder.serve_connection(TokioIo::new(socket),svc)=>{}}
                 });
             }
         });
@@ -246,7 +248,7 @@ async fn handle_lan_http(
         .filter(|s| !s.is_empty())
         .unwrap_or("lan")
         .to_string();
-    let sender_key = format!("lan:{ip_key}:{sess_hdr}");
+    let sender_key = format!("lan:{ip_key}|{sess_hdr}");
 
     let body_bytes = match http_body_util::Limited::new(req.into_body(), 256 * 1024).collect().await {
         Ok(c) => c.to_bytes(),

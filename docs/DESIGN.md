@@ -36,7 +36,7 @@ the providers' official artwork, dimensions and colours; see
 Protocol names (SCTP, DTLS, WebRTC, QUIC, Iroh, CPace, TOTP, SHA-256, PAP and the
 like), and words such as peer, tunnel, endpoint, scope or grant, belong in code,
 logs, `PROTOCOL.md` and the README, never in the interface or in an error message.
-`tests/clients/test_connect_plain_language.py` checks this.
+Use these terms consistently in the UI and command output.
 
 | Say | For |
 |---|---|

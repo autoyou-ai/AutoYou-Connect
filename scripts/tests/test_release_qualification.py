@@ -263,3 +263,24 @@ class Qualification(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class NativeInstallerChecks(unittest.TestCase):
+    def test_match_and_reject_changed_executable(self):
+        for system, relative in [("windows", "autoyou-connect-desktop.exe"),
+                                 ("macos", "AutoYou Connect.app/Contents/MacOS/autoyou-connect-desktop")]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                binary = root / relative
+                binary.parent.mkdir(parents=True, exist_ok=True)
+                binary.write_bytes(b"synthetic desktop")
+                expected = release.sha256(binary)
+                release.compare_installer(root, expected, system)
+                binary.write_bytes(b"other")
+                with self.assertRaisesRegex(ValueError, "different desktop"):
+                    release.compare_installer(root, expected, system)
+
+    def test_private_build_details_are_excluded_from_export(self):
+        from export_source import check_public_content
+        for marker in [b"staging-" + b"app.example.invalid", b"partner." + b"example.com/dashboard", b"auto" + b"you-dev"]:
+            with self.assertRaisesRegex(ValueError, "Private"):
+                check_public_content("docs/guide.md", marker)

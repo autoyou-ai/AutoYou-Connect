@@ -57,8 +57,9 @@ app offline, choose **Stop sharing** under **Sharing**. To remove a device,
 open **Devices**, choose **Permissions** next to its name, then choose
 **Remove device**. Reset any reusable link they know.
 
-Peer Link uses its own key. It can grant access to everything you share.
-Review that key separately if you have used Peer Link.
+Peer Link uses its own key. In **Devices**, you can allow web apps and
+internet access for an active connection. Disconnecting ends those
+permissions. Review your own Peer Link key separately.
 
 ## Is an account required?
 

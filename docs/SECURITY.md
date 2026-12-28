@@ -4,11 +4,7 @@ Treat an invite as a temporary key. Send it privately to a person you trust.
 Check each device's permissions before sharing. Expiring an invitation leaves
 existing pairings in place. Remove a device to revoke its access.
 
-**Peer Link uses separate permissions.** The person you connect to with a
-Peer Link key can open the web apps under Sharing and use internet sharing
-if enabled. The password and per-device permissions for a regular invite
-do not apply to that session. Review Sharing before accepting or creating
-a Peer Link. Disconnect it separately.
+**Other pairing methods** start each authenticated connection with at most the host's default chat, file and media permissions. In Devices, turn on Web apps for the connection to share services. Internet access also requires Internet permission and an enabled proxy. These grants expire on disconnect. A sender label alone cannot recover a previous grant. The Local Pair host requires one-time owner approval for passwordless offers on a LAN. The native client requires a password outside loopback.
 
 ## Regular Connect invitations
 
@@ -37,7 +33,7 @@ untrusted chat channels. Connect reaches the same guarantee differently: the
 password proof is sent only after the host's key (from the link) has been
 authenticated on the channel, and it is bound to that channel's exporter, so
 a network attacker never sees anything to guess against. The host stores a
-verifier, never the password.
+verifier. The separate Auto Pair host needs a password for its password exchange. Desktop and iOS builds use the operating system credential service. The Android sample seals the password with an Android Keystore key. New pairing settings files contain no password. An unavailable credential service can prevent saving a password. The authenticator code travels inside the encrypted Auto Pair offer.
 
 ## The desktop app and spaces
 
@@ -54,7 +50,8 @@ verifier, never the password.
   `autoyou` scheme only when no other app handles it, so it never takes the
   AutoYou app's links.
 * **UI surfaces.** In the desktop app the UI talks to the engine over Tauri
-  IPC, with no local port. The loopback dashboard (CLI, Linux calls) binds
+  IPC. A separate loopback control port accepts authenticated commands
+  from the CLI that owns the same profile. The loopback dashboard binds
   127.0.0.1 only, requires a per-run token kept in the URL fragment, rejects
   non-loopback `Host` headers (DNS rebinding), and sends `no-store`,
   `nosniff`, `no-referrer` and `DENY` framing headers. All user-supplied text
@@ -65,8 +62,12 @@ verifier, never the password.
 ## Shared agents
 
 - Nothing is shared by default, and pairing alone allows no agent. The owner
-  picks agents per device; six security and administration agents can never be
-  picked.
+  picks agents per device. Six security and administration agents can never be
+  picked. Removing a device revokes its grants. To accept a previously removed
+  agent device, explicitly approve it again, then select the new grants.
+- With **Ask me before changes**, every server agent request needs approval,
+  including requests that appear to be read-only. Only the local tool-free
+  model can answer without that confirmation.
 - The owner sees the whole text of a request before approving it. Control and
   text-direction characters are removed first. One approval runs one request once.
 - A device can have five requests waiting. Requests are limited to 4000 characters.

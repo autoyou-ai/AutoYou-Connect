@@ -88,7 +88,7 @@ pub fn infer_mime_and_kind(filename: &str, explicit_mime: Option<&str>, explicit
         _ => "application/octet-stream",
     };
     let mime = explicit_mime
-        .map(str::trim)
+        .map(|m| m.split(';').next().unwrap_or_default().trim())
         .filter(|m| !m.is_empty() && *m != "application/octet-stream" && m.contains('/'))
         .unwrap_or(guessed_mime)
         .to_string();
@@ -211,7 +211,20 @@ pub struct OutgoingSpec {
     pub duration_ms: Option<u64>,
 }
 
+// Count reservations before creating a file. The disk scan also covers evicted
+// index entries and partial files from an earlier process.
+pub(crate) struct Reservation(std::sync::Arc<Mutex<(u64, usize)>>, u64);
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut totals = lock(&self.0);
+        totals.0 -= self.1;
+        totals.1 -= 1;
+    }
+}
+
 pub struct TransferStore {
+    receiving: Mutex<std::collections::HashSet<String>>,
+    reserved: std::sync::Arc<Mutex<(u64, usize)>>,
     root: PathBuf,
     staged_dir: PathBuf,
     items: Mutex<BTreeMap<String, TransferItem>>,
@@ -225,7 +238,36 @@ impl TransferStore {
         let _ = create_private_dir(&root);
         let _ = create_private_dir(&staged_dir);
         let items = load_index(&root.join("index.json"));
-        Self { root, staged_dir, items: Mutex::new(items), cancels: Mutex::new(HashMap::new()) }
+        Self {
+            receiving: Mutex::default(),
+            reserved: Default::default(),
+            root,
+            staged_dir,
+            items: Mutex::new(items),
+            cancels: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn reserve_download(&self, size: u64) -> Result<Reservation, ApiError> {
+        let mut pending = lock(&self.reserved);
+        let mut used = pending.0.saturating_add(size);
+        let mut count = pending.1;
+        let failed = |e| ApiError::logged("storage", CANNOT_SAVE, e);
+        for dir in [&self.root, &self.staged_dir] {
+            for entry in std::fs::read_dir(dir).map_err(failed)? {
+                let entry = entry.map_err(failed)?;
+                if entry.file_type().map_err(failed)?.is_file() && entry.file_name() != "index.json" {
+                    used = used.saturating_add(entry.metadata().map_err(failed)?.len());
+                    count += 1;
+                }
+            }
+        }
+        if used > 2 * MAX_TRANSFER_BYTES || count >= MAX_TRACKED_ITEMS * 2 {
+            return Err(ApiError::new("storage", "The transfer folder is full. Move older files out and try again."));
+        }
+        pending.0 += size;
+        pending.1 += 1;
+        Ok(Reservation(self.reserved.clone(), size))
     }
 
     pub fn root(&self) -> &Path {
@@ -502,6 +544,21 @@ pub async fn receive_stream(
     let duration_ms = meta.get("duration_ms").and_then(Value::as_u64);
 
     let _ = create_private_dir(store.root());
+    // Resume only the same digest from the same authenticated connection
+    // identity. A remote transfer number is never a local pathname.
+    let local_id = hex_encode(&Sha256::digest(format!("{conversation}\0{raw_id}\0{expected_sha}").as_bytes())[..16]);
+    let raw_id = local_id.as_str();
+    if !lock(&store.receiving).insert(local_id.clone()) {
+        incoming.reject("transfer already in progress").await;
+        return Err(ApiError::invalid("This file is already being received."));
+    }
+    struct Receiving<'a>(&'a TransferStore, &'a str);
+    impl Drop for Receiving<'_> {
+        fn drop(&mut self) {
+            lock(&self.0.receiving).remove(self.1);
+        }
+    }
+    let _receiving = Receiving(&store, raw_id);
     let part_path = store.root().join(format!("{raw_id}.part"));
     let final_path = store.root().join(format!("{raw_id}_{filename}"));
 
@@ -572,6 +629,7 @@ pub async fn receive_stream(
         }
     }
 
+    let _reservation = store.reserve_download(size - resume_offset)?;
     let mut file =
         open_part_file(&part_path, resume_offset > 0).await.map_err(|e| ApiError::logged("storage", CANNOT_SAVE, e))?;
     if resume_offset > 0 {

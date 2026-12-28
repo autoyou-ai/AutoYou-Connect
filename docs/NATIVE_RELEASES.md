@@ -36,6 +36,20 @@ Authenticode identity is configured. Ad-hoc Apple candidates retain
 signing are separate operations. This workflow does not submit to a store or
 change a developer account.
 
+The native builder opens each DMG read-only or extracts the NSIS installer
+with 7-Zip. It compares the desktop executable with the tested binary and
+records both hashes in the receipt. Install 7-Zip on the Windows builder.
+The portable archive carries the CLI, which has its own payload check.
+
+For a signed native build, set `AUTOYOU_CONNECT_SIGN=1` on the builder.
+On Windows, configure AUTOYOU_WIN_CERT_THUMBPRINT for an installed signing
+identity or use the credential options in the Windows packaging guide.
+On macOS, set APPLE_SIGNING_IDENTITY to a Developer ID Application identity
+and AUTOYOU_NOTARY_PROFILE to a configured notarytool Keychain profile.
+The packager validates Authenticode on Windows and notarizes and staples
+the app and DMG on macOS. Missing credentials stop a requested signed build.
+Keep credentials on the builder and out of release assets.
+
 ## Public downloads
 
 The release has one installer for each supported system and processor,
@@ -88,12 +102,8 @@ no smoke output or automatic shutdown.
 
 ## Coverage boundaries
 
-Binary identity, native startup, protocol tests, hashes and build provenance are
-different checks. Native startup does not prove physical screen capture,
-computer-audio loopback, multi-monitor geometry, input injection or mobile
-interoperability. Those require feature-specific integration tests and the
-intended OS permissions and hardware. Release notes and the support matrix must
-describe the evidence that actually passed.
+Binary identity, native startup, protocol tests, hashes and build provenance
+are separate checks. The release receipt records which checks passed.
 See [native desktop implementation status](NATIVE_DESKTOP.md) for the Rust
 desktop sharing, its two-profile checks and platform limits.
 

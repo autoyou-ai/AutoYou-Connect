@@ -1,7 +1,7 @@
 // Copyright (c) 2026 OpenStorey LLC. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Enrollment records, byte-compatible with AutoYou-Server-Iroh.
+//! Enrollment records, byte-compatible with the server transport.
 //!
 //! `Redeem -> Challenge -> Confirm -> Ready`. The challenge binds the routing
 //! identity to the connection exporter; it is a confirmation, not a grant.

@@ -107,6 +107,16 @@
       else if (value === true) el.setAttribute(key, '');
       else el.setAttribute(key, value);
     }
+    if (attrs?.onclick && !el.matches('a,button,input,select,textarea,label,summary') && !attrs.onkeydown) {
+      el.tabIndex = 0;
+      if (!attrs.role) el.setAttribute('role', 'button');
+      el.addEventListener('keydown', event => {
+        if (event.target === el && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault();
+          el.click();
+        }
+      });
+    }
     append(el, children);
     return el;
   }
@@ -317,7 +327,7 @@
   const loading = new Set();
   const MY_SPACE = 'space';
 
-  function signature(state) { return JSON.stringify(state, (key, value) => (key === 'rtt_ms' ? undefined : value)); }
+  function signature(state) { return JSON.stringify(state, (key, value) => (['rtt_ms', 'transferred', 'speed_bps'].includes(key) ? undefined : value)); }
 
   function userBusy() {
     const active = document.activeElement;
@@ -334,6 +344,18 @@
     if (renderPending && !userBusy() && !dialogStack.length) { renderPending = false; render(); }
   }
 
+  let reviewingLocal = false;
+  async function reviewLocalRequest(request) {
+    if (!request || reviewingLocal || dialogStack.length) return;
+    reviewingLocal = true;
+    try {
+      const approve = await confirmDialog({title:'Allow Local Pair?', body:'A device at ' + request.address + ' wants to connect without a password. Allow only a request you recognize.', confirm:'Allow once'});
+      const result = await api('local-pair-decide', {id:request.id,approve});
+      if (!result.decided) toast('This request has expired.');
+    } catch(error) {toast(error.message,{error:true});}
+    finally {reviewingLocal = false;}
+  }
+
   async function refresh(force = false) {
     try {
       const next = await api('state');
@@ -344,6 +366,7 @@
       for (const t of (next.active_transfers || [])) transfersById.set(t.id, t);
       const sig = signature(next);
       S = next;
+      void reviewLocalRequest(next.local_requests?.[0]);
       await refreshCloudSignIn();
       if (!force && sig === lastSignature) return;
       lastSignature = sig;
@@ -562,6 +585,10 @@
         unread[c.id] ? h('span', { class: 'badge', 'aria-label': unread[c.id] + ' unread', text: String(unread[c.id]) }) : null)));
     }
 
+    renderTransferSummary();
+  }
+
+  function renderTransferSummary() {
     const navTx = document.getElementById('nav-transfers');
     const activeTx = [...transfersById.values()].filter((t) => t.status === 'sending' || t.status === 'receiving');
     if (navTx) {
@@ -1333,11 +1360,11 @@
     const list = h('ul', { class: 'list', style: 'max-width:100%;margin:0 auto' });
     for (const t of items) {
       const pct = t.size ? Math.min(100, Math.round(((t.transferred || 0) / t.size) * 100)) : 0;
-      list.append(h('li', { class: 'row' },
+      list.append(h('li', { class: 'row', 'data-transfer-id': t.id },
         h('span', { class: 'avatar sm', style: 'background:' + hue(t.filename) }, icon(t.media_kind === 'image' ? 'image' : t.media_kind === 'voice' ? 'wave' : 'file', 'icon sm')),
         h('div', { class: 'body' },
           h('div', { class: 'title' }, t.filename, t.verified ? h('span', { class: 'chip verified', title: 'The file arrived complete and unchanged.', text: 'Verified' }) : h('span', { class: 'chip', text: TRANSFER_TEXT[t.status] || sentence(t.status) })),
-          h('div', { class: 'meta', text: `${t.direction === 'upload' ? 'Sent' : 'Received'} · ${formatBytes(t.size)}${t.speed_bps ? ' · ' + formatBytes(t.speed_bps) + '/s' : ''} · ${clock(t.at_ms)}` }),
+          h('div', { class: 'meta transfer-meta', text: `${t.direction === 'upload' ? 'Sent' : 'Received'} · ${formatBytes(t.size)}${t.speed_bps ? ' · ' + formatBytes(t.speed_bps) + '/s' : ''} · ${clock(t.at_ms)}` }),
           (t.status === 'sending' || t.status === 'receiving') ? h('div', { class: 'progress-track', style: 'margin-top:6px' }, h('div', { class: 'progress-fill', style: `width:${pct}%` })) : null),
         t.status === 'completed'
           ? (TAURI
@@ -1466,7 +1493,7 @@
     const conv = voiceRec.conversation;
     const dur = Date.now() - voiceRec.startedAt;
     rec.onstop = async () => {
-      const mime = rec.mimeType || 'audio/webm';
+      const mime = (rec.mimeType || 'audio/webm').split(';')[0].trim();
       const ext = mime.includes('mp4') ? 'm4a' : 'webm';
       const blob = new Blob(voiceRec.chunks, { type: mime });
       stopVoiceStreams();
@@ -1563,7 +1590,7 @@
         return;
       }
       try { await api('chat', { conversation: c.id, text }); }
-      catch (error) { restore(0); toast(error.message, { error: true }); }
+      catch (error) { restore(0); toast(error.message + ' Your draft is ready to send again.', { error: true }); }
     };
     send.onclick = submit;
     input.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); } });
@@ -2061,13 +2088,13 @@
     on.onchange = apply; lan.onchange = apply;
     return h('section', { class: 'section' }, h('h2', { text: 'Internet access' }),
       h('label', { class: 'toggle' }, on, h('span', {}, h('span', { class: 'title', text: 'Let devices browse through this computer' }),
-        h('span', { class: 'desc', style: 'display:block', text: 'Devices with the Internet permission can load websites through this computer\'s internet connection. Devices connected with Peer Link can too.' }))),
+        h('span', { class: 'desc', style: 'display:block', text: 'Devices with the Internet permission can load websites through this computer\'s internet connection. Enable Web apps and Internet for each paired connection in Devices.' }))),
       h('label', { class: 'toggle', style: 'margin-left:52px' }, lan, h('span', {}, h('span', { class: 'title', text: 'Include this computer and its local network' }),
         h('span', { class: 'desc', style: 'display:block', text: 'They can also reach other things on your network, such as the router or a printer. Leave this off unless you need it.' }))));
   }
 
-  function permissionChips(selected, name) {
-    return h('div', { class: 'chip-row' }, PERMISSIONS.map(([value, label]) =>
+  function permissionChips(selected, name, temporary = false) {
+    return h('div', { class: 'chip-row' }, PERMISSIONS.filter(([key]) => !temporary || !['pap', 'control'].includes(key)).map(([value, label]) =>
       h('label', { class: 'check-chip' }, h('input', { type: 'checkbox', value, name, checked: selected.includes(value) }), label)));
   }
   function chosen(container) { return [...container.querySelectorAll('input:checked')].map((i) => i.value); }
@@ -2089,7 +2116,7 @@
   function renderDevices(main) {
     const page = h('div', { class: 'page' });
     append(page, [h('div', { class: 'page-head' }, h('div', {}, h('h1', { text: 'Devices' }),
-      h('p', { class: 'muted', text: 'Devices that joined through Connect invite links, and what each may do. Cloud Pair computers are listed under Ways to connect.' })),
+      h('p', { class: 'muted', text: 'Invite permissions persist. Other pairings start with Web apps and Internet off each time. Change their permissions here while connected.' })),
     S.role === 'client' ? null : button('Invite someone', { kind: 'primary', iconName: 'link', onclick: openInvite }))]);
     const list = h('ul', { class: 'list' });
     if (!S.devices.length) list.append(h('li', { class: 'list-empty', text: 'No devices yet. When someone joins with your invite link, they appear here.' }));
@@ -2102,15 +2129,19 @@
           h('div', { class: 'meta', text: (d.online ? 'Connected now' : 'Last seen ' + ago(d.last_seen_ms)) + ' · ID ' + d.short_id })),
         button(open ? 'Done' : 'Permissions', { size: 'sm', onclick: () => { if (open) expanded.delete(d.id); else expanded.add(d.id); render(); } }));
       if (open) {
-        const chips = permissionChips(d.permissions, 'perm-' + d.id);
+        const chips = permissionChips(d.permissions, 'perm-' + d.id, !!d.pairing_session);
+        const displayName = h('input', { class: 'input', maxlength: 64, value: name, 'aria-label': 'Display name for ' + name });
         const save = button('Save permissions', { kind: 'primary', size: 'sm' });
         save.onclick = () => busy(save, async () => {
-          try { await api('permissions', { id: d.id, permissions: chosen(chips) }); toast('Saved. ' + name + ' reconnects with the new permissions.'); refresh(); }
+          try { if (!d.id.startsWith('server:') && displayName.value.trim() !== name) await api('rename-peer', { id: d.id, name: displayName.value });
+            await api('permissions', { id: d.id, pairing_session: d.pairing_session, permissions: chosen(chips) }); toast(d.pairing_session ? 'Saved for this connection.' : 'Saved. ' + name + ' reconnects with the new permissions.'); refresh(); }
           catch (error) { toast(error.message, { error: true }); }
         });
-        row.append(h('div', { class: 'details', style: 'flex-basis:100%;padding-left:48px' }, chips,
+        row.append(h('div', { class: 'details', style: 'flex-basis:100%;padding-left:48px' }, d.id.startsWith('server:') ? null : h('label', {class:'field'}, 'Display name in this space', displayName), chips,
           h('div', { class: 'btn-row', style: 'margin-top:12px' }, save,
-            button('Remove device', { kind: 'danger', size: 'sm', onclick: () => removeDevice({ id: d.id, name }) }))));
+            d.pairing_session ? button('Disconnect', {kind:'danger',size:'sm',onclick: async () => {
+              try { await api(d.id.startsWith('server:') ? 'disconnect' : 'close-visitor', {id:d.id}); refresh(); } catch(error){toast(error.message,{error:true});}
+            }}) : button('Remove device', { kind: 'danger', size: 'sm', onclick: () => removeDevice({ id: d.id, name }) }))));
       }
       list.append(row);
     }
@@ -2359,7 +2390,8 @@
 
       if (pairingTab === 'peer_link') {
         const pl = ps.peer_link || {};
-        const keyIn = h('input', { class: 'input', id: 'peer-link-key', value: pl.key || '', 'aria-label': 'Peer Link key', placeholder: 'Paste the key from the other device', spellcheck: 'false' });
+        const keyIn = h('input', { class: 'input', id: 'peer-link-key', value: pl.key || '', 'aria-label': 'Peer Link key', placeholder: 'Your key for invitations you make', spellcheck: 'false' });
+        const otherKey = h('input', { class: 'input', type: 'password', autocomplete: 'off', 'aria-label': 'Key for this invitation', placeholder: 'Key from the other device' });
         const saveKeyBtn = button('Save key', { size: 'sm' });
         const newKeyBtn = button('New key', { size: 'sm' });
         const copyKeyBtn = button('Copy key', { size: 'sm', iconName: 'copy', onclick: () => copy(keyIn.value, 'Peer Link key') });
@@ -2390,7 +2422,8 @@
         offerIn.addEventListener('input', () => showReply(false));
         acceptBtn.onclick = () => busy(acceptBtn, async () => {
           try {
-            const r = await api('peer-link-accept', { message: offerIn.value, authenticator: keyIn.value });
+            const r = await api('peer-link-accept', { message: offerIn.value, authenticator: otherKey.value });
+            otherKey.value = '';
             lastRawReply = r.reply || '';
             lastShareReply = r.share_url || r.reply || '';
             replyOut.value = lastShareReply;
@@ -2425,15 +2458,15 @@
         bodyBox.append(
           h('section', { class: 'section', style: 'margin-top:0' },
             h('h2', { text: 'Peer Link key' }),
-            h('p', { class: 'muted', text: 'Peer Link connects two AutoYou apps with an invitation and a reply that you send yourself. Both devices need the same key: paste the other device\'s key here, or make a new one and copy it there. Keep it private.' }),
-            h('p', { class: 'muted', text: 'The two devices can then chat and call. The other device may also open everything you share under Sharing, including your internet connection if you share it. Your password and device permissions don\'t apply here.' }),
+            h('p', { class: 'muted', text: 'Use this key when you invite another device. Share it privately with that person.' }),
+            h('p', { class: 'muted', text: 'Web apps and internet access start off. Allow them in Devices for this connection only.' }),
             h('p', { class: 'muted', text: 'To open apps that the other device shares, make the invitation on this device.' }),
             h('div', { class: 'field' }, keyIn),
             h('div', { class: 'btn-row', style: 'margin-top:8px' }, saveKeyBtn, newKeyBtn, copyKeyBtn)),
           h('section', { class: 'section' },
             h('h2', { text: 'Accept an invitation' }),
-            h('p', { class: 'muted', text: 'Paste the invitation from the other AutoYou app, then send your reply back to it.' }),
-            h('div', { class: 'field' }, offerIn),
+            h('p', { class: 'muted', text: 'Paste the other device\'s key and invitation below. Send your reply back to it. Your own key stays the same.' }),
+            h('div', { class: 'field' }, otherKey, offerIn),
             h('div', { class: 'btn-row', style: 'margin:8px 0' }, acceptBtn, copyReplyLinkBtn, copyReplyRawBtn),
             replyMeta,
             h('div', { class: 'field' }, replyOut),
@@ -3561,6 +3594,13 @@
               catch (e) { toast(e.message, { error: true }); }
             } })));
         }
+        for (const removed of p.removed_peers || []) {
+          list.append(h('li', { class: 'row' }, h('span', { class: 'body', text: removed.name || removed.id }),
+            button('Allow pairing again', {size: 'sm', onclick: async () => {
+              if (!await confirmDialog({title: 'Allow agent pairing again?', body: 'This device can pair again. You choose which agents to share.', confirm:'Allow'})) return;
+              try {await api('pap-reapprove-peer',{peer_id:removed.id}); await loadPapFull(); refresh();} catch(error){toast(error.message,{error:true});}
+            }})));
+        }
         // Ask an agent that another device shares
         const providers = peers.filter((pr) => pr.advertised_agents?.length && findConnection(pr.peer_id)?.status === 'online');
         const peerSel = h('select', { class: 'input', 'aria-label': 'Device' },
@@ -3731,6 +3771,11 @@
             h('div', { class: 'input-row', style: 'margin-top:12px' }, field, button('Copy', { kind: 'primary', iconName: 'copy', onclick: () => copy(invite.link) })),
             needs ? h('p', { class: 'muted', style: 'margin-top:12px', text: needs }) : null,
             h('div', { class: 'dialog-foot' },
+              invite.single_use ? button('Cancel invites', { kind: 'danger', onclick: async () => {
+                await api('cancel-invites');
+                toast('Open invites cancelled.');
+                api2.close();
+              } }) : null,
               invite.single_use ? button('New link', { iconName: 'refresh', onclick: () => draw() }) : button('Reset link', { kind: 'danger', iconName: 'refresh', onclick: async () => {
                 if (await confirmDialog({ title: 'Reset the share link?', body: 'Links you already sent stop working. Devices that already joined stay connected.', confirm: 'Reset link', danger: true })) draw(true);
               } }),
@@ -3970,6 +4015,10 @@
     }
     try {
       const display = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      if (calls.get(state.session) !== state || !state.pc) {
+        display.getTracks().forEach(track => track.stop());
+        return;
+      }
       const screenTrack = display.getVideoTracks()[0];
       const sender = state.pc.getSenders().find((s2) => s2.track && s2.track.kind === 'video');
       if (sender && screenTrack) {
@@ -4083,6 +4132,10 @@
       sendCall(state.session, { event: 'media_signal', call_id: state.id, signal: 'candidate', candidate: cand }).catch(() => {});
     };
     const media = await acquireCallMedia(state.video);
+    if (calls.get(state.session) !== state || !state.pc || state.pc.signalingState === 'closed') {
+      media.stream?.getTracks().forEach(track => track.stop());
+      throw new ApiError('ended', 'This call has ended.');
+    }
     state.stream = media.stream;
     state.receiveOnly = Boolean(media.receiveOnly);
     if (state.video && !media.video) state.video = false;
@@ -4393,27 +4446,35 @@
         }
         break;
       }
+      case 'relay-failed':
+        toast('Some members missed the last message or file. Check their connections.', {error:true});
+        break;
       case 'transfer': {
         const t = event.transfer;
         if (!t || !t.id) break;
+        const previous = transfersById.get(t.id);
         transfersById.set(t.id, t);
         if (Array.isArray(messages[t.conversation])) {
           const idx = messages[t.conversation].findIndex((m) => m.attachment?.id === t.id);
           if (idx >= 0) messages[t.conversation][idx].attachment = t;
         }
-        renderNav();
-        // Update progress bar in place if visible, avoiding full DOM re-render during fast streaming!
+        const changed = previous?.status !== t.status;
+        if (changed) renderNav();
+        else renderTransferSummary();
         const existingCard = document.querySelector(`[data-transfer-id="${CSS.escape(t.id)}"]`);
         if (existingCard && (t.status === 'sending' || t.status === 'receiving')) {
           const pct = t.size ? Math.min(100, Math.round(((t.transferred || 0) / t.size) * 100)) : 0;
           const bar = existingCard.querySelector('.progress-fill');
           if (bar) bar.style.width = pct + '%';
+          const meta = existingCard.querySelector('.transfer-meta');
+          if (meta) meta.textContent = [t.direction === 'upload' ? 'Sent' : 'Received', formatBytes(t.size), t.speed_bps ? formatBytes(t.speed_bps) + '/s' : null, clock(t.at_ms)].filter(Boolean).join(' · ');
           const sub = existingCard.querySelector('.att-sub');
           if (sub) sub.textContent = [formatBytes(t.size), pct + '%', t.speed_bps ? formatBytes(t.speed_bps) + '/s' : null].filter(Boolean).join(' · ');
-        } else if (route.name === 'convo' && route.id === t.conversation) {
+        } else if (!changed) break;
+        else if (route.name === 'convo' && route.id === t.conversation) {
           if (userBusy() || dialogStack.length) renderPending = true; else render();
         } else if (route.name === 'home') {
-          if (!userBusy() && !dialogStack.length) render();
+          if (userBusy() || dialogStack.length) renderPending = true; else render();
         }
         break;
       }
