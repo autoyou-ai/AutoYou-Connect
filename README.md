@@ -16,9 +16,9 @@ Pick **one installer** on each computer. Different systems can connect to each o
 
 | Computer | Download |
 | --- | --- |
-| Windows | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.4/AutoYou-Connect-81.9.4-Windows-x64-UNOFFICIAL-UNSIGNED-setup.exe) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.4/AutoYou-Connect-81.9.4-Windows-arm64-UNOFFICIAL-UNSIGNED-setup.exe) |
-| Mac | [Apple silicon](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.4/AutoYou-Connect-81.9.4-macOS-arm64-UNOFFICIAL-ADHOC.dmg) / [Intel](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.4/AutoYou-Connect-81.9.4-macOS-x86_64-UNOFFICIAL-ADHOC.dmg) |
-| Ubuntu, Mint or WSL2 | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.4/AutoYou-Connect-81.9.4-Ubuntu-x86_64.deb) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.4/AutoYou-Connect-81.9.4-Ubuntu-arm64.deb) |
+| Windows | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.5/AutoYou-Connect-81.9.5-Windows-x64-UNOFFICIAL-UNSIGNED-setup.exe) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.5/AutoYou-Connect-81.9.5-Windows-arm64-UNOFFICIAL-UNSIGNED-setup.exe) |
+| Mac | [Apple silicon](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.5/AutoYou-Connect-81.9.5-macOS-arm64-UNOFFICIAL-ADHOC.dmg) / [Intel](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.5/AutoYou-Connect-81.9.5-macOS-x86_64-UNOFFICIAL-ADHOC.dmg) |
+| Ubuntu, Mint or WSL2 | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.5/AutoYou-Connect-81.9.5-Ubuntu-x86_64.deb) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.5/AutoYou-Connect-81.9.5-Ubuntu-arm64.deb) |
 
 Windows builds are unsigned. Mac builds are ad-hoc signed and have no Apple
 notarization. Your computer may warn you or block installation.
@@ -38,7 +38,7 @@ notarization. Your computer may warn you or block installation.
 - **WSL2** - Use the Ubuntu package inside Ubuntu. WSLg displays the app.
   To run it on the Windows side, choose the Windows installer instead.
 
-[Release notes and SHA-256 checksums](https://github.com/autoyou-ai/AutoYou-Connect/releases/tag/v81.9.4)
+[Release notes and SHA-256 checksums](https://github.com/autoyou-ai/AutoYou-Connect/releases/tag/v81.9.5)
 
 </details>
 

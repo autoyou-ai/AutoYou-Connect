@@ -85,8 +85,8 @@ connect to the operator's saved computers or alter live settings.
 | Agent invite and server agents | Live server discovery, approved Ollama questions and revocation | Connect peers must support the collection messages to browse files and edit records. An agent invite alone does not grant collection access. |
 | Peer Link replies | Direct text with the existing peer message and automatic reply metadata | A Connect device can answer with its own model. The other app receives text. Collection browsing requires Connect on both computers. |
 | Ways: Telegram Link | Dedicated bots, enrollment, policy and revoke | Synthetic local Bot API integration; no live bot credentials |
-| Ways: Local Pair / Auto Pair | Passwords, codes, offer and reply order, host and join roles | Two-way chat with the v2 desktop runtime and Android client code in an emulator. The Swift Local Pair harness used a Rust data channel. |
-| Ways: Cloud Pair | Providers, callback errors, account computers, shared grant binding, relay envelope | Rust callback/registration/relay tests and browser interaction tests |
+| Ways: Local Pair / Auto Pair | Passwords, codes, offer and reply order, host and join roles | Two-way chat with the v2 desktop runtime and Android client code in an emulator. Swift code completed Local Pair and both Auto Pair formats with a Rust data channel. |
+| Ways: Cloud Pair | Providers, callback errors, account computers, shared grant binding, relay envelope | Rust callback, registration and relay tests, browser interaction tests and a Swift client exchange through a test relay |
 | Ways: Bluetooth Pair | Selection, host state and permission errors | In-memory BLE framing and real local data-channel tests; hardware not exercised |
 | Ways: Peer Link | Offer/answer matching, replay refusal and invitation handling | Rust integration tests and two-way chat with the Android client's Peer Link and WebRTC code in an emulator |
 | Sharing / Devices | Invite security, permissions, per-device removal | Engine tests plus all relevant UI states; these are Connect devices |
@@ -120,6 +120,26 @@ also copies the SwiftPM resource bundle into the app's Resources directory.
 - [GitHub brand toolkit](https://brand.github.com/foundations/logo), archive
   `https://brand.github.com/GitHub_Logos.zip`, black Invertocat SVG/PNG.
 - [GitHub authorization flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps).
+
+## Pairing with other clients
+
+A connection should carry messages in both directions. The Android emulator
+and the v2 desktop runtime each exchanged chat with a Connect host. Android
+covered Local Pair, the two-step and quick forms of Auto Pair, and Peer
+Link. The desktop runtime covered two variants each of Local Pair and Auto Pair.
+A separate AutoYou Server accepted Connect over Local Pair and both Auto Pair
+formats, with and without a second factor.
+
+The Swift tests used the app's Auto Pair parser and the shared Local Pair
+and Cloud Pair code in a Linux test harness. Swift handled the pairing
+messages, including compressed offers. Connect supplied the WebRTC data
+channel. Cloud Pair used a test relay. These checks leave the phone UI,
+physical radios and live account services untested.
+
+For the host, check **On and verified** after saving the six-digit option.
+**Key verified** on its own only confirms the authenticator key. The tests
+decoded the QR in Chromium and WebKit, reloaded the saved choice and checked
+that a code used for one connection could not be used for another.
 
 ## Verification boundaries
 
