@@ -185,6 +185,25 @@ impl HttpResponse {
     }
 }
 
+/// Decode a single form field. Form writers can send spaces as + or %20.
+/// Preserve exact bytes so an invalid escape cannot turn into a password.
+pub(crate) fn decode_form_value(input: &[u8]) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    let mut output = zeroize::Zeroizing::new(Vec::with_capacity(input.len()));
+    let mut bytes = input.iter().copied();
+    while let Some(byte) = bytes.next() {
+        output.push(match byte {
+            b'+' => b' ',
+            b'%' => {
+                let hi = char::from(bytes.next()?).to_digit(16)?;
+                let lo = char::from(bytes.next()?).to_digit(16)?;
+                (hi * 16 + lo) as u8
+            }
+            _ => byte,
+        });
+    }
+    Some(output)
+}
+
 pub(crate) fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 3);
     for b in input.bytes() {

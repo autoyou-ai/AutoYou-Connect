@@ -26,7 +26,6 @@ use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use zeroize::Zeroizing;
 
 const FACTORY_PASSWORD: &str = "autoyou123";
 
@@ -193,10 +192,13 @@ impl LocalSession {
 
     fn check_password(&self, host: &AutoPairHost, body: &[u8]) -> Response<Full<Bytes>> {
         let cfg = host.config_snapshot();
-        let encoded = Zeroizing::new(crate::http_client::percent_encode(&cfg.password));
-        let form = Zeroizing::new(encoded.replace("%20", "+"));
-        let expected = Zeroizing::new(format!("password={}&terms_accepted=1", form.as_str()));
-        if !cfg.security_mode.needs_password() || cfg.password.is_empty() || !bool::from(body.ct_eq(expected.as_bytes())) {
+        let valid = body
+            .strip_prefix(b"password=")
+            .and_then(|value| value.strip_suffix(b"&terms_accepted=1"))
+            .filter(|value| !value.contains(&b'&'))
+            .and_then(crate::http_client::decode_form_value)
+            .is_some_and(|value| bool::from(value.as_slice().ct_eq(cfg.password.as_bytes())));
+        if !cfg.security_mode.needs_password() || cfg.password.is_empty() || !valid {
             return text_resp(StatusCode::UNAUTHORIZED, "password rejected");
         }
         *self.checked.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
@@ -301,6 +303,7 @@ fn text_resp(status: StatusCode, body: impl Into<String>) -> Response<Full<Bytes
 mod tests {
     use super::*;
     use crate::autopair::AutoPairHostConfig;
+    use zeroize::Zeroizing;
 
     fn local_session() -> LocalSession {
         LocalSession { local: Some("127.0.0.1:8001".parse().unwrap()), checked: Mutex::new(None) }
@@ -339,6 +342,17 @@ mod tests {
             assert_eq!(session.check_password(&host, bad).status(), StatusCode::UNAUTHORIZED);
             assert!(session.take_check().is_none());
         }
+        for bad in [
+            b"password=test%2Bpw+abc%&terms_accepted=1".as_slice(),
+            b"password=test%2Bpw+abc%25&extra=1&terms_accepted=1",
+            b"password=test+pw+abc%25&terms_accepted=1",
+        ] {
+            assert_eq!(session.check_password(&host, bad).status(), StatusCode::UNAUTHORIZED);
+            assert!(session.take_check().is_none());
+        }
+        let android = session.check_password(&host, b"password=test%2Bpw%20abc%25&terms_accepted=1");
+        assert_eq!(android.status(), StatusCode::OK);
+        assert!(session.take_check().is_some());
         let res = session.check_password(&host, b"password=test%2Bpw+abc%25&terms_accepted=1");
         assert_eq!(res.status(), StatusCode::OK);
         assert!(!res.headers().contains_key(header::SET_COOKIE));
