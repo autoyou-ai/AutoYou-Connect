@@ -16,7 +16,7 @@
 use crate::autopair::{
     AutoPairClient, AutoPairClientResult, AutoPairHost, AutoPairSecurityMode, SecurityTier, parse_ice_servers_value,
 };
-use crate::http_client::{http_json, is_loopback_host, open_sse_stream, parse_url};
+use crate::http_client::{http_json, is_loopback_host, open_sse_stream, parse_url, percent_encode};
 use autoyou_connect_webrtc::{IceServerSpec, RtcPeerConfig};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -287,20 +287,6 @@ pub struct OAuthLoginAttempt {
     pub code_verifier: String,
     pub client_state: String,
     pub code_rx: oneshot::Receiver<Result<String, String>>,
-}
-
-fn percent_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() * 3);
-    for b in input.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(b as char),
-            _ => {
-                use std::fmt::Write as _;
-                let _ = write!(&mut out, "%{b:02X}");
-            }
-        }
-    }
-    out
 }
 
 fn parse_query_param(query: &str, name: &str) -> Option<String> {

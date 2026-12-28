@@ -22,7 +22,7 @@ use crate::pake::{
 use autoyou_connect_auth::totp::{TotpSecret, unix_seconds};
 use autoyou_connect_webrtc::{DataChannelSpec, DtlsPolicy, IceServerSpec, RtcChannel, RtcPeer, RtcPeerConfig};
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
@@ -92,7 +92,7 @@ pub enum SecurityTier {
     TierB,
 }
 
-/// Compress payload JSON with `z:` + standard base64 of level-9 zlib, matching `AutoYou-Server/pairing_router.py`.
+/// Emit the original Connect `z:` format. Readers also accept URL-safe client output.
 pub fn compress_payload(json_text: &str) -> String {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
     if encoder.write_all(json_text.as_bytes()).is_ok()
@@ -110,7 +110,19 @@ pub fn compress_payload(json_text: &str) -> String {
 pub fn decompress_payload(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if let Some(encoded) = trimmed.strip_prefix("z:") {
-        let compressed = STANDARD.decode(encoded.trim()).map_err(|_| "invalid z: base64 payload".to_string())?;
+        // Mobile and desktop clients can send URL-safe unpadded Base64.
+        // Select one strict decoder and retain the inflated size limit.
+        let encoded = encoded.trim();
+        if encoded.len() > 2 * MAX_DECOMPRESSED_BYTES {
+            return Err("encoded pairing payload exceeds limit".into());
+        }
+        let encoding = match (encoded.contains(['-', '_']), encoded.ends_with('=')) {
+            (true, true) => URL_SAFE,
+            (true, false) => URL_SAFE_NO_PAD,
+            (false, true) => STANDARD,
+            (false, false) => STANDARD_NO_PAD,
+        };
+        let compressed = encoding.decode(encoded).map_err(|_| "invalid z: base64 payload".to_string())?;
         let mut decoder = ZlibDecoder::new(&compressed[..]);
         let mut out = Vec::new();
         let mut buf = [0u8; 4096];
@@ -131,6 +143,23 @@ pub fn decompress_payload(raw: &str) -> Result<String, String> {
         }
         Ok(trimmed.to_string())
     }
+}
+
+#[test]
+fn compressed_client_messages_accept_either_alphabet_with_or_without_padding() {
+    // Python urlsafe_b64encode(zlib.compress(json, 9)).rstrip(b"=").
+    let mobile = "z:eNqrViqpLEhVslLKT0tLLVLSUSpJLS4BcfMUSjIyixWS83MLSktSixSMDJRqAVn-DwM";
+    assert_eq!(decompress_payload(mobile).unwrap(), r#"{"type":"offer","test":"on this computer 20"}"#);
+    let text = "hello from a paired computer ".repeat(60);
+    let packet = compress_payload(&text);
+    let compressed = STANDARD.decode(packet.strip_prefix("z:").unwrap()).unwrap();
+    for engine in [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD] {
+        let message = format!("z:{}", engine.encode(&compressed));
+        assert_eq!(decompress_payload(&message).unwrap(), text);
+    }
+    assert!(decompress_payload("z:bad+_-").is_err());
+    let big = compress_payload(&"x".repeat(MAX_DECOMPRESSED_BYTES + 1));
+    assert!(decompress_payload(&big).is_err());
 }
 
 pub fn sha256_hex(input: &[u8]) -> String {

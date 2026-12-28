@@ -22,9 +22,11 @@ use hyper_util::rt::TokioIo;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+use zeroize::Zeroizing;
 
 const FACTORY_PASSWORD: &str = "autoyou123";
 
@@ -128,12 +130,14 @@ impl LocalPairHost {
                     continue;
                 }
                 let _ = socket.set_nodelay(true);
+                let local = socket.local_addr().ok().filter(|addr| addr.ip().is_loopback() && peer_addr.ip().is_loopback());
+                let session = Arc::new(LocalSession { local, checked: Mutex::new(None) });
                 let host = autopair_host.clone();
                 let lim = limiter.clone();
                 tokio::spawn(async move {
                     let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
-                        let (host, lim) = (host.clone(), lim.clone());
-                        async move { Ok::<_, Infallible>(handle_lan_http(req, peer_addr, host, lim).await) }
+                        let (host, lim, session) = (host.clone(), lim.clone(), session.clone());
+                        async move { Ok::<_, Infallible>(handle_lan_http(req, peer_addr, host, lim, session).await) }
                     });
                     let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(socket), svc).await;
                 });
@@ -158,12 +162,56 @@ impl Drop for LocalPairHost {
     }
 }
 
+// Older desktop clients check the password before sending their offer on
+// localhost. Never issue a login cookie or grant access from this check.
+// Only the next encrypted request on this socket may use their single-step
+// format. The host must still verify that offer and any required code.
+struct LocalSession {
+    local: Option<SocketAddr>,
+    checked: Mutex<Option<Instant>>,
+}
+
+impl LocalSession {
+    fn take_check(&self) -> Option<Instant> {
+        self.checked.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    fn accepts_legacy_offer(&self, checked: Option<Instant>, path: &str, command: &str) -> bool {
+        self.local.is_some()
+            && path == "/api/autopair"
+            && checked.is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+            && crate::pake::is_pake_request(crate::autopair::strip_command_prefix(command, crate::autopair::AUTOPAIR_PREFIX))
+    }
+
+    fn accepts_form(&self, headers: &http::HeaderMap) -> bool {
+        let Some(addr) = self.local else { return false };
+        let Some(authority) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else { return false };
+        (authority == addr.to_string() || authority == format!("localhost:{}", addr.port()))
+            && headers.get(header::ORIGIN).is_some_and(|v| v == format!("http://{authority}").as_str())
+            && headers.get(header::CONTENT_TYPE).is_some_and(|v| v == "application/x-www-form-urlencoded")
+    }
+
+    fn check_password(&self, host: &AutoPairHost, body: &[u8]) -> Response<Full<Bytes>> {
+        let cfg = host.config_snapshot();
+        let encoded = Zeroizing::new(crate::http_client::percent_encode(&cfg.password));
+        let form = Zeroizing::new(encoded.replace("%20", "+"));
+        let expected = Zeroizing::new(format!("password={}&terms_accepted=1", form.as_str()));
+        if !cfg.security_mode.needs_password() || cfg.password.is_empty() || !bool::from(body.ct_eq(expected.as_bytes())) {
+            return text_resp(StatusCode::UNAUTHORIZED, "password rejected");
+        }
+        *self.checked.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+        text_resp(StatusCode::OK, r#"{"success":true,"pairing_required":true}"#)
+    }
+}
+
 async fn handle_lan_http(
     req: Request<Incoming>,
     peer_addr: SocketAddr,
     host: Arc<AutoPairHost>,
     limiter: Arc<Mutex<SlidingWindowLimiter>>,
+    session: Arc<LocalSession>,
 ) -> Response<Full<Bytes>> {
+    let checked = session.take_check();
     let path = req.uri().path().to_string();
     let method = req.method().clone();
     if method == Method::GET && path == "/health" {
@@ -178,6 +226,16 @@ async fn handle_lan_http(
         return text_resp(StatusCode::TOO_MANY_REQUESTS, "rate limited");
     }
 
+    if path == "/login" {
+        if !session.accepts_form(req.headers()) {
+            return text_resp(StatusCode::NOT_FOUND, "not found");
+        }
+        let form = http_body_util::Limited::new(req.into_body(), 4096).collect();
+        return match tokio::time::timeout(Duration::from_secs(5), form).await {
+            Ok(Ok(data)) => session.check_password(&host, &data.to_bytes()),
+            _ => text_resp(StatusCode::BAD_REQUEST, "invalid form"),
+        };
+    }
     let sess_hdr = req
         .headers()
         .get("x-autoyou-session-id")
@@ -193,9 +251,6 @@ async fn handle_lan_http(
         Err(_) => return text_resp(StatusCode::PAYLOAD_TOO_LARGE, "body too large"),
     };
     let raw_body = String::from_utf8_lossy(&body_bytes).trim().to_string();
-
-    // Unauthenticated LAN requests require CPace unless loopback + host explicitly in Normal mode.
-    let require_cpace_only = !peer_addr.ip().is_loopback() || host.config_snapshot().security_mode.needs_password();
 
     let command = match path.as_str() {
         "/api/autopair_hello" => {
@@ -222,6 +277,8 @@ async fn handle_lan_http(
         _ => return text_resp(StatusCode::NOT_FOUND, "not found"),
     };
 
+    let legacy_offer = session.accepts_legacy_offer(checked, &path, &command);
+    let require_cpace_only = session.local.is_none() || (host.config_snapshot().security_mode.needs_password() && !legacy_offer);
     match host.handle_command(&sender_key, &command, "local_pair", require_cpace_only).await {
         Ok(reply) => text_resp(StatusCode::OK, reply),
         Err(AutoPairHostError::RateLimited) => text_resp(StatusCode::TOO_MANY_REQUESTS, "rate limited"),
@@ -238,4 +295,59 @@ fn text_resp(status: StatusCode, body: impl Into<String>) -> Response<Full<Bytes
         .header(header::CACHE_CONTROL, "no-store")
         .body(Full::new(Bytes::from(body.into())))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::autopair::AutoPairHostConfig;
+
+    fn local_session() -> LocalSession {
+        LocalSession { local: Some("127.0.0.1:8001".parse().unwrap()), checked: Mutex::new(None) }
+    }
+
+    #[test]
+    fn password_form_requires_matching_loopback_authority_origin_and_type() {
+        let local = local_session();
+        let lan = LocalSession { local: None, checked: Mutex::new(None) };
+        let mut headers = http::HeaderMap::new();
+        headers.insert(header::HOST, "127.0.0.1:8001".parse().unwrap());
+        headers.insert(header::CONTENT_TYPE, "application/x-www-form-urlencoded".parse().unwrap());
+        assert!(!local.accepts_form(&headers));
+        headers.insert(header::ORIGIN, "http://127.0.0.1:8001".parse().unwrap());
+        assert!(local.accepts_form(&headers));
+        assert!(!lan.accepts_form(&headers));
+        headers.insert(header::ORIGIN, "http://example.invalid:8001".parse().unwrap());
+        assert!(!local.accepts_form(&headers));
+        headers.insert(header::HOST, "example.invalid:8001".parse().unwrap());
+        assert!(!local.accepts_form(&headers));
+        headers.insert(header::HOST, "localhost:8001".parse().unwrap());
+        headers.insert(header::ORIGIN, "http://localhost:8001".parse().unwrap());
+        assert!(local.accepts_form(&headers));
+        headers.insert(header::CONTENT_TYPE, "text/plain".parse().unwrap());
+        assert!(!local.accepts_form(&headers));
+    }
+
+    #[test]
+    fn local_preflight_is_single_use_socket_bound_and_never_a_login() {
+        let (host, _rx) =
+            AutoPairHost::new(AutoPairHostConfig { password: Zeroizing::new("test+pw abc%".to_owned()), ..Default::default() });
+        let session = local_session();
+        let path = "/api/autopair";
+        let command = "/autopair pake1:example";
+        for bad in [b"password=wrong&terms_accepted=1".as_slice(), b"password=test%2Bpw+abc%25"] {
+            assert_eq!(session.check_password(&host, bad).status(), StatusCode::UNAUTHORIZED);
+            assert!(session.take_check().is_none());
+        }
+        let res = session.check_password(&host, b"password=test%2Bpw+abc%25&terms_accepted=1");
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(!res.headers().contains_key(header::SET_COOKIE));
+        assert!(local_session().take_check().is_none());
+        let checked = session.take_check();
+        assert!(session.accepts_legacy_offer(checked, path, command));
+        assert!(!session.accepts_legacy_offer(session.take_check(), path, command));
+        assert!(!session.accepts_legacy_offer(checked, "/api/autopair_hello", command));
+        assert!(!session.accepts_legacy_offer(checked, path, "/autopair plain"));
+        assert!(!session.accepts_legacy_offer(Instant::now().checked_sub(Duration::from_secs(31)), path, command));
+    }
 }

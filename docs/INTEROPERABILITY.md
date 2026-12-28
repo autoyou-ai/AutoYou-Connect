@@ -85,7 +85,7 @@ connect to the operator's saved computers or alter live settings.
 | Agent invite and server agents | Live server discovery, approved Ollama questions and revocation | Connect peers must support the collection messages to browse files and edit records. An agent invite alone does not grant collection access. |
 | Peer Link replies | Direct text with the existing peer message and automatic reply metadata | A Connect device can answer with its own model. The other app receives text. Collection browsing requires Connect on both computers. |
 | Ways: Telegram Link | Dedicated bots, enrollment, policy and revoke | Synthetic local Bot API integration; no live bot credentials |
-| Ways: Local Pair / Auto Pair | Password modes, copy/paste stages, host/join roles | Real local Rust pairing sessions and Python wire vectors |
+| Ways: Local Pair / Auto Pair | Passwords, codes, offer and reply order, host and join roles | Local Rust sessions, mobile message fixtures and two-way chat with the v2 desktop runtime |
 | Ways: Cloud Pair | Providers, callback errors, account computers, shared grant binding, relay envelope | Rust callback/registration/relay tests and browser interaction tests |
 | Ways: Bluetooth Pair | Selection, host state and permission errors | In-memory BLE framing and real local data-channel tests; hardware not exercised |
 | Ways: Peer Link | Offer/answer matching, replay refusal and invitation handling | Pairing-crate and application integration tests |

@@ -185,6 +185,20 @@ impl HttpResponse {
     }
 }
 
+pub(crate) fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 3);
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(b as char),
+            _ => {
+                use std::fmt::Write as _;
+                let _ = write!(&mut out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
 /// Perform an HTTP/HTTPS request with optional headers, body, and timeout.
 pub async fn http_request(
     method: Method,

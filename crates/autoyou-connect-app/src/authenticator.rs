@@ -40,7 +40,7 @@ fn field<'a>(body: &'a Value, key: &str) -> &'a str {
 }
 
 pub(super) fn require_verified(engine: &Engine) -> Result<(), ApiError> {
-    if !engine.node.host().snapshot().totp.is_some_and(|r| r.last_step.is_some()) {
+    if engine.node.host().snapshot().totp.is_none_or(|r| r.last_step.is_none()) {
         return Err(ApiError::new("setup_required", "Set up the authenticator and verify a code first."));
     }
     Ok(())

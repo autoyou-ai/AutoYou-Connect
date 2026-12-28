@@ -161,3 +161,8 @@ restores your previous settings. A managed file takes precedence.
   access to them. Keep the dashboard URL and its session token private.
 * For sign-in to an AutoYou server on another computer, use a valid HTTPS
   certificate. A separate Local Pair session uses its own password exchange.
+  Older desktop clients may check a password over HTTP on the same computer.
+  This check creates no login session. It expires after 30 seconds or the
+  next request on that connection. The host still verifies the encrypted
+  offer and any required authenticator code. The password form is unavailable
+  to other computers.
