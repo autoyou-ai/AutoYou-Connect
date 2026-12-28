@@ -132,7 +132,8 @@ stop sharing. Friends can keep copies they already saved.
 <details>
 <summary>How do I use a local model, with or without a friend?</summary>
 
-Run Ollama or start llama.cpp's `llama-server` with a local chat model.
+Run Ollama with a local GGUF or Safetensors chat model, or start
+llama.cpp's `llama-server` with a local chat model.
 Open **Agent settings**, select the service, check its port and choose
 **Find models**. You can download a model through Ollama. Check its license
 and disk requirements first. Once installed, you can chat privately offline.
@@ -167,8 +168,10 @@ agents with 256 items each. Attachments are limited to 256 MiB each and
 ## Approve individual model questions
 
 Open **Personal Agents**. On a fresh installation, nothing is shared.
-If you already run Ollama with a local GGUF chat model, you can use it
-without an AutoYou server.
+You can run a local Ollama chat model without an AutoYou server. The current
+source supports GGUF and Safetensors. Older builds that say "No local GGUF
+models found" skip Safetensors models. Use a Connect build with Safetensors
+support and keep the model already installed in Ollama.
 
 1. Choose **Set up Local AI** and **Find models**. Pick one, add instructions
    and click **Save model**. Use **Try privately** to check its answers.

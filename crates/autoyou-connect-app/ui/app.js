@@ -2654,10 +2654,11 @@
 
   // ----- Personal Agents (the Personal Agent Protocol, PAP, in code and docs) -----
   const LOCAL_MODEL = 'connect_local_model';
+  const noOllamaModels = 'No compatible local models found. Check that Ollama has a GGUF or Safetensors chat model on this port.';
   let agentsTab = 'shares';
   let agentsSearch = '';
   let papFullCache = null;
-  const personal = window.createPersonalAgents({ h, button, icon, busy, dialog, dialogHead, confirmDialog,
+  const personal = window.createPersonalAgents({ noOllamaModels, h, button, icon, busy, dialog, dialogHead, confirmDialog,
     api, toast, avatar, plural, formatBytes, connections, refresh, go, getPeers: () => papFullCache?.offline_peers || [] });
   let lastOfflineInvite = null;
   // A request to another device that its owner still has to approve: { id, retry }.
@@ -2944,7 +2945,7 @@
           const { models: found } = await api('pap-local-models', { port: requested });
           if (Number(port.value) !== requested) return;
           populate(found);
-          status.textContent = found.length ? 'Choose a local chat model.' : 'No local GGUF models found. Install a chat model in Ollama first.';
+          status.textContent = found.length ? 'Choose a local chat model.' : noOllamaModels;
         } catch (err) { status.textContent = err.message; }
       });
       save.onclick = () => busy(save, async () => {

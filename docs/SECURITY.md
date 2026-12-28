@@ -70,9 +70,11 @@ verifier, never the password.
 - Server agents also require a live offer from a connected server. The server
   enforces its own grants. Connect does not ship an inventory of installed agents.
 - Local AI is optional. Choose a trusted local Ollama service. Connect talks to
-  127.0.0.1 on the owner's chosen port. It checks for local GGUF models and
-  rejects remote model markers. The owner controls the runtime and its network
-  access. For offline use, disable Ollama cloud features and verify the runtime.
+  127.0.0.1 on the owner's chosen port. It accepts local GGUF and Safetensors
+  chat models and rejects remote model markers. Before sending text, Connect
+  rechecks the installed digest and verifies text completion support.
+  The owner controls the runtime and its network access. For offline use,
+  disable Ollama cloud features and verify the runtime.
 - Local instructions are stored in `pap.json` in the profile. Models may repeat
   them. Never include passwords, keys or confidential information. An approved
   question goes to the selected model. The owner can read requests. Activity

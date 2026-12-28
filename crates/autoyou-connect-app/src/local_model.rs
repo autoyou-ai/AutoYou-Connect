@@ -65,6 +65,17 @@ async fn call(port: u16, path: &'static str, payload: Option<Value>, seconds: u6
     .map_err(|_| ApiError::new("model_timeout", "The local service took too long to answer."))?
 }
 
+// Ollama handles the weights. Keep discovery and validation on the same local allowlist.
+fn local_ollama_model(info: &Value) -> bool {
+    info["remote_host"].is_null()
+        && info["remote_model"].is_null()
+        && matches!(info["details"]["format"].as_str(), Some("gguf" | "safetensors"))
+}
+
+fn supports_completion(info: &Value) -> bool {
+    info["capabilities"].as_array().is_some_and(|v| v.iter().any(|x| x == "completion"))
+}
+
 pub async fn models(port: u16) -> Result<Vec<Value>, ApiError> {
     let reply = call(port, "/api/tags", None, 5).await?;
     let rows = reply["models"].as_array().ok_or_else(offline)?;
@@ -76,9 +87,9 @@ pub async fn models(port: u16) -> Result<Vec<Value>, ApiError> {
             if !(1..=180).contains(&name.len())
                 || name.chars().any(char::is_control)
                 || name.to_ascii_lowercase().contains("cloud")
-                || !row["remote_host"].is_null()
-                || !row["remote_model"].is_null()
-                || row["details"]["format"] != "gguf"
+                || !local_ollama_model(row)
+                // Older Ollama versions only report capabilities in /api/show.
+                || (!row["capabilities"].is_null() && !supports_completion(row))
                 || row["size"].as_u64()? == 0
                 || digest.len() != 64
                 || !digest.bytes().all(|b| b.is_ascii_hexdigit())
@@ -100,11 +111,7 @@ impl Model {
             return Err(ApiError::invalid("The selected model is missing or changed. Check for models again."));
         }
         let meta = call(self.port, "/api/show", Some(json!({"model":self.name})), 10).await?;
-        if !meta["remote_model"].is_null()
-            || !meta["remote_host"].is_null()
-            || meta["details"]["format"] != "gguf"
-            || !meta["capabilities"].as_array().is_some_and(|v| v.iter().any(|x| x == "completion"))
-        {
+        if !local_ollama_model(&meta) || !supports_completion(&meta) {
             return Err(ApiError::invalid("Choose a local Ollama text model with chat support."));
         }
         Ok(())

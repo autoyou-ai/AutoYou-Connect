@@ -115,7 +115,7 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory site/demo</code></pre>
         <p>Save and try it privately. To share, turn on <strong>Share</strong> and choose <strong>Manage devices</strong> or <strong>Invite a device</strong>. Your friend can ask a question under <strong>Devices and questions</strong>. Review it under <strong>Approvals</strong> and choose <strong>Allow once</strong> to answer.</p>
         <details>
           <summary>What do I need to install?</summary>
-          <p>Local AI needs Ollama and a compatible local GGUF chat model on the host. Connect includes neither model weights nor a model runner. It sends text to the local port you choose. The model may repeat your instructions, so keep secrets out.</p>
+          <p>Local AI needs Ollama and a local chat model on the host. The current source supports GGUF and Safetensors. Older builds only list GGUF models. Connect includes neither model weights nor a model runner. It sends text to the local port you choose. The model may repeat your instructions, so keep secrets out.</p>
           <p>AutoYou Server is optional. If you connect one, its owner chooses which agents you can use. Neither option is required for app sharing, files, chat or desktop sharing.</p>
         </details>
       </div>

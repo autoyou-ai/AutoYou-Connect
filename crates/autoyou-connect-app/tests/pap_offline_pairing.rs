@@ -324,19 +324,49 @@ async fn local_chat_is_explicit_scoped_and_approved_once() {
                         let reply = match path.as_str() {
                             "/api/tags" => json!({"models":[
                                 {"name":"bit:tiny","size":77,"digest":"a".repeat(64),"details":{"format":"gguf"}},
+                                {"name":"local:mini","size":77,"digest":"d".repeat(64),"details":{"format":"safetensors"},
+                                 "capabilities":["completion","vision","thinking","tools"]},
+                                {"name":"vector:mini","size":77,"digest":"9".repeat(64),"details":{"format":"safetensors"},
+                                 "capabilities":["embedding"]},
+                                {"name":"unknown:tiny","size":77,"digest":"e".repeat(64),"details":{"format":"other"}},
+                                {"name":"remote:tiny","size":77,"digest":"f".repeat(64),"details":{"format":"safetensors"},
+                                 "remote_model":"external:tiny"},
                                 {"name":"net:tiny","size":77,"digest":"b".repeat(64),"remote_host":"example.invalid","details":{"format":"gguf"}},
                                 {"name":"net:cloud","size":77,"digest":"c".repeat(64),"details":{"format":"gguf"}}]}),
-                            "/api/show" => json!({"capabilities":["completion"],"details":{"format":"gguf"}}),
+                            "/api/show" => {
+                                let query: Value = serde_json::from_slice(&bytes).unwrap();
+                                let format = match query["model"].as_str() {
+                                    Some("bit:tiny") => "gguf",
+                                    Some("local:mini") => "safetensors",
+                                    _ => panic!("unexpected model"),
+                                };
+                                json!({"capabilities":["completion"],"details":{"format":format}})
+                            }
                             "/api/chat" => {
                                 let q: Value = serde_json::from_slice(&bytes).unwrap();
-                                assert_eq!(q["model"], "bit:tiny");
-                                assert_eq!(
-                                    q["messages"],
-                                    json!([{"role":"system","content":"Use short replies."},{"role":"user","content":"Say hello"}])
-                                );
-                                assert!(q.get("tools").is_none() && q["stream"] == false);
-                                calls.fetch_add(1, Ordering::SeqCst);
-                                json!({"done":true,"message":{"role":"assistant","content":"Hello, world!"}})
+                                assert!(q.get("tools").is_none() && q["stream"] == false && q["think"] == false);
+                                let reply = match q["model"].as_str() {
+                                    Some("local:mini") => {
+                                        assert_eq!(q["messages"].as_array().unwrap().len(), 1);
+                                        assert_eq!(q["messages"][0]["role"], "user");
+                                        match q["messages"][0]["content"].as_str() {
+                                            Some("Private check") => "Private answer",
+                                            Some("Agent check") => "Agent answer",
+                                            _ => panic!("unexpected question"),
+                                        }
+                                    }
+                                    Some("bit:tiny") => {
+                                        assert_eq!(
+                                            q["messages"],
+                                            json!([{"role":"system","content":"Use short replies."},
+                                                   {"role":"user","content":"Say hello"}])
+                                        );
+                                        calls.fetch_add(1, Ordering::SeqCst);
+                                        "Hello, world!"
+                                    }
+                                    _ => panic!("unexpected chat model"),
+                                };
+                                json!({"done":true,"message":{"role":"assistant","content":reply}})
                             }
                             _ => panic!("unexpected endpoint"),
                         };
@@ -353,7 +383,24 @@ async fn local_chat_is_explicit_scoped_and_approved_once() {
     let enable = json!({"agent_name":name,"enabled":true,"access_mode":"read_only"});
     assert!(dispatch(&host, "pap-set-agent-share", &enable).await.is_err());
     let available = dispatch(&host, "pap-local-models", &json!({"port":port})).await.unwrap();
-    assert_eq!(available["models"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        available["models"],
+        json!([{"name":"bit:tiny","digest":"a".repeat(64)},{"name":"local:mini","digest":"d".repeat(64)}])
+    );
+    let query = json!({"op":"models","provider":"ollama","port":port});
+    assert_eq!(dispatch(&host, "personal-agent", &query).await.unwrap(), available);
+    let local = json!({"port":port,"digest":"d".repeat(64),"name":"local:mini","instructions":""});
+    dispatch(&host, "pap-local-save", &json!({"model":local})).await.unwrap();
+    assert_eq!(dispatch(&host, "pap-local-settings", &json!({})).await.unwrap()["model"], local);
+    let private = dispatch(&host, "pap-local-test", &json!({"prompt":"Private check"})).await.unwrap();
+    assert_eq!(private["text"], "Private answer");
+    let setup = json!({"op":"configure","name":"Private notebook","provider":"ollama","instructions":"","model":local});
+    let agent = dispatch(&host, "personal-agent", &setup).await.unwrap()["agent"].clone();
+    let question = json!({"op":"ask","agent":agent,"message":"Agent check"});
+    let answer = dispatch(&host, "personal-agent", &question).await.unwrap();
+    assert_eq!(answer["text"], "Agent answer");
+    assert_eq!(answer["ai"], true);
+
     let mut save = json!({"model":{"port":port,"digest":"f".repeat(64),"name":"bit:tiny","instructions":"Use short replies."}});
     assert!(dispatch(&host, "pap-local-save", &save).await.is_err());
     save["model"]["digest"] = json!("a".repeat(64));

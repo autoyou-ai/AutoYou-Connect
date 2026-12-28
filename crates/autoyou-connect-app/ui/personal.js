@@ -2,7 +2,7 @@
 // The browser and Tauri window share the same owner API. No model URLs,
 // credentials or local file paths are provided by the other device.
 'use strict';
-window.createPersonalAgents = function ({ h, button, icon, busy, dialog, dialogHead, confirmDialog,
+window.createPersonalAgents = function ({ noOllamaModels, h, button, icon, busy, dialog, dialogHead, confirmDialog,
   api, toast, avatar, plural, formatBytes, connections, refresh, getPeers, go }) {
   const call = (op, body = {}) => api('personal-agent', { op, ...body });
   const warn = (e) => toast(e.message || String(e), { error: true });
@@ -65,7 +65,8 @@ window.createPersonalAgents = function ({ h, button, icon, busy, dialog, dialogH
           const { models: found } = await call('models', { provider: provider.value, port: portNumber });
           if (n !== generation) return;
           setChoices(found, preferred || current?.model?.name);
-          result.textContent = found.length ? 'Choose an installed model above.' : 'No models found on this port.';
+          result.textContent = found.length ? 'Choose an installed model above.' :
+            (provider.value === 'ollama' ? noOllamaModels : 'No models found on this port.');
         } catch (e) {
           if (n === generation) result.textContent = 'Start ' + (provider.value === 'llama' ? 'llama-server with a model' : 'Ollama') + ' and check the port. You can save without a model.';
         }

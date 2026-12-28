@@ -174,11 +174,12 @@ listed its name in `shared_agents`. Disconnecting withdraws its offer.
 An offline policy alone cannot route a request.
 
 The reserved name `connect_local_model` routes only to the owner's configured
-Ollama port on IPv4 loopback. The host chooses a local GGUF chat model and may
-supply system instructions. Connect checks the model digest and capabilities
-before each run. Each request starts a separate text conversation with no
-tools. The owner must approve each remote question. Peers cannot set the
-port, model or system message. Local requests never fall back to a server.
+Ollama port on IPv4 loopback. The host chooses a local GGUF or Safetensors
+chat model and may supply system instructions. Connect checks the model
+digest and capabilities before each run. Each request starts a separate
+text conversation with no tools. The owner must approve each remote
+question. Peers cannot set the port, model or system message. Local
+requests never fall back to a server.
 
 | Event | Direction | Meaning |
 | --- | --- | --- |
