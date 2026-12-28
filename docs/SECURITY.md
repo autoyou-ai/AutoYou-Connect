@@ -1,11 +1,16 @@
 # AutoYou Connect security model
 
-Connect follows zero-trust rules: no network position (LAN, VPN, loopback,
-relay) earns trust, every request is authenticated and authorised on its
-own, permissions are least-privilege and revocable, and nothing in the path
-needs to be trusted.
+Treat an invite as a temporary key. Send it privately to a person you trust.
+Check each device's permissions before sharing. Expiring an invitation leaves
+existing pairings in place. Remove a device to revoke its access.
 
-## Properties
+**Peer Link uses separate permissions.** The person you connect to with a
+Peer Link key can open the web apps under Sharing and use internet sharing
+if enabled. The password and per-device permissions for a regular invite
+do not apply to that session. Review Sharing before accepting or creating
+a Peer Link. Disconnect it separately.
+
+## Regular Connect invitations
 
 | Rule | How Connect meets it |
 |---|---|
@@ -13,7 +18,7 @@ needs to be trusted.
 | No relay trusted for payload | The `autoyou-connect://` link names the host key (any `quic://` hint in the ticket is validated to name the identical host key). Relays and routers carry encrypted transport payloads and may observe connection metadata. Invite-delivery channels receive a bearer enrollment credential: deliver it privately and verify its source. Key pinning does not make an attacker-supplied invite trustworthy. |
 | Explicit enrollment | A device pairs only by redeeming a link secret (single-use by default, enforced against both wall-clock and monotonic `Instant` deadlines), plus the password and authenticator code when the host requires them, plus optional operator approval (`Approver`). |
 | Per-request authorization | Every frame is checked for the admitted generation, grant expiry and the lane's scope before it is parsed; envelopes also need their message-type scope (input control needs `control` in addition to `media`). |
-| Least privilege | Default scopes: chat, browser, files, media, peer. `control` (remote input) and `proxy` (internet through the host) are never default; the proxy additionally refuses loopback, private, CGNAT, link-local, NAT64 (`64:ff9b::`), 6to4 (`2002::`), Teredo (`2001:0::`), and discard (`100::`) destinations unless the operator enables LAN access. Only operator-registered services are reachable. |
+| Least privilege | Paired devices initially have chat, browser, files, media, peer and Personal Agents scopes. Each agent still needs an explicit grant. `control` (remote input) and `proxy` (internet through the host) are never default; the proxy additionally refuses loopback, private, CGNAT, link-local, NAT64 (`64:ff9b::`), 6to4 (`2002::`), Teredo (`2001:0::`), and discard (`100::`) destinations unless the operator enables LAN access. Only operator-registered services are reachable. |
 | Continuous verification | Optional password + code on every session (`--strict`); generations and authorization epochs advance monotonically even across re-pairing and are persisted before use, so a replayed or stale session is rejected; ping keeps liveness and RTT visible. |
 | Immediate revocation | Revoking a device or changing its scopes disconnects its live sessions at once; rotating the link secret retires every shared link. |
 | Bounded resources & key hygiene | End-to-end inbound byte permits (`OwnedSemaphorePermit` held until application dequeue), pre-admission frame/size budgets, per-lane payload limits checked before allocation, bounded reordering with FIFO tombstones, credit flow control, attempt limiting with exponential lockout, `Zeroizing` buffers on seeds/passwords/PBKDF2 keys, trusted-origin-only loopback CORS, and strict Tauri WebView CSP. |
@@ -100,5 +105,9 @@ verifier, never the password.
   (DPAPI, Keychain, Android Keystore) belongs in the platform adapters.
 * `public` mode uses Iroh's public relays to reach peers behind NAT; they
   forward encrypted packets only. Use `direct` or your own relay to avoid them.
-* Dashboard calls use the browsers' WebRTC; with no ICE servers configured
-  only directly reachable addresses are tried.
+* Browser calls and Peer Link can use public discovery servers by default.
+  Your choice of invite relay does not change those services. Private call
+  credentials stay on the device. A local browser that handles a call needs
+  access to them. Keep the dashboard URL and its session token private.
+* For sign-in to an AutoYou server on another computer, use a valid HTTPS
+  certificate. A separate Local Pair session uses its own password exchange.

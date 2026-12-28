@@ -1,5 +1,8 @@
 # Hosting a space in Docker
 
+To run a private relay for invite links, follow the [relay setup](relay/README.md).
+Use the steps below to run a Connect host that people join.
+
 A hosted space is the CLI's `host` running in a container: people join it
 from the desktop app with its `autoyou-connect://connect` link, see who is online,
 chat together, and open the apps it shares.

@@ -4,8 +4,9 @@
 They open your app in a browser while you keep coding. Both of you need
 Connect. Neither of you needs an account for an invite.
 
-Want to fix a bug together? You can also show one screen, hand over control
-or let a friend ask your local AI model a question. You choose each separately.
+Want to fix a bug together? Show one screen or invite them to take control.
+For game night, share the track files and let a model on your computer
+answer questions about the rules. You choose what to share.
 
 ![A game running on localhost reaches a friend's browser through Connect](site/assets/share.svg)
 
@@ -32,7 +33,8 @@ notarization. Your computer may warn you or block installation.
 - **Ubuntu** - Run `dpkg --print-architecture`. Choose Intel or AMD for
   `amd64` and Arm for `arm64`. From the download folder, run
   `sudo apt install ./filename.deb`, replacing `filename.deb` with your file.
-  The packages are built on Ubuntu 24.04.
+  The packages are built on Ubuntu 24.04. The Intel or AMD package also
+  works on Linux Mint 22.3 Cinnamon.
 - **WSL2** - Use the Ubuntu package inside Ubuntu. WSLg displays the app.
   To run it on the Windows side, choose the Windows installer instead.
 
@@ -139,7 +141,7 @@ Open **Agent settings**, select the service, check its port and choose
 and disk requirements first. Once installed, you can chat privately offline.
 Connect uses the running service on this computer. Model files are separate.
 
-Both **Local AI** and **Agent settings** have two controls after you pick
+**In the source build**, both **Local AI** and **Agent settings** have two controls after you pick
 a model. New setups use **Auto** thinking and **As generated** replies.
 Existing setups keep their behavior until you edit them.
 
@@ -187,8 +189,8 @@ source supports GGUF and Safetensors. Older builds that say "No local GGUF
 models found" skip Safetensors models. Use a Connect build with Safetensors
 support and keep the model already installed in Ollama.
 
-1. Choose **Set up Local AI** and **Find models**. Pick one, set **Thinking**
-   and **Stream replies**, add instructions and click **Save model**. Use **Try privately** to check its answers.
+1. Choose **Set up Local AI** and **Find models**. Pick one, add instructions
+   and click **Save model**. Use **Try privately** to check its answers.
    Keep secrets out of the instructions. A model can repeat them.
 2. Turn on **Share**. Choose **Manage devices** to allow a paired device,
    or **Invite a device** to pair a new one.
@@ -240,10 +242,13 @@ Connect encrypts the connection between devices. When a direct path is
 unavailable, a relay can carry the encrypted traffic and see connection
 metadata. You can keep the app on your computer without publishing its port
 on the internet. Stop the host and the app goes offline for your friend.
+If you run Docker, you can [host a space](platforms/docker/README.md) or
+[run your own invite relay](platforms/docker/relay/README.md).
 
 **Peer Link** is a separate way to pair. It uses its own key and can open
-all your shared web apps, regardless of the invite password and individual
-device permissions. Use a regular invite for the steps above.
+all your shared web apps and use internet sharing if enabled. The regular
+invite password and per-device permissions do not apply to Peer Link.
+Use a regular invite for the steps above.
 
 </details>
 

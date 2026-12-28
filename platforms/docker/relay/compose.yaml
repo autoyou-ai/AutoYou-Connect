@@ -1,0 +1,20 @@
+services:
+  relay:
+    build: .
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=1m,mode=1777,noexec,nosuid,nodev
+    environment:
+      RELAY_DEVICE_IDS: "${RELAY_DEVICE_IDS:?Supply the Connect device IDs to allow}"
+    volumes:
+      - type: bind
+        source: "${RELAY_TLS_DIR:?Set an absolute folder with chain.pem and key.pem}"
+        target: /tls
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "${RELAY_LISTEN_IP:-127.0.0.1}:${RELAY_PORT:-8443}:8443/tcp"
