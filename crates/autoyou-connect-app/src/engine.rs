@@ -2661,6 +2661,7 @@ impl Engine {
         json!({
             "me": {"id": node.endpoint_id(), "short_id": short_id(&node.endpoint_id()), "name": host.name},
             "onboarded": settings.onboarded,
+            "bluetooth_available": cfg!(not(target_os = "android")),
             "role": settings.role,
             "sharing": {
                 "mode": host.security, "autoyou_mode": host.security.autoyou_name(),

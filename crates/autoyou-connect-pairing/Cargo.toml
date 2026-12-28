@@ -44,6 +44,8 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 webpki-roots = "1.0.12"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# The Linux peripheral uses BlueZ. Android requires a native GATT bridge.
+[target.'cfg(not(target_os = "android"))'.dependencies]
 btleplug.workspace = true
 ble-peripheral-rust.workspace = true
 

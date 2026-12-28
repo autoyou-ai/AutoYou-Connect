@@ -5,8 +5,7 @@
 //! sharing primitives for AutoYou Connect.
 //!
 //! Pure, IO-free, WASM-safe contract shared across the Rust desktop app, CLI,
-//! UniFFI mobile shells, and Chrome companion. Mirrors
-//! `AutoYou-Server/shared/pap/agent_sharing.py` and `offline_pairing.py`.
+//! UniFFI mobile shells, and Chrome companion. Matches the server agent sharing and offline pairing formats.
 
 use crate::ProtocolError;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -157,7 +156,7 @@ impl PapTicketMetadata {
 const PAP_TICKET_SIGNING_DOMAIN: &[u8] = b"AutoYou-PAP-Offline-Ticket-v1\0";
 
 /// Standalone Offline PAP Pairing Ticket (`aypap1.<base64url>`), signed by the host.
-/// Interoperable with `AutoYou-Server/shared/pap/offline_pairing.py`.
+/// Interoperable with AutoYou Server offline pairing.
 ///
 /// This crate does no cryptography beyond hashing, so [`Self::sign`] and
 /// [`Self::decode`] take the Ed25519 step from the caller. There is no way to
@@ -376,7 +375,7 @@ pub fn detect_mutating_intent(prompt: &str, intent_hint: &str, action: &str) -> 
         return true;
     }
     let combined = format!("{action} {prompt}").to_ascii_lowercase();
-    // The same words as `_MUTATING_INTENT_RE` in AutoYou-Server/shared/pap/agent_sharing.py.
+    // These server-compatible hints are never a substitute for approval.
     const VERBS: &[&str] = &[
         "delete",
         "remove",

@@ -630,7 +630,7 @@
           try { const r = await api('pap-kill-switch'); toast('Paused ' + plural(r.disabled_count || 0, 'shared agent') + '.'); refresh(true); }
           catch (e) { toast(e.message, { error: true }); }
         } },
-        { icon: 'link', title: 'Ways to connect', sub: platform.store ? 'Telegram, Local, Auto, Bluetooth' : 'Telegram, Local, Auto, Cloud, Bluetooth', run: () => go('/pairing') },
+        { icon: 'link', title: 'Ways to connect', sub: 'Telegram, Local, Auto' + (platform.store ? '' : ', Cloud') + (S.bluetooth_available === false ? '' : ', Bluetooth'), run: () => go('/pairing') },
         S.role === 'client' ? null : { icon: 'apps', title: 'Share an app or your internet connection', sub: 'Sharing', run: () => { shareFocus = true; go('/sharing'); } },
         { icon: 'bolt', title: 'Role: Both (host and join)', sub: S.role === 'both' ? 'Active' : 'Switch', run: () => api('role', { role: 'both' }).then(() => refresh(true)) },
         { icon: 'server', title: 'Role: Host only', sub: S.role === 'host' ? 'Active' : 'Switch', run: () => api('role', { role: 'host' }).then(() => refresh(true)) },
@@ -2327,7 +2327,7 @@
       ['cloud', 'Cloud Pair'],
       ['bluetooth', 'Bluetooth Pair'],
       ['peer_link', 'Peer Link'],
-    ].filter(([id]) => !(platform.store && id === 'cloud'));
+    ].filter(([id]) => !(platform.store && id === 'cloud') && !(id === 'bluetooth' && S.bluetooth_available === false));
     if (!tabs.some(([id]) => id === pairingTab)) pairingTab = 'offline_pap';
     const tabBar = h('div', { class: 'segmented subnav', role: 'tablist', 'aria-label': 'Ways to connect' });
     const bodyBox = h('div', {});

@@ -19,9 +19,9 @@ use autoyou_connect_pairing::autopair::{
     AutoPairClient, AutoPairClientPending, AutoPairClientResult, AutoPairHost, AutoPairHostConfig, AutoPairSecurityMode,
     IncomingPairedSession, SecurityTier,
 };
-use autoyou_connect_pairing::bluetooth_pair::{
-    BlePeripheralHost, BluetoothPairClient, BluetoothTargetStore, BtleplugClient, DiscoveredBleTarget,
-};
+use autoyou_connect_pairing::bluetooth_pair::BluetoothTargetStore;
+#[cfg(not(target_os = "android"))]
+use autoyou_connect_pairing::bluetooth_pair::{BlePeripheralHost, BluetoothPairClient, BtleplugClient, DiscoveredBleTarget};
 use autoyou_connect_pairing::cloud_pair::{CloudPairClient, CloudPairHost, CloudPairState, oauth_providers, start_oauth_login};
 use autoyou_connect_pairing::cpace::CPaceClientHandshake;
 use autoyou_connect_pairing::local_pair::{LocalPairClient, LocalPairHost};
@@ -600,6 +600,7 @@ pub struct PairingManager {
     telegram_host: tokio::sync::Mutex<Option<TelegramLinkHost>>,
     local_host: tokio::sync::Mutex<Option<LocalPairHost>>,
     cloud_host: tokio::sync::Mutex<Option<CloudPairHost>>,
+    #[cfg(not(target_os = "android"))]
     ble_host: tokio::sync::Mutex<Option<BlePeripheralHost>>,
     cloud_client: CloudPairClient,
     cloud_login: Arc<Mutex<CloudLoginStatus>>,
@@ -648,6 +649,7 @@ impl PairingManager {
             telegram_host: tokio::sync::Mutex::new(None),
             local_host: tokio::sync::Mutex::new(None),
             cloud_host: tokio::sync::Mutex::new(None),
+            #[cfg(not(target_os = "android"))]
             ble_host: tokio::sync::Mutex::new(None),
             cloud_client,
             cloud_login: Arc::new(Mutex::new(CloudLoginStatus::default())),
@@ -785,6 +787,7 @@ impl PairingManager {
             let base = self.cloud_client.state_snapshot().base_url;
             let _ = self.configure_cloud_host(true, Some(&base), Some(&cfg.cloud_server_id), Some(&cfg.cloud_server_token)).await;
         }
+        #[cfg(not(target_os = "android"))]
         if cfg.ble_host_enabled {
             let adv = if cfg.ble_advertise_name.trim().is_empty() {
                 self.autopair_host.config_snapshot().server_name
@@ -808,6 +811,7 @@ impl PairingManager {
         if let Some(cl) = self.cloud_host.lock().await.take() {
             cl.stop();
         }
+        #[cfg(not(target_os = "android"))]
         if let Some(ble) = self.ble_host.lock().await.take() {
             ble.stop();
         }
@@ -847,7 +851,10 @@ impl PairingManager {
         let tg_live = self.telegram_host.lock().await;
         let loc_live = self.local_host.lock().await;
         let cloud_live = self.cloud_host.lock().await;
-        let ble_live = self.ble_host.lock().await;
+        #[cfg(not(target_os = "android"))]
+        let advertised_name = self.ble_host.lock().await.as_ref().map(|host| host.advertised_name().to_owned());
+        #[cfg(target_os = "android")]
+        let advertised_name: Option<String> = None;
         let cloud_st = self.cloud_client.state_snapshot();
         let cloud_login = lock(&self.cloud_login).clone();
         let ble_pins: Vec<Value> = lock(&self.ble_targets)
@@ -928,9 +935,9 @@ impl PairingManager {
                 "error": errs.get("cloud_pair"),
             },
             "bluetooth_pair": {
-                "host_enabled": cfg.ble_host_enabled,
-                "host_running": ble_live.is_some(),
-                "advertised_name": ble_live.as_ref().map(|h| h.advertised_name().to_string()).unwrap_or(cfg.ble_advertise_name),
+                "host_enabled": cfg!(not(target_os = "android")) && cfg.ble_host_enabled,
+                "host_running": advertised_name.is_some(),
+                "advertised_name": advertised_name.unwrap_or(cfg.ble_advertise_name),
                 "pinned_targets": ble_pins,
                 "error": errs.get("bluetooth_pair"),
             },
@@ -1626,6 +1633,7 @@ impl PairingManager {
 
     // ---------- Mode 5: Bluetooth Pair (BLE GATT) ----------
 
+    #[cfg(not(target_os = "android"))]
     pub async fn configure_ble_host(&self, enabled: bool, advertise_name: Option<&str>) -> Result<Value, ApiError> {
         let adv = {
             let mut guard = lock(&self.settings);
@@ -1661,6 +1669,7 @@ impl PairingManager {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     pub async fn ble_scan(&self, seconds: u64) -> Result<Vec<DiscoveredBleTarget>, ApiError> {
         BtleplugClient::scan(Duration::from_secs(seconds.clamp(1, 15)))
             .await
@@ -1676,6 +1685,7 @@ impl PairingManager {
         Ok(removed)
     }
 
+    #[cfg(not(target_os = "android"))]
     #[allow(clippy::too_many_arguments)]
     pub async fn ble_pair_connect(
         &self,

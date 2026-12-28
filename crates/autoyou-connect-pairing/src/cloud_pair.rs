@@ -4,8 +4,7 @@
 //! AutoYou Cloud Pair (Mode 3 — `app.autoyou.me` + `auth.autoyou.me`)
 //! for both **Client** and **Host (Server)** roles.
 //!
-//! Matches `clients/desktop_runtime/cloud_pair.py`, `AutoYou-Server/shared/shared_device_pairing.py`,
-//! and `AutoYou-Server/server.py`:
+//! Interoperates with AutoYou Server and the desktop client.
 //! - OAuth PKCE S256 with loopback callback (`http://127.0.0.1:<port>/autoyou-cloud-callback`)
 //! - 7-day non-sliding session max age
 //! - Persistent X25519 keypair + byte-identical `shared_device_pairing` KDF
@@ -1014,7 +1013,7 @@ fn extract_relay_command_name(command: &str) -> &str {
 }
 
 /// Rebuilds the `/command\nbody` message a cloud relay event carries, the same
-/// way `AutoYou-Server/server.py::_compose_cloud_relay_message` does. The
+/// way AutoYou Server does. The
 /// event's `message`, or a `payload` that is already framed, is used only when
 /// it is framed for the declared `command`, so the payload cannot change which
 /// command runs.

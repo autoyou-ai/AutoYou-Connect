@@ -43,6 +43,12 @@ while (true) { val event = app.nextEvent() ?: break }       // chat, call, prese
 * Keep `stateDir` inside app storage; seal `identity.key` with the Android
   Keystore in the app layer.
 
+## Bluetooth on Android
+
+The sample supports invitation links and Local Pair. It hides Bluetooth Pair
+because Android needs its own GATT adapter. The library keeps the shared
+Bluetooth framing and target checks separate from the operating system adapters.
+
 ## Build the sample
 
 Install JDK 17, the Android SDK for API 35, the NDK and Gradle 8.11.1.

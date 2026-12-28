@@ -2341,7 +2341,7 @@ impl ServerSession {
                     let local_id = entry.local_id.clone();
                     if entry.token != tok || entry.complete || offset >= entry.size || !offset.is_multiple_of(CHAT_FILE_CHUNK_BYTES as u64)
                         || bytes.len() as u64 != (entry.size-offset).min(CHAT_FILE_CHUNK_BYTES as u64)
-                        || !transfers.get(&local_id).is_some_and(|item|item.status == "receiving") {
+                        || transfers.get(&local_id).is_none_or(|item| item.status != "receiving") {
                         return Err("invalid append".into());
                     }
                     let mut f =
@@ -2377,7 +2377,7 @@ impl ServerSession {
                         if entry.digest.as_ref()!=Some(&expected_sha) {return Err("checksum mismatch".into());}
                         return Ok(json!({"id":fid,"token":tok,"filename":entry.filename,"mimetype":entry.mime,"size":entry.size,"complete":true}));
                     }
-                    if !transfers.get(&local_id).is_some_and(|item|item.status == "receiving") {return Err("cancelled".into());}
+                    if transfers.get(&local_id).is_none_or(|item| item.status != "receiving") {return Err("cancelled".into());}
                     let actual_sha = entry.finalize_hash().await?;
                     if actual_sha != expected_sha {
                         return Err("checksum mismatch".into());

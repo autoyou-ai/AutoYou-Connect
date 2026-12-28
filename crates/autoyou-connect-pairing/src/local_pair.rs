@@ -4,7 +4,7 @@
 //! AutoYou Local Pair (Mode 4 — LAN HTTP `/api/autopair_hello` + `/api/autopair`)
 //! for both **Client** and **Host (Server)** roles.
 //!
-//! Security invariants (matching `AutoYou-Server/routers/pairing.py`):
+//! Security invariants:
 //! - Client NEVER calls `/login` over LAN.
 //! - Client refuses non-loopback Normal mode and refuses factory password `autoyou123`.
 //! - Host only accepts connections from loopback or private LAN subnets (RFC 1918 / link-local / ULA),

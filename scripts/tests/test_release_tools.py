@@ -43,6 +43,10 @@ class ReleaseTools(unittest.TestCase):
                 exporter.check_public_path(Path(path))
         with self.assertRaisesRegex(ValueError, "Private"):
             exporter.check_public_content("README.md", b"C:\\Users\\Example\\project")
+        for ref in (b"clients/" + b"android/src", b"AutoYou-Server" + b"/shared/example.py",
+                    b"autoyou-website" + b"\\files"):
+            with self.assertRaisesRegex(ValueError, "Private"):
+                exporter.check_public_content("README.md", ref)
         exporter.check_public_content("README.md", b"https://github.com/autoyou-ai/AutoYou-Connect/")
 
     def test_committed_export_excludes_parent_untracked_and_history(self):

@@ -579,6 +579,11 @@ async fn dispatch_inner(engine: &Arc<Engine>, command: &str, body: &Value) -> Re
                 .await?;
             engine.attach_paired_client_session(res, format!("cloud://{sid}")).await
         }
+        #[cfg(target_os = "android")]
+        "ble-host-configure" | "ble-scan" | "ble-pair-connect" => {
+            Err(ApiError::invalid("Bluetooth Pair isn't available in this Android app. Use an invitation or Local Pair."))
+        }
+        #[cfg(not(target_os = "android"))]
         "ble-host-configure" => {
             let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(true);
             if enabled && !engine.settings().accepts_incoming() {
@@ -588,12 +593,14 @@ async fn dispatch_inner(engine: &Arc<Engine>, command: &str, body: &Value) -> Re
             engine.emit(json!({"type": "state"}));
             Ok(out)
         }
+        #[cfg(not(target_os = "android"))]
         "ble-scan" => {
             let secs = body.get("seconds").and_then(Value::as_u64).unwrap_or(4);
             let targets = engine.pairing.ble_scan(secs).await?;
             Ok(json!({"targets": targets}))
         }
         "ble-forget-target" => Ok(json!({"removed": engine.pairing.ble_forget_target(&text(body, "address"))?})),
+        #[cfg(not(target_os = "android"))]
         "ble-pair-connect" => {
             if !engine.settings().joins_outgoing() {
                 return Err(ApiError::invalid(NEEDS_JOIN_ROLE));

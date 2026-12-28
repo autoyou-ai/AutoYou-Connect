@@ -17,7 +17,8 @@ import tomllib
 PRIVATE_MARKERS = re.compile(
     rb"\b(?:partner[.][a-z0-9-]+[.]com/|staging[-.][a-z0-9.-]+[.][a-z]{2,}\b)"
     rb"|\bautoyou-(?:dev\b|core/|server-iroh\b)|\bmac-mini-\w+"
-    rb"|[.]llm/components/|tests/clients/test[_]connect_|app-store-metadata[.]md"
+    rb"|autoyou-server[/](?:shared|routers|server[.]py)|clients[/](?:desktop_runtime|android|ios|chrome)/"
+    rb"|autoyou-website[/]files|[.]llm/components/|tests/clients/test[_]connect_|app-store-metadata[.]md"
     rb"|maintainers[/]connect/|github[.]com[/:]autoyou-ai/autoyou(?:[.]git|/|\b(?!-))"
     rb"|/(?:users|volumes)/[a-z0-9_.-]+/",
     re.IGNORECASE,

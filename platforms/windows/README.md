@@ -13,7 +13,7 @@ Use [`package-windows.ps1`](./package-windows.ps1) to build both the native tray
 powershell -NoProfile -ExecutionPolicy Bypass -File platforms\windows\package-windows.ps1 -PreflightOnly -CertThumbprint $env:AUTOYOU_WIN_CERT_THUMBPRINT
 
 # Signed production build (Windows Cert Store thumbprint)
-powershell -NoProfile -ExecutionPolicy Bypass -File platforms\windows\package-windows.ps1 -CertThumbprint $env:AUTOYOU_WIN_CERT_THUMBPRINT -StageWebsiteFiles
+powershell -NoProfile -ExecutionPolicy Bypass -File platforms\windows\package-windows.ps1 -CertThumbprint $env:AUTOYOU_WIN_CERT_THUMBPRINT
 
 # Signed production build (PFX or Azure Artifact Signing)
 powershell -NoProfile -ExecutionPolicy Bypass -File platforms\windows\package-windows.ps1 -PfxPath C:\certs\autoyou.pfx -PfxPassword $env:AUTOYOU_WIN_PFX_PASSWORD
@@ -23,7 +23,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File platforms\windows\package-wi
 powershell -NoProfile -ExecutionPolicy Bypass -File platforms\windows\package-windows.ps1 -UnsignedDev
 ```
 
-Artifacts emitted to `platforms/windows/dist/` (and optionally staged into ignored `autoyou-website/files/`):
+The packager writes the following files to `platforms/windows/dist/`. To stage a copy, set `AUTOYOU_CONNECT_WEBSITE_FILES` to an absolute destination and add `-StageWebsiteFiles`.
+
 - `AutoYou-Connect-<version>-Windows-x64-UNOFFICIAL-UNSIGNED-setup.exe` (+ `.sha256`)
 - `AutoYou-Connect-<version>-Windows-x64-UNOFFICIAL-UNSIGNED.zip` (+ `.sha256`)
 

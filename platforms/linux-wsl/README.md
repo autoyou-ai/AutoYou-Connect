@@ -45,6 +45,8 @@ The [desktop sharing guide](../../docs/NATIVE_DESKTOP.md) can host from a native
 * **WSLg rendering:** the desktop defaults to `GDK_BACKEND=x11` and `WEBKIT_DISABLE_DMABUF_RENDERER=1` inside WSL. These are applied before GTK starts, without changing the system environment. Explicit values are preserved, so a working Wayland/GPU setup can opt in with its own environment. Native Ubuntu keeps its normal display settings.
 * **WSL 2:** NAT, mirrored and VirtioProxy have different loopback, LAN and VPN behavior. Verify both HTTPS/DNS and local UDP, which QUIC and WebRTC need. A working `curl` alone does not establish transport readiness. On the tested Windows host, VirtioProxy failed IPv4 UDP loopback; NAT with the VPN disconnected passed. Do not assume the same mode works with every host firewall or VPN.
 
+To stage Ubuntu packages and checksums for distribution, set `AUTOYOU_CONNECT_WEBSITE_FILES` to an absolute destination and pass `--stage-website` to `package-ubuntu.sh`.
+
 ## Native WSL development and acceptance
 
 Keep the standalone Connect source and Cargo build output on WSL's native Linux

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Pure-Rust byte-compatible implementation of AutoYou's `pake1` Tier B
-//! single-round-trip pairing envelope (`AutoYou-Server/shared/pairing_pake.py`).
+//! single-round-trip pairing envelope.
 //!
 //! Uses PBKDF2-HMAC-SHA256 (600,000 iterations), X25519 (`x25519-dalek`),
 //! HKDF-SHA256 (`hkdf`), and AES-256-GCM (`aes-gcm`).

@@ -11,7 +11,7 @@
     Authenticode-signs both binaries and the installer using Windows SDK `signtool.exe`
     (Windows certificate store thumbprint, PFX file, or Azure Artifact Signing dlib),
     verifies every signature with `signtool verify /pa`, builds a portable `.zip`,
-    and emits `.sha256` sidecar files ready for `autoyou-website/files/`.
+    and emits `.sha256` sidecar files for distribution.
 
     Without a signing identity, `-UnsignedDev` retains the unofficial unsigned
     labels used by qualified public source candidates.
@@ -52,7 +52,12 @@ function Write-Warn($msg) { Write-Host "[warn]    $msg" -ForegroundColor Yellow 
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ConnectRoot = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
-$RepoRoot = (Resolve-Path (Join-Path $ConnectRoot "..")).Path
+if ($StageWebsiteFiles) {
+    $WebFilesDir = $env:AUTOYOU_CONNECT_WEBSITE_FILES
+    if ([string]::IsNullOrWhiteSpace($WebFilesDir) -or -not [IO.Path]::IsPathRooted($WebFilesDir)) {
+        throw "Set AUTOYOU_CONNECT_WEBSITE_FILES to an absolute path when using -StageWebsiteFiles."
+    }
+}
 $DesktopDir = Join-Path $ConnectRoot "apps\autoyou-connect-desktop"
 $TauriConfPath = Join-Path $DesktopDir "tauri.conf.json"
 
@@ -277,14 +282,13 @@ $SetupDest = Join-Path $OutputDir $SetupName
     }
 
 if ($StageWebsiteFiles) {
-    $WebFilesDir = Join-Path $RepoRoot "autoyou-website\files"
     New-Item -ItemType Directory -Force -Path $WebFilesDir | Out-Null
     foreach ($artifact in @($SetupDest, "$SetupDest.sha256", $ZipPath, "$ZipPath.sha256")) {
         if (Test-Path -LiteralPath $artifact) {
             Copy-Item -LiteralPath $artifact -Destination $WebFilesDir -Force
         }
     }
-    Write-Ok "Staged artifacts into ignored $WebFilesDir"
+    Write-Ok "Staged artifacts into $WebFilesDir"
 }
 
 Write-Ok "Windows packaging complete: $OutputDir"

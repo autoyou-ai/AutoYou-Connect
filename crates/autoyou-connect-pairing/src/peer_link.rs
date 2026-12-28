@@ -4,11 +4,7 @@
 //! Pure-Rust **AutoYou Peer Link v3** codec, link parser/builder, replay guard,
 //! and WebRTC DTLS 1.3/1.2 handshake (both Host/Answerer and Guest/Offerer).
 //!
-//! Byte-compatible with:
-//! - `clients/iOS/AutoYouApp/Peer/PeerPairCodec.swift` & `PeerContactLinks.swift`
-//! - `clients/android/.../peer/PeerPairCodec.kt` & `PeerLinkProtocol.kt`
-//! - `clients/desktop_runtime/peer_link/codec.py` & `protocol.py`
-//! - `clients/chrome/src/peer/codec.js` & `protocol.js`
+//! Uses the same wire format as the iOS, Android, desktop and Chrome clients.
 
 use crate::autopair::{AutoPairClientResult, CHAT_CHANNEL_LABEL, IncomingPairedSession, parse_ice_servers_value};
 use aes::Aes128;
@@ -364,7 +360,7 @@ fn derive_pbkdf2(authenticator: &str, salt: &[u8]) -> Zeroizing<[u8; 32]> {
 }
 
 /// Seal `plaintext` as `base64url_nopad(salt[16] || fernet_raw_bytes)`, byte-identical to
-/// `clients/desktop_runtime/peer_link/codec.py::encrypt_envelope` and iOS `PasswordEnvelopeCrypto`.
+/// the envelopes used by the desktop and iOS clients.
 pub fn encrypt_envelope(plaintext: &str, authenticator: &str) -> Result<String, PeerLinkError> {
     if !is_valid_authenticator(authenticator) {
         return Err(PeerLinkError::AuthenticatorRequired);

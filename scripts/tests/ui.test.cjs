@@ -18,6 +18,16 @@ function load(script, start, end, name, mocks = {}) {
   return vm.runInNewContext(script.slice(i, j) + '\n' + name, mocks);
 }
 
+test('pairing controls follow the native adapter and Store capabilities', () => {
+  const tabs = (state, platform) => load(dashboard, "const tabs = [\n      ['offline_pap'", 'if (!tabs.some',
+    'tabs', { S: state, platform }).map(([id]) => id);
+  const android = tabs({ bluetooth_available: false }, {});
+  assert.ok(android.includes('local') && android.includes('cloud'));
+  assert.ok(!android.includes('bluetooth'));
+  const apple = tabs({ bluetooth_available: true }, { store: true });
+  assert.ok(apple.includes('bluetooth') && !apple.includes('cloud'));
+});
+
 test('extension validates the canonical destination before sign-in', () => {
   const check = load(extension, 'function secureServer(', 'async function resolveCredentials(', 'secureServer',
     { URL, plainError: message => new Error(message) });

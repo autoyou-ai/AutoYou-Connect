@@ -4,8 +4,7 @@
 //! AutoYou Telegram Link (Mode 6 — Bot API 10.0 Bot-to-Bot, `AYL1` framing)
 //! for both **Client** and **Host (Server)** roles.
 //!
-//! Byte-compatible with `AutoYou-Server/shared/telegram_link.py` and
-//! `clients/desktop_runtime/telegram_link_client.py`:
+//! Interoperates with AutoYou Server and the desktop client.
 //! - Exact wire frame: `AYL1 <16 lowercase hex req_id>.<1-based index>/<total>\n<chunk>`
 //! - `CHUNK_CHARS = 3500`, `MAX_FRAMES = 8`
 //! - Bot API 10.0: `getMe`, `deleteWebhook`, `setMySettings({"can_communicate_with_bots": true})`,
@@ -960,7 +959,7 @@ mod tests {
 
     #[test]
     fn ayl1_conformance_vector_and_reassembly() {
-        // Exact conformance vector from AutoYou-Server/shared/telegram_link.py
+        // Exact conformance vector from AutoYou Server
         let frames = encode_frames("0123456789abcdef", "/ayl_ping", CHUNK_CHARS).unwrap();
         assert_eq!(frames, vec!["AYL1 0123456789abcdef.1/1\n/ayl_ping"]);
 

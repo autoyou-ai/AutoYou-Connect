@@ -1,8 +1,7 @@
 // Copyright (c) 2026 OpenStorey LLC. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Pure-Rust byte-compatible implementation of AutoYou's `cpace1` balanced PAKE
-//! (`AutoYou-Server/shared/pairing_cpace.py`).
+//! Pure-Rust byte-compatible implementation of AutoYou's `cpace1` balanced PAKE.
 //!
 //! Uses Ristretto255 (`curve25519-dalek`), BLAKE2b (`blake2`), and
 //! XChaCha20-Poly1305 (`chacha20poly1305`) with zero C / libsodium deps.
@@ -418,7 +417,7 @@ mod tests {
         assert_eq!(
             generator.compress().to_bytes(),
             decode_hex_32("c8fc2069fbacbea48b7da4bfcb3267a2f567f0017884c5b79528d5abc3204c46"),
-            "Ristretto255 generator must match AutoYou-Server/shared/pairing_cpace.py (pysodium)"
+            "Ristretto255 generator must match AutoYou Server (pysodium)"
         );
 
         let mut ra_bytes = [0u8; 32];

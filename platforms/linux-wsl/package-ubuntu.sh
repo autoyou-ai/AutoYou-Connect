@@ -13,7 +13,6 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-repo_root=$(cd "$root/.." && pwd)
 out="$here/dist"
 check=false
 cli_only=false
@@ -35,6 +34,10 @@ while (($#)); do
         *) usage >&2; fail "Unknown argument: $1" ;;
     esac
 done
+if $stage_website; then
+    web_files=${AUTOYOU_CONNECT_WEBSITE_FILES:-}
+    [[ $web_files == /* ]] || fail "Set AUTOYOU_CONNECT_WEBSITE_FILES to an absolute path for --stage-website"
+fi
 
 [[ $(uname -s) == Linux ]] || fail "Run on Ubuntu/Linux (or inside WSL2 Ubuntu)"
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -217,11 +220,9 @@ sha256sum "$deb_name" >"$deb_name.sha256"
 sha256sum "$tar_name" >"$tar_name.sha256"
 
 if $stage_website; then
-    [[ -d "$repo_root/autoyou-website" ]] || fail "--stage-website works only inside the AutoYou repository"
-    web_files="$repo_root/autoyou-website/files"
     mkdir -p "$web_files"
     cp "$out/$deb_name" "$out/$deb_name.sha256" "$out/$tar_name" "$out/$tar_name.sha256" "$web_files/"
-    echo "[ok] Staged Ubuntu artifacts into ignored $web_files"
+    echo "[ok] Staged Ubuntu artifacts into $web_files"
 fi
 
 echo "[ok] Ubuntu packaging complete:"
