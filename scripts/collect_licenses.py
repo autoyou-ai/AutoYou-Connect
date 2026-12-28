@@ -190,7 +190,7 @@ def collect():
         raise ValueError("Missing redistribution notices: " + ", ".join(missing))
     document = {"schema_version": 1, "cargo_lock_sha256": lock_digest(ROOT),
                 "scope": "Resolved Cargo workspace superset; not proof of binary linkage or a legal opinion",
-                "source_notice": "Unmodified registry source, including MPL-2.0 source, is available at each package's versioned download URL. Vendored changes and their grants are in vendor/dimpl.",
+                "source_notice": "Unmodified registry source, including MPL-2.0 source, is available at each package's versioned download URL. Vendored changes and their grants are in the listed vendor directories.",
                 "packages": records}
     entries["CARGO-LICENSES.json"] = (json.dumps(document, indent=2) + "\n").encode("utf-8")
     entries["SOURCE-ACCESS.txt"] = (
@@ -199,8 +199,8 @@ def collect():
         "The listed download URLs provide its source, including MPL-2.0 covered source.\n"
         "MPL-2.0 source remains available under the Mozilla Public License 2.0;\n"
         "your rights to that source are not restricted by the application's license.\n"
-        "Vendored dimpl modifications and their license choices are included in the\n"
-        "public application source under vendor/dimpl.\n"
+        "Vendored modifications and their licenses are included in the public\n"
+        "application source under the paths listed in CARGO-LICENSES.json.\n"
     ).encode("ascii")
     output = ROOT / "licenses/cargo-notices.zip"
     output.parent.mkdir(exist_ok=True)

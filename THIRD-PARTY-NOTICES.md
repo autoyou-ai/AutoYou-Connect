@@ -18,6 +18,14 @@ copyright its upstream authors and contributors. It retains its upstream
 or remove that dual-license choice. Binary bundles include both license texts
 under `licenses/dimpl/`.
 
+## Vendored Bluetooth peripheral
+
+[ble-peripheral-rust](https://github.com/rohitsangwan01/ble-peripheral-rust)
+is copyright 2024 Rohit Kumar. Its MIT license is in
+`vendor/ble-peripheral-rust/LICENSE` and the bundled Cargo notices. The
+[change record](vendor/ble-peripheral-rust/AUTOYOU-PATCH.md) describes the iOS
+linker correction.
+
 ## Rust dependency declarations
 
 [Dependency inventory](docs/launch/dependencies.json) records the resolved Cargo

@@ -435,7 +435,7 @@
       "version": "0.2.0",
       "declared_license": "MIT",
       "has_license_file": false,
-      "source": "registry+https://github.com/rust-lang/crates.io-index"
+      "source": "vendored-path-dependency"
     },
     {
       "name": "block-buffer",

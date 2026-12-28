@@ -16,6 +16,10 @@ installed=$(rustup target list --installed)
 for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin; do
     echo "$installed" | grep -qx "$target" || fail "Run: rustup target add $target"
 done
+# Match Package.swift for Rust and the C objects compiled by its dependencies.
+# Otherwise rustc and the installed Xcode SDK can choose different minimum OS versions.
+export IPHONEOS_DEPLOYMENT_TARGET=15.0
+export MACOSX_DEPLOYMENT_TARGET=12.0
 # Follow CARGO_TARGET_DIR and .cargo/config.toml instead of assuming ./target.
 target_dir=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin; do
