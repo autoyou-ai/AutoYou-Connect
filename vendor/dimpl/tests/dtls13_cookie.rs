@@ -15,8 +15,25 @@ use std::time::Instant;
 
 use dimpl::{Dtls, DtlsCertificate};
 
-use crate::common::{drain_outputs, dtls13_config};
+use crate::common::{complete_dtls13_handshake, drain_outputs, dtls13_config, dtls13_config_with_mtu};
 use crate::ossl_helper::{DtlsCertOptions, OsslDtlsCert};
+
+// The cookie fixtures inspect complete Hello extensions in a single datagram.
+// Leave room for the hybrid share and the retry cookie in the 2048-byte test buffer.
+fn cookie_fixture() -> Arc<dimpl::Config> {
+    dtls13_config_with_mtu(2048)
+}
+
+#[test]
+fn dtls13_cookie_retry_completes_at_default_mtu() {
+    let config = dtls13_config();
+    let now = Instant::now();
+    let mut client = Dtls::new_13(Arc::clone(&config), certificate(), now);
+    client.set_active(true);
+    let mut server = Dtls::new_13(config, certificate(), now);
+    server.set_active(false);
+    complete_dtls13_handshake(&mut client, &mut server, now);
+}
 
 fn certificate() -> DtlsCertificate {
     let cert = OsslDtlsCert::new(DtlsCertOptions::default());
@@ -115,7 +132,7 @@ fn dtls13_client_rejects_hrr_cookie_extension_trailing_bytes() {
 
     let client_cert = certificate();
     let server_cert = certificate();
-    let config = dtls13_config();
+    let config = cookie_fixture();
     let now = Instant::now();
 
     let mut client = Dtls::new_13(Arc::clone(&config), client_cert, now);
@@ -163,7 +180,7 @@ fn dtls13_server_rejects_clienthello_cookie_extension_trailing_bytes() {
 
     let client_cert = certificate();
     let server_cert = certificate();
-    let config = dtls13_config();
+    let config = cookie_fixture();
     let now = Instant::now();
 
     let mut client = Dtls::new_13(Arc::clone(&config), client_cert, now);
@@ -213,7 +230,7 @@ fn dtls13_cookie_only_retry_preserves_key_share() {
     const COOKIE: u16 = 44;
     const KEY_SHARE: u16 = 51;
 
-    let config = dtls13_config();
+    let config = cookie_fixture();
     let now = Instant::now();
     let mut client = Dtls::new_13(Arc::clone(&config), certificate(), now);
     client.set_active(true);
@@ -280,7 +297,7 @@ fn dtls13_wolfssl_cookie_only_retry_preserves_key_share() {
     let mut server = wolf_cert.new_dtls13_impl(true).expect("wolfSSL server");
     let mut events = VecDeque::new();
     let mut now = Instant::now();
-    let mut client = Dtls::new_13(dtls13_config(), certificate(), now);
+    let mut client = Dtls::new_13(cookie_fixture(), certificate(), now);
     client.set_active(true);
 
     client.handle_timeout(now).expect("send CH1");
