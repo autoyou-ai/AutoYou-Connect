@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Release qualification rejects wrong architectures, altered payloads and mixed builds."""
+from contextlib import redirect_stderr
 import hashlib
 import importlib.util
 import io
@@ -10,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SPEC = importlib.util.spec_from_file_location("connect_release", Path(__file__).resolve().parents[1] / "release.py")
@@ -125,19 +127,42 @@ class Qualification(unittest.TestCase):
         path.write_text(json.dumps(receipt))
         return artifact, path, receipt
 
-    def test_executable_limit_applies_to_each_component_before_promotion(self):
-        release.check_executable_size(49_999_999, "desktop")
-        for size in [None, True, 0, -1, 50_000_000, 50_000_001]:
-            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "under 50 MB"):
+    def test_executable_sizes_must_be_positive_integers(self):
+        for size in [None, True, 0, -1, 1.5, "128"]:
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "positive integer"):
                 release.check_executable_size(size, "desktop")
-        for component in ("desktop", "cli"):
-            with self.subTest(component=component), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                _, path, receipt = self.fixture(root)
-                receipt["binaries"][component]["bytes"] = 50_000_000
-                path.write_text(json.dumps(receipt))
-                with self.assertRaisesRegex(ValueError, component + ".*under 50 MB"):
-                    release.verify_set(root, "b" * 40, {receipt["target"]}, "1.2.3")
+
+    def test_executable_size_target_is_advisory(self):
+        with redirect_stderr(io.StringIO()) as log:
+            release.check_executable_size(49_999_999, "desktop")
+            release.check_executable_size(50_000_000, "cli")
+        self.assertEqual(log.getvalue(), "")
+        with redirect_stderr(io.StringIO()) as log:
+            release.check_executable_size(50_000_001, "desktop")
+        self.assertIn("desktop is 50,000,001 bytes", log.getvalue())
+        self.assertIn("50 MB target", log.getvalue())
+
+    def test_size_warnings_allow_recording_and_promotion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            packages = root / "packages"
+            packages.mkdir()
+            _, path, receipt = self.fixture(packages)
+            path.unlink()  # Replace the fixture receipt with one from record().
+            target = receipt["target"]
+            cli, desktop = root / "cli", root / "desktop"
+            for binary in (cli, desktop):
+                binary.write_bytes(executable("elf", False))
+            cli_report, desktop_report = root / "cli.json", root / "desktop.json"
+            cli_report.write_text(json.dumps(receipt["qualification"]["cli"]))
+            desktop_report.write_text(json.dumps(receipt["qualification"]["desktop_startup"]))
+            # Exercise both stages with small, matching package contents.
+            with patch.object(release, "EXECUTABLE_TARGET_MB", 0), redirect_stderr(io.StringIO()) as log:
+                release.record(target, cli, desktop, packages, cli_report, desktop_report, "b" * 40, "1.2.3")
+                result = release.verify_set(packages, "b" * 40, {target}, "1.2.3")
+            self.assertEqual(result["result"], "passed")
+            for component in ("desktop", "cli"):
+                self.assertEqual(log.getvalue().count(f"{target} {component} is 128 bytes"), 2)
 
     def test_exact_payload_and_matrix_qualify_but_replaced_bytes_do_not(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -6,9 +6,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
+import sys
 import tarfile
 import tempfile
 import tomllib
@@ -18,7 +20,7 @@ import release_windows
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXECUTABLE_LIMIT = 50_000_000  # Decimal bytes per uncompressed executable.
+EXECUTABLE_TARGET_MB = 50  # Advisory, per uncompressed executable.
 TARGETS = {
     "x86_64-pc-windows-msvc": ("windows", "x64"),
     "aarch64-pc-windows-msvc": ("windows", "arm64"),
@@ -37,8 +39,12 @@ def sha256(path: Path) -> str:
 
 
 def check_executable_size(size: int, component: str) -> None:
-    if type(size) is not int or not 0 < size < EXECUTABLE_LIMIT:
-        raise ValueError(f"{component} must be a nonempty executable under 50 MB")
+    if type(size) is not int or size <= 0:
+        raise ValueError(f"{component} executable size must be a positive integer")
+    if size > EXECUTABLE_TARGET_MB * 1_000_000:
+        prefix = "::warning::" if os.environ.get("GITHUB_ACTIONS") == "true" else "Warning: "
+        print(f"{prefix}{component} is {size:,} bytes, above the {EXECUTABLE_TARGET_MB} MB target. "
+              "This does not block release.", file=sys.stderr)
 
 
 def binary_identity(path: Path) -> tuple[str, str]:
@@ -154,8 +160,8 @@ def record(target: str, cli: Path, desktop: Path, output: Path, cli_report: Path
            revision: str, source_version: str) -> Path:
     if target not in TARGETS or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Expected a supported native target and full Git revision")
-    for binary in (cli, desktop):
-        check_executable_size(binary.stat().st_size, binary.name)
+    for component, binary in (("cli", cli), ("desktop", desktop)):
+        check_executable_size(binary.stat().st_size, f"{target} {component}")
         if binary_identity(binary) != TARGETS[target]:
             raise ValueError("Executable OS/CPU differs from the release target")
     cli_proof = read_proof(cli_report, cli)
@@ -216,7 +222,7 @@ def verify_set(folder: Path, revision: str, expected_targets: set[str], source_v
         for component, proof_key in [("cli", "cli"), ("desktop", "desktop_startup")]:
             binary = receipt.get("binaries", {}).get(component, {})
             proof = receipt.get("qualification", {}).get(proof_key, {})
-            check_executable_size(binary.get("bytes"), component)
+            check_executable_size(binary.get("bytes"), f"{target} {component}")
             if (not re.fullmatch(r"[0-9a-f]{64}", binary.get("sha256", ""))
                     or proof.get("result") != "passed" or proof.get("binary_sha256") != binary["sha256"]):
                 raise ValueError("Qualification does not identify the tested native binaries")

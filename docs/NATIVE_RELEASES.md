@@ -12,6 +12,11 @@ build receipt per target. A receipt identifies executable OS/CPU headers and
 the hashes that passed the CLI and desktop startup checks. A cross-compilation
 alone cannot produce a qualified native receipt.
 
+We aim to keep each uncompressed desktop and CLI executable at or below
+50 MB (50,000,000 bytes). Larger builds show a warning with the target
+platform, component and byte count. They remain eligible for release.
+Use the actual installer size when quoting a download size.
+
 The publish job requires all six targets, rejects mixed commits and versions,
 verifies the actual asset bytes, and checks GitHub's remote asset digests before
 and after publishing. A failed target blocks the release. Existing public
