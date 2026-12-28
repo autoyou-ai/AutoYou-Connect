@@ -16,9 +16,9 @@ Pick **one installer** on each computer. Different systems can connect to each o
 
 | Computer | Download |
 | --- | --- |
-| Windows | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-Windows-x64-UNOFFICIAL-UNSIGNED-setup.exe) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-Windows-arm64-UNOFFICIAL-UNSIGNED-setup.exe) |
-| Mac | [Apple silicon](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-macOS-arm64-UNOFFICIAL-ADHOC.dmg) / [Intel](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-macOS-x86_64-UNOFFICIAL-ADHOC.dmg) |
-| Ubuntu or WSL2 | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-Ubuntu-x86_64.deb) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.3/AutoYou-Connect-81.9.3-Ubuntu-arm64.deb) |
+| Windows | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.4/AutoYou-Connect-81.9.4-Windows-x64-UNOFFICIAL-UNSIGNED-setup.exe) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.4/AutoYou-Connect-81.9.4-Windows-arm64-UNOFFICIAL-UNSIGNED-setup.exe) |
+| Mac | [Apple silicon](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.4/AutoYou-Connect-81.9.4-macOS-arm64-UNOFFICIAL-ADHOC.dmg) / [Intel](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.4/AutoYou-Connect-81.9.4-macOS-x86_64-UNOFFICIAL-ADHOC.dmg) |
+| Ubuntu, Mint or WSL2 | [Intel or AMD](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.4/AutoYou-Connect-81.9.4-Ubuntu-x86_64.deb) / [Arm](https://github.com/autoyou-ai/AutoYou-Connect/releases/download/v81.9.4/AutoYou-Connect-81.9.4-Ubuntu-arm64.deb) |
 
 Windows builds are unsigned. Mac builds are ad-hoc signed and have no Apple
 notarization. Your computer may warn you or block installation.
@@ -38,7 +38,7 @@ notarization. Your computer may warn you or block installation.
 - **WSL2** - Use the Ubuntu package inside Ubuntu. WSLg displays the app.
   To run it on the Windows side, choose the Windows installer instead.
 
-[Release notes and SHA-256 checksums](https://github.com/autoyou-ai/AutoYou-Connect/releases/tag/v81.9.3)
+[Release notes and SHA-256 checksums](https://github.com/autoyou-ai/AutoYou-Connect/releases/tag/v81.9.4)
 
 </details>
 
@@ -107,9 +107,6 @@ app. Windows, macOS and Linux with X11 can host. Wayland and WSLg can view.
 
 ## Make an agent for game night
 
-**In the source build.** The downloads above include the earlier Local AI
-workflow described below. Use the source build on both computers for this example.
-
 Put the rules, a start time and the track files in one place. Answer your
 friends yourself, or let a model on your computer answer from your notes.
 
@@ -141,8 +138,8 @@ Open **Agent settings**, select the service, check its port and choose
 and disk requirements first. Once installed, you can chat privately offline.
 Connect uses the running service on this computer. Model files are separate.
 
-**In the source build**, both **Local AI** and **Agent settings** have two controls after you pick
-a model. New setups use **Auto** thinking and **As generated** replies.
+**In newer source builds**, **Local AI** and **Agent settings** also let you
+choose how a model responds. New setups use **Auto** thinking and **As generated** replies.
 Existing setups keep their behavior until you edit them.
 
 - **Thinking** can improve harder answers and take longer. Auto asks Ollama
@@ -183,11 +180,9 @@ agents with 256 items each. Attachments are limited to 256 MiB each and
 
 ## Approve individual model questions
 
-Open **Personal Agents**. On a fresh installation, nothing is shared.
-You can run a local Ollama chat model without an AutoYou server. The current
-source supports GGUF and Safetensors. Older builds that say "No local GGUF
-models found" skip Safetensors models. Use a Connect build with Safetensors
-support and keep the model already installed in Ollama.
+If you want to approve each question, share a local model on its own.
+Open **Personal Agents**. Nothing is shared on a fresh installation.
+Run Ollama with a local GGUF or Safetensors chat model on this computer.
 
 1. Choose **Set up Local AI** and **Find models**. Pick one, add instructions
    and click **Save model**. Use **Try privately** to check its answers.
@@ -197,9 +192,9 @@ support and keep the model already installed in Ollama.
 3. Your friend opens **Devices and questions** and clicks **Ask**. Read
    their question in **Approvals**. Choose **Allow once** to run it.
 
-Connect sends text to the local model one question at a time. Install
-Ollama and the model separately. If you connect an AutoYou server,
-only the agents it makes available to this device appear.
+Connect sends text to the local model one question at a time. AutoYou
+Server is optional. If you connect one, you only see the agents its owner
+makes available to this device.
 
 For a server on another computer, use its HTTPS address and a trusted
 certificate. For Peer Link, Cloud Pair or an agent invitation, open

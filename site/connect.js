@@ -70,7 +70,7 @@ if (swatches && chat) {
 }
 if (viewer) {
   const buttons = document.querySelectorAll("[data-view]");
-  document.querySelector(".picker").hidden = false;
+  document.querySelector("#desktop .picker").hidden = false;
   buttons.forEach((button) => button.addEventListener("click", () => {
     const view = button.dataset.view;
     mark(buttons, "view", view);
@@ -82,4 +82,21 @@ if (viewer) {
       "Full screen hides the Connect toolbar. Different screen shapes can leave black bars." :
       "The viewer opens in a window with zoom and fit controls.";
   }));
+}
+
+const accessPreview = document.querySelector("#agents .picker");
+if (accessPreview) {
+  const caption = document.getElementById("access-caption");
+  const examples = {
+    none: caption.textContent,
+    view: "Your friend can ask how many laps to race, read the rules and download the track files. They can keep copies.",
+    edit: "Your friend can also change the start time, update the rules and add a new track. They cannot delete items.",
+    admin: "Your friend can also delete shared items, including ones you added. They cannot grant access or change the model."
+  };
+  const buttons = accessPreview.querySelectorAll("[data-access]");
+  buttons.forEach((button) => button.addEventListener("click", () => {
+    mark(buttons, "access", button.dataset.access);
+    caption.textContent = examples[button.dataset.access];
+  }));
+  accessPreview.hidden = false;
 }
