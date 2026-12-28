@@ -750,10 +750,18 @@ pub fn set_default_proxy_bind(addr: Option<SocketAddr>) {
     *lock(&DEFAULT_PROXY_BIND) = addr;
 }
 
-impl ServerSession {
-    /// Authenticate and establish a live WebRTC SCTP `"chat"` DataChannel with full `AutoYou-Server`.
+/// The channel may already contain messages. Keep them in its bounded queue
+/// until the engine has registered the session that its callbacks look up.
+#[must_use]
+pub(crate) struct PendingServerSession {
+    pub(crate) session: Arc<ServerSession>,
+    transfers: Arc<TransferStore>,
+    callbacks: Arc<ServerCallbacks>,
+}
+
+impl PendingServerSession {
     #[allow(clippy::too_many_arguments)]
-    pub async fn connect(
+    pub(crate) async fn connect(
         server_url: &str,
         otp: &str,
         password: &str,
@@ -763,7 +771,7 @@ impl ServerSession {
         ice_profile: &std::path::Path,
         transfers: Arc<TransferStore>,
         callbacks: Arc<ServerCallbacks>,
-    ) -> Result<Arc<Self>, ApiError> {
+    ) -> Result<Self, ApiError> {
         let base_url = server_url.trim_end_matches('/').to_string();
         let auth_input = Zeroizing::new(format!("{otp}:{password}"));
         let auth_hash = hex_encode(&Sha256::digest(auth_input.as_bytes()));
@@ -886,11 +894,8 @@ impl ServerSession {
         .await
     }
 
-    /// Wrap an already-signaled pure-Rust DTLS 1.3 `RtcPeer` + `"chat"` `RtcChannel`
-    /// (from `/otp`, Auto Pair, Local Pair, Telegram Link, Cloud Pair, or Bluetooth Pair)
-    /// into a live `ServerSession`.
     #[allow(clippy::too_many_arguments)]
-    pub async fn from_established_channel(
+    pub(crate) async fn from_established_channel(
         id: String,
         server_name: String,
         server_url: String,
@@ -900,7 +905,7 @@ impl ServerSession {
         channel: RtcChannel,
         transfers: Arc<TransferStore>,
         callbacks: Arc<ServerCallbacks>,
-    ) -> Result<Arc<Self>, ApiError> {
+    ) -> Result<Self, ApiError> {
         tokio::time::timeout(Duration::from_secs(20), channel.wait_open())
             .await
             .map_err(|_| {
@@ -917,7 +922,7 @@ impl ServerSession {
             })?;
 
         let initial_remote_can_browse = pairing_mode != "peer_link";
-        let session = Arc::new(Self {
+        let session = Arc::new(ServerSession {
             scopes: Mutex::new(callbacks.local_scopes.clone()),
             requests: Mutex::new(HashMap::new()),
             id,
@@ -943,11 +948,13 @@ impl ServerSession {
             sent_files: Mutex::new(HashMap::new()),
         });
 
-        let runner = session.clone();
-        let cb = callbacks.clone();
-        tokio::spawn(async move {
-            runner.run_pump(transfers, cb).await;
-        });
+        let _ = session.send_ping().await;
+        Ok(Self { session, transfers, callbacks })
+    }
+
+    pub(crate) fn start(self) -> Arc<ServerSession> {
+        let Self { session, transfers, callbacks } = self;
+        tokio::spawn(session.clone().run_pump(transfers, callbacks));
 
         let ping_weak = Arc::downgrade(&session);
         tokio::spawn(async move {
@@ -960,9 +967,67 @@ impl ServerSession {
                 let _ = s.send_ping().await;
             }
         });
-        let _ = session.send_ping().await;
+        session
+    }
+}
 
-        Ok(session)
+impl ServerSession {
+    /// Authenticate and establish a live WebRTC SCTP `"chat"` DataChannel with full `AutoYou-Server`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect(
+        server_url: &str,
+        otp: &str,
+        password: &str,
+        client_id: &str,
+        display_name: &str,
+        extra_ice: &[String],
+        ice_profile: &std::path::Path,
+        transfers: Arc<TransferStore>,
+        callbacks: Arc<ServerCallbacks>,
+    ) -> Result<Arc<Self>, ApiError> {
+        Ok(PendingServerSession::connect(
+            server_url,
+            otp,
+            password,
+            client_id,
+            display_name,
+            extra_ice,
+            ice_profile,
+            transfers,
+            callbacks,
+        )
+        .await?
+        .start())
+    }
+
+    /// Wrap an already-signaled pure-Rust DTLS 1.3 `RtcPeer` + `"chat"` `RtcChannel`
+    /// (from `/otp`, Auto Pair, Local Pair, Telegram Link, Cloud Pair, or Bluetooth Pair)
+    /// into a live `ServerSession`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn from_established_channel(
+        id: String,
+        server_name: String,
+        server_url: String,
+        session_id: String,
+        pairing_mode: String,
+        peer: Arc<RtcPeer>,
+        channel: RtcChannel,
+        transfers: Arc<TransferStore>,
+        callbacks: Arc<ServerCallbacks>,
+    ) -> Result<Arc<Self>, ApiError> {
+        Ok(PendingServerSession::from_established_channel(
+            id,
+            server_name,
+            server_url,
+            session_id,
+            pairing_mode,
+            peer,
+            channel,
+            transfers,
+            callbacks,
+        )
+        .await?
+        .start())
     }
 
     pub fn dtls_version(&self) -> Option<DtlsNegotiated> {

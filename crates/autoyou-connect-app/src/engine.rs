@@ -15,8 +15,8 @@ use crate::files::{
 use crate::pairing_manager::PairingManager;
 use crate::pap::{InvokeEvalOutcome, PapManager, PendingPapApproval, PermittedRun};
 use crate::server_client::{
-    AsyncHttpRequestHandler, SavedServer, ServerCallbacks, ServerSession, inspect_server_input, parse_ice_servers,
-    resolve_server_credentials,
+    AsyncHttpRequestHandler, PendingServerSession, SavedServer, ServerCallbacks, ServerSession, inspect_server_input,
+    parse_ice_servers, resolve_server_credentials,
 };
 use crate::settings::{UiSettings, normalize_role};
 use autoyou_connect::{
@@ -1939,7 +1939,7 @@ impl Engine {
             on_peer_control: None,
         });
 
-        let srv = ServerSession::connect(
+        let pending = PendingServerSession::connect(
             &server_url,
             &otp,
             password,
@@ -1951,6 +1951,7 @@ impl Engine {
             callbacks,
         )
         .await?;
+        let srv = &pending.session;
 
         let conv_id = srv.id.clone();
         *lock(&server_id_cell) = conv_id.clone();
@@ -1962,8 +1963,9 @@ impl Engine {
             srv.ensure_web_proxy(&self.own_ports).await.map(|(u, t)| (Some(u), Some(t))).unwrap_or((None, None));
         lock(&self.live_servers)
             .insert(conv_id.clone(), LiveServer { session_num, server: srv.clone(), proxy_url, proxy_token: proxy_tok });
-        self.bind_pap_to_server(&srv).await;
         lock(&self.statuses).remove(&conv_id);
+        let srv = pending.start();
+        self.bind_pap_to_server(&srv).await;
         {
             let mut map = lock(&self.servers);
             let now = now_ms();
@@ -2093,7 +2095,7 @@ impl Engine {
             })),
         });
 
-        let srv = ServerSession::from_established_channel(
+        let pending = PendingServerSession::from_established_channel(
             conv_id.clone(),
             res.server_name,
             server_url,
@@ -2105,6 +2107,7 @@ impl Engine {
             callbacks,
         )
         .await?;
+        let srv = &pending.session;
 
         let is_peer_link = srv.pairing_mode == "peer_link";
         if is_peer_link {
@@ -2134,8 +2137,9 @@ impl Engine {
         };
         lock(&self.live_servers)
             .insert(conv_id.clone(), LiveServer { session_num, server: srv.clone(), proxy_url, proxy_token: proxy_tok });
-        self.bind_pap_to_server(&srv).await;
         lock(&self.statuses).remove(&conv_id);
+        let srv = pending.start();
+        self.bind_pap_to_server(&srv).await;
         {
             let mut map = lock(&self.servers);
             let now = now_ms();
@@ -2259,7 +2263,7 @@ impl Engine {
             on_peer_control: None,
         });
 
-        let session = ServerSession::from_established_channel(
+        let pending = PendingServerSession::from_established_channel(
             visitor_id.clone(),
             sender_label.clone(),
             String::new(),
@@ -2271,6 +2275,7 @@ impl Engine {
             callbacks,
         )
         .await?;
+        let session = &pending.session;
 
         if let Some(mut welcome) = incoming.peer_welcome {
             if let Some(obj) = welcome.as_object_mut() {
@@ -2287,8 +2292,9 @@ impl Engine {
         let transport = session.transport_path();
         lock(&self.live_host_sctp).insert(
             visitor_id.clone(),
-            LiveHostSctp { session_num, sender_label, pairing_mode: incoming.pairing_mode.clone(), session },
+            LiveHostSctp { session_num, sender_label, pairing_mode: incoming.pairing_mode.clone(), session: session.clone() },
         );
+        pending.start();
         self.broadcast_presence();
         self.emit(json!({
             "type": "session",
@@ -3260,6 +3266,62 @@ pub fn short_id(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{CHECK_APP, INTERNET_NOT_SHARED, LOCAL_NETWORK_NOT_SHARED, page_failed, visitor_page};
+
+    #[tokio::test]
+    async fn chat_queued_before_admission_reaches_the_registered_visitor_in_order() {
+        use autoyou_connect::{IrohConfig, NetworkMode};
+        use autoyou_connect_webrtc::{DataChannelSpec, RtcPeer, RtcPeerConfig};
+        use serde_json::json;
+        use std::{path::PathBuf, time::Duration};
+
+        let root = std::env::var_os("AUTOYOU_TEST_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("ayc-admit-{}", super::new_transfer_id()));
+        let network = IrohConfig { mode: NetworkMode::Loopback, ..IrohConfig::default() };
+        let platform = super::Platform { shell: "test", calls_in_browser: false, os: "test" };
+        let host = crate::start(Some(root.clone()), Some(network), platform, true).await.unwrap();
+        let cfg = RtcPeerConfig::loopback();
+        let (client, offer) = RtcPeer::create_offer(&cfg, &[DataChannelSpec::reliable("chat")]).await.unwrap();
+        let (peer, answer) = RtcPeer::accept_offer(&cfg, &offer).await.unwrap();
+        client.accept_answer(&answer).await.unwrap();
+        let chat = client.channel_by_label("chat").await.unwrap();
+        chat.wait_open().await.unwrap();
+        let channel = peer.next_incoming_channel().await.unwrap();
+        let frame = |text| json!({"header":{"message_type":"chat"}, "payload":{"message":text}}).to_string();
+        // The client sees the channel open before the host has admitted the visitor.
+        chat.send_text(&frame("first")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        host.admit_incoming_sctp(super::IncomingPairedSession {
+            session_id: "synthetic-session".into(),
+            sender_key: "synthetic-client".into(),
+            pairing_mode: "local_pair".into(),
+            peer: peer.into(),
+            channel,
+            peer_welcome: None,
+        })
+        .await
+        .unwrap();
+        let visitor = super::lock(&host.live_host_sctp).keys().next().unwrap().clone();
+        chat.send_text(&frame("second")).await.unwrap();
+        let messages = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let messages = host.messages(&visitor);
+                if messages.as_array().unwrap().iter().any(|m| m["text"] == "second") {
+                    break messages;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        client.close();
+        host.node.shutdown().await;
+        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(messages.as_array().unwrap().len(), 2);
+        assert_eq!(messages[0]["text"], "first");
+        assert_eq!(messages[1]["text"], "second");
+    }
 
     #[test]
     fn delayed_agent_lists_cannot_undo_a_grant_or_restore_withdrawn_offers() {
