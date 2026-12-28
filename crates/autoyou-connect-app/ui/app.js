@@ -3601,8 +3601,10 @@
               try {await api('pap-reapprove-peer',{peer_id:removed.id}); await loadPapFull(); refresh();} catch(error){toast(error.message,{error:true});}
             }})));
         }
-        // Ask an agent that another device shares
+        bodyBox.append(list);
+        // Only online devices that share agents can answer a question.
         const providers = peers.filter((pr) => pr.advertised_agents?.length && findConnection(pr.peer_id)?.status === 'online');
+        if (!providers.length) return;
         const peerSel = h('select', { class: 'input', 'aria-label': 'Device' },
           ...providers.map((pr) => h('option', { value: pr.peer_id, selected: papTestPeerId === pr.peer_id }, pr.peer_name || pr.peer_id)));
         const agentIn = h('select', { class: 'input', 'aria-label': 'Agent', onchange: (e) => { papTestAgent = e.target.value; } });
@@ -3657,13 +3659,12 @@
             await invoke({ peer_id: peerSel.value, agent_name: agentIn.value, prompt: promptIn.value.trim() });
           } catch (e) { toast(e.message, { error: true }); }
         });
-        bodyBox.append(list,
-          providers.length ? h('div', { class: 'pap-panel', style: 'margin-top:16px' },
-            h('h2', { style: 'margin:0', text: 'Ask a shared agent' }),
-            h('p', { class: 'muted', style: 'margin:0', text: 'Ask an agent that another device shares with you.' }),
-            h('div', { class: 'input-row' }, peerSel, agentIn),
-            h('div', { class: 'input-row' }, promptIn, sendBtn),
-            outPre) : null);
+        bodyBox.append(h('div', { class: 'pap-panel', style: 'margin-top:16px' },
+          h('h2', { style: 'margin:0', text: 'Ask a shared agent' }),
+          h('p', { class: 'muted', style: 'margin:0', text: 'Ask an agent that another device shares with you.' }),
+          h('div', { class: 'input-row' }, peerSel, agentIn),
+          h('div', { class: 'input-row' }, promptIn, sendBtn),
+          outPre));
       } else if (agentsTab === 'audit') {
         const events = p.audit || [];
         const list = h('ul', { class: 'list' });

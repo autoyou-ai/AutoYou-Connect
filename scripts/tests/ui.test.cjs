@@ -18,6 +18,30 @@ function load(script, start, end, name, mocks = {}) {
   return vm.runInNewContext(script.slice(i, j) + '\n' + name, mocks);
 }
 
+test('a first visit to Devices and questions only shows the empty list', async () => {
+  // Native append converts non-nodes (including null) to visible text.
+  function element(tag, props = {}, ...children) {
+    return {
+      tag, isConnected: true, children: children.filter(c => c != null),
+      append(...items) { this.children.push(...items.map(c => c?.tag ? c : String(c))); },
+      replaceChildren(...items) { this.children = []; this.append(...items); },
+      text: props.text,
+    };
+  }
+  const main = element('main');
+  const errors = [];
+  const render = load(dashboard, 'function renderAgents(', 'const themes =', 'renderAgents', {
+    h: element, button: () => element('button'), S: {}, agentsTab: 'peers', papFullCache: null,
+    api: async () => ({ offline_peers: [] }), toast: text => errors.push(text),
+  });
+  render(main);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(errors, []);
+  const body = main.children[0].children.at(-1);
+  assert.deepEqual(body.children.map(c => c?.tag || c), ['ul']);
+  assert.match(body.children[0].children[0].text, /No paired devices yet/);
+});
+
 test('pairing controls follow the native adapter and Store capabilities', () => {
   const tabs = (state, platform) => load(dashboard, "const tabs = [\n      ['offline_pap'", 'if (!tabs.some',
     'tabs', { S: state, platform }).map(([id]) => id);

@@ -735,8 +735,16 @@ mod tests_rust_crypto {
     #[test]
     fn test_default_provider_has_kx_groups() {
         let provider = rust_crypto::default_provider();
-        let count = provider.supported_kx_groups().count();
-        assert_eq!(count, 3); // X25519, P-256, and P-384
+        let groups: Vec<_> = provider.supported_kx_groups().map(|kx| kx.name()).collect();
+        assert_eq!(
+            groups,
+            [
+                NamedGroup::X25519MLKEM768,
+                NamedGroup::X25519,
+                NamedGroup::Secp256r1,
+                NamedGroup::Secp384r1,
+            ]
+        );
     }
 
     #[test]

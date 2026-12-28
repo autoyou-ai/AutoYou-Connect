@@ -1,5 +1,14 @@
 name: Connect source validation
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: Mac architecture for native tests and the XCFramework build
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-15-intel]
 permissions:
   contents: read
 env:
@@ -12,7 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15, ubuntu-24.04]
+        # Use the Intel pool for automated runs. Manual runs default to Apple Silicon.
+        os: [windows-latest, "${{ inputs.macos_runner || 'macos-15-intel' }}", ubuntu-24.04]
         rust: ['1.91.0', '1.101.0']
     runs-on: ${{ matrix.os }}
     steps:
@@ -52,13 +62,16 @@ jobs:
       - name: Run UI and extension behavior tests
         if: runner.os == 'Linux'
         run: node --test scripts/tests/ui.test.cjs
-      - name: Exercise vendored DTLS tests
-        if: runner.os == 'Linux' && matrix.rust == '1.101.0'
-        env:
-          RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
-        run: cargo test --manifest-path vendor/dimpl/Cargo.toml --no-default-features --features rust-crypto
       - name: Exercise personal agents in both directions
         run: python scripts/smoke_agents.py --binary target/release/autoyou-connect${{ runner.os == 'Windows' && '.exe' || '' }}
+  dtls:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Exercise vendored DTLS tests
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          cargo +1.101.0 test --manifest-path vendor/dimpl/Cargo.toml --no-default-features --features rust-crypto
   container:
     strategy:
       fail-fast: false
@@ -102,7 +115,7 @@ jobs:
           gradle wrapper --gradle-version 8.11.1 -p "$RUNNER_TEMP/gradle-bootstrap"
           "$RUNNER_TEMP/gradle-bootstrap/gradlew" --no-daemon assembleDebug
   apple-library:
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Build and type check the Apple library
