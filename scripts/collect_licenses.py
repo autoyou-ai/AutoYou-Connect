@@ -14,6 +14,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 from urllib.parse import urlsplit
 from urllib.request import urlopen
@@ -55,6 +56,17 @@ def get(url):
     return data
 
 
+def github_tree(repository, revision):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise ValueError("Invalid upstream repository or revision")
+    path = f"repos/{repository}/git/trees/{revision}"
+    if shutil.which("gh"):
+        result = subprocess.run(["gh", "api", path], capture_output=True)
+        if result.returncode == 0:
+            return json.loads(result.stdout)
+    return json.loads(get(f"https://api.github.com/{path}"))
+
+
 def upstream(package):
     root = Path(package["manifest_path"]).parent
     vcs = root / ".cargo_vcs_info.json"
@@ -66,13 +78,12 @@ def upstream(package):
     if len(parts) < 2 or not re.fullmatch(r"[0-9a-f]{40}", revision):
         return {}
     repository = "/".join(parts[:2])
-    tree = json.loads(subprocess.check_output(["gh", "api", f"repos/{repository}/git/trees/{revision}"], text=True, encoding="utf-8"))
+    tree = github_tree(repository, revision)
     output = {}
     for entry in tree["tree"]:
         name = entry["path"]
         if entry["type"] == "tree" and name.upper() in {"LICENSES", "LICENCES"}:
-            nested = json.loads(subprocess.check_output(
-                ["gh", "api", f"repos/{repository}/git/trees/{entry['sha']}"], text=True, encoding="utf-8"))
+            nested = github_tree(repository, entry["sha"])
             for child in nested["tree"]:
                 if child["type"] == "blob" and re.fullmatch(r"[A-Za-z0-9._-]+\.txt", child["path"]):
                     path = name + "/" + child["path"]

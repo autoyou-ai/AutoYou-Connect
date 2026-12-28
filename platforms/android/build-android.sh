@@ -28,7 +28,7 @@ case "$(uname -s)" in
 esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-"$target_dir/release/autoyou-connect-bindgen" "$lib" "$tmp"
+"$target_dir/release/autoyou-connect-bindgen" "$lib" "$tmp" "$here/uniffi.toml"
 mkdir -p "$out/kotlin"
 cp -R "$tmp/uniffi" "$out/kotlin/"
 mkdir -p "$out/assets/autoyou-connect/licenses/dimpl"

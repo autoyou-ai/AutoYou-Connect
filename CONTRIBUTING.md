@@ -58,7 +58,9 @@ intended for inclusion use its section 5 terms unless explicitly stated
 otherwise. Keep upstream notices, license texts and attribution intact.
 
 If you change `Cargo.lock`, refresh the third-party records or the checks
-stop with "Cargo.lock changed". The collector can reuse matching, verified notices. Sign in to the GitHub CLI to fetch missing upstream texts.
+stop with "Cargo.lock changed". The collector reuses matching, verified notices
+and retrieves missing texts from the pinned public sources. A signed-in GitHub
+CLI is optional and helps with API rate limits.
 
 ```sh
 python scripts/collect_licenses.py

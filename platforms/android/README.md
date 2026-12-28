@@ -18,6 +18,10 @@ val url = session.forward("web", "127.0.0.1:0")               // load in a WebVi
 while (true) { val event = session.nextEvent() ?: break /* closed */ }
 ```
 
+In Kotlin, call `session.disconnect()` to end the peer connection. Use
+`session.close()` to release the native handle. The generated exception
+exposes the failure text as `detail` and keeps Kotlin's standard `message`.
+
 For the full app behaviour (spaces, reconnection, the same command API the
 desktop UI uses), start the app engine instead and drive it with JSON:
 

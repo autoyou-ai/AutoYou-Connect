@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("license_collection", Path(__file__).resolve().parents[1] / "collect_licenses.py")
 licenses = importlib.util.module_from_spec(SPEC)
@@ -10,6 +11,16 @@ SPEC.loader.exec_module(licenses)
 
 
 class LockedNotices(unittest.TestCase):
+    def test_public_upstream_notices_work_without_a_github_cli(self):
+        rev = "1" * 40
+        with patch.object(licenses.shutil, "which", return_value=None), patch.object(
+            licenses, "get", return_value=b'{"tree": []}'
+        ) as fetched:
+            self.assertEqual(licenses.github_tree("example/sample", rev), {"tree": []})
+            with self.assertRaises(ValueError):
+                licenses.github_tree("example/sample", "main")
+            fetched.assert_called_once_with(f"https://api.github.com/repos/example/sample/git/trees/{rev}")
+
     def test_git_notices_record_the_locked_revision_separately_from_the_registry(self):
         rev = "1" * 40
         package = {"name": "sample", "version": "1.0.0", "source": "registry+https://github.com/rust-lang/crates.io-index"}

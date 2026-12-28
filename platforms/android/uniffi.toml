@@ -1,0 +1,4 @@
+# Leave AutoCloseable.close() and Throwable.message to the Kotlin runtime.
+[crates.autoyou_connect_ffi.bindings.kotlin.rename]
+"ConnectSession.close" = "disconnect"
+"ConnectFfiError.Failed.message" = "detail"

@@ -40,7 +40,8 @@ stale lockfile, altered notices or a mismatched dependency inventory.
 Maintainers regenerate this bundle with `python scripts/collect_licenses.py`
 and the declarations with `python scripts/export_dependency_inventory.py
 --output docs/launch/dependencies.json`, then review the result. Collection
-uses Cargo's registry and the GitHub CLI; normal builds use the checked-in
+uses Cargo's registry and GitHub's public API, with optional GitHub CLI
+authentication. Normal builds use the checked-in
 bundle and do not need to contact upstream license repositories.
 
 ## Sign-in artwork
