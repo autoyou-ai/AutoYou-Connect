@@ -62,7 +62,7 @@ public struct ConnectMobileView: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.uiDelegate = context.coordinator
-        context.coordinator.bind(webView: webView)
+        context.coordinator.bind(webView: webView, dashboard: url)
         webView.load(URLRequest(url: url))
         return webView
     }
@@ -72,18 +72,25 @@ public struct ConnectMobileView: UIViewRepresentable {
     public final class Coordinator: NSObject, WKUIDelegate {
         private weak var webView: WKWebView?
         private var observer: NSObjectProtocol?
+        private var dashboardPort: Int?
 
-        func bind(webView: WKWebView) {
+        func bind(webView: WKWebView, dashboard: URL) {
             self.webView = webView
+            // startLocalUi() binds a new loopback port for this engine.
+            guard dashboard.scheme == "http", dashboard.host == "127.0.0.1",
+                  let port = dashboard.port, port > 0 else { return }
+            dashboardPort = port
             observer = NotificationCenter.default.addObserver(
                 forName: .autoYouConnectDeepLink,
                 object: nil,
                 queue: .main
             ) { [weak self] note in
-                guard let link = note.object as? String,
+                guard let view = self?.webView, let current = view.url,
+                      current.scheme == "http", current.host == "127.0.0.1", current.port == port,
+                      let link = note.object as? String,
                       let data = try? JSONSerialization.data(withJSONObject: [link]),
                       let jsonArr = String(data: data, encoding: .utf8) else { return }
-                self?.webView?.evaluateJavaScript("window.__aycOpenLink && window.__aycOpenLink(\(jsonArr)[0]);")
+                view.evaluateJavaScript("window.__aycOpenLink && window.__aycOpenLink(\(jsonArr)[0]);")
             }
         }
 
@@ -93,16 +100,17 @@ public struct ConnectMobileView: UIViewRepresentable {
 
         public func webView(
             _ webView: WKWebView,
-            decideMediaCapturePermissionFor origin: WKSecurityOrigin,
+            requestMediaCapturePermissionFor origin: WKSecurityOrigin,
             initiatedByFrame frame: WKFrameInfo,
             type: WKMediaCaptureType,
-            decisionHandler: @escaping (WKPermissionDecision) -> Void
+            decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
         ) {
-            if origin.host == "127.0.0.1" || origin.host == "localhost" {
-                decisionHandler(.grant)
-            } else {
+            guard webView === self.webView, frame.isMainFrame, let port = dashboardPort,
+                  origin.protocol == "http", origin.host == "127.0.0.1", origin.port == port else {
                 decisionHandler(.deny)
+                return
             }
+            decisionHandler(.prompt)
         }
     }
 }

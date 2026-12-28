@@ -129,3 +129,14 @@ jobs:
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
           sh platforms/apple/build-xcframework.sh
           swift build --package-path platforms/apple/AutoYouConnect
+      - name: Check the iOS WebView against the generated Swift API
+        working-directory: platforms/apple
+        shell: bash
+        run: |
+          headers=AutoYouConnect/AutoYouConnectFFI.xcframework/ios-arm64/Headers
+          swift=(xcrun --sdk iphoneos swiftc -target arm64-apple-ios15.0 -swift-version 5
+                 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -I "$headers")
+          "${swift[@]}" -emit-module -parse-as-library -module-name AutoYouConnect \
+            AutoYouConnect/Sources/AutoYouConnect/autoyou_connect_ffi.swift \
+            -emit-module-path "$RUNNER_TEMP/AutoYouConnect.swiftmodule"
+          "${swift[@]}" -typecheck -warnings-as-errors -I "$RUNNER_TEMP" ConnectWebView.swift

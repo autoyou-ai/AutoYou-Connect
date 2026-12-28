@@ -158,7 +158,8 @@ while let event = await session.nextEvent() { /* chat, call, media, closed */ }
 * To embed the shared UI in your own iOS app,
   embed [`ConnectWebView.swift`](ConnectWebView.swift) — it boots
   `AppEngine.startLocalUi()` on `127.0.0.1:0` and renders the full UI inside a
-  camera/microphone/file-upload-capable `WKWebView`.
+  `WKWebView` with file uploads. Only the main frame at the local dashboard's
+  exact address and port can prompt for camera or microphone access.
   Supply the host app, URL registration, usage descriptions, entitlements,
   lifecycle integration and signing. This shell is not a standalone signed IPA.
 * Voice/video: WebRTC (or AVFoundation + VideoToolbox) captures and plays;
