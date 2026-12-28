@@ -56,6 +56,7 @@ def build(target: str, output: Path):
         cli = target_dir / "release/autoyou-connect"
         desktop = target_dir / "release/autoyou-connect-desktop"
     cli_proof = smoke_binary.smoke(cli.resolve(strict=True))
+    run(sys.executable, ROOT / "scripts/smoke_agents.py", "--binary", cli.resolve(strict=True))
     desktop_proof = smoke_desktop.smoke(desktop.resolve(strict=True))
     desktop_proof["packaged_icons"] = check_icons.verify(system, desktop, output)
     for artifact in list(output.iterdir()):

@@ -1192,6 +1192,15 @@ impl ServerSession {
         self.send_message(&msg).await
     }
 
+    pub(crate) async fn send_assistant_reply(&self, text: &str, name: &str) -> Result<(), ApiError> {
+        if self.pairing_mode != "peer_link" {
+            return Err(ApiError::invalid("Choose a direct Peer Link."));
+        }
+        let payload = json!({"message":text,"metadata":{"source":"peer","server_name":name,"peer_direct":true,
+            "auto_reply":true,"auto_reply_engine":"local_server","agent_display_name":name}});
+        self.send_message(&self.build_message("chat", None, payload)).await
+    }
+
     /// Reply to an inbound `http_request` over the SCTP DataChannel using either a
     /// single `http_response` (≤ 256 KiB) or `http_stream_open`/`data`/`end` (> 256 KiB),
     /// compatible with iOS, Android, Chrome, Desktop, and AutoYou Connect clients.

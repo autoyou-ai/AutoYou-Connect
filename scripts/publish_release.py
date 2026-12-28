@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 from downloads import labels, public_files, release_notes, verification_archive
 import release
@@ -110,7 +111,14 @@ def publish(directory: Path, revision: str, repository: str, records_dir: Path |
         if current is None:
             subprocess.run(["gh", "release", "create", tag, "--repo", repository, "--verify-tag", "--draft",
                             "--title", "AutoYou Connect " + source_version, "--notes-file", str(notes)], check=True)
-            current = release_for_tag(repository, tag)
+            # The authenticated list can briefly lag a successful create.
+            # Re-read only. Never create a second draft or skip a digest check.
+            for delay in (0, 1, 2, 4, 8):
+                if delay:
+                    time.sleep(delay)
+                current = release_for_tag(repository, tag)
+                if current is not None:
+                    break
         if current is None or current.get("tag_name") != tag or not current.get("draft"):
             raise ValueError("GitHub did not return the expected draft release")
         release_id = current["id"]

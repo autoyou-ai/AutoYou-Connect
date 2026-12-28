@@ -234,6 +234,7 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
         "space" => engine.set_space(body.get("enabled").and_then(Value::as_bool).unwrap_or(false)).map(|_| json!({})),
         "revoke" => {
             let id = text(body, "id");
+            engine.library.remove_access(Some(&id))?;
             engine.close_visitor(&id);
             Ok(json!({"removed": node.host().revoke(&id)?}))
         }
@@ -250,6 +251,9 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
             if id.is_empty() {
                 node.host().set_default_scopes(&scopes)?;
             } else {
+                if !scopes.iter().any(|s| s == scope::PAP) {
+                    engine.library.remove_access(Some(&id))?;
+                }
                 node.host().set_peer_scopes(&id, &scopes)?;
             }
             Ok(json!({}))
@@ -561,6 +565,7 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
             )
         }
         // ---------- Personal Agent Protocol (Poppy v1.0) & Offline Pairing ----------
+        "personal-agent" => engine.agent_api(body).await,
         "pap-local-settings" => Ok(json!({"model":engine.pap.local_model()})),
         "pap-local-models" => {
             let port = body["port"]
@@ -591,6 +596,9 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
             Ok(engine.pap.full_status())
         }
         "pap-config" => {
+            if body["enabled"] == false {
+                engine.library.remove_access(None)?;
+            }
             let out = engine.pap.update_config(
                 body.get("enabled").and_then(Value::as_bool),
                 body.get("offline_first").and_then(Value::as_bool),
@@ -618,7 +626,7 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
             Ok(res)
         }
         "pap-kill-switch" => {
-            let disabled = engine.pap.kill_switch();
+            let disabled = engine.pap.kill_switch() + engine.library.remove_access(None)?;
             engine.broadcast_pap_offline_bind();
             engine.emit(json!({"type": "state"}));
             Ok(json!({"disabled_count": disabled}))
@@ -678,6 +686,7 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
             Ok(json!({"events": engine.pap.audit_log(limit)}))
         }
         "pap-revoke-peer" => {
+            engine.library.remove_access(Some(&text(body, "peer_id")))?;
             let removed = engine.pap.revoke_peer(&text(body, "peer_id"));
             engine.broadcast_pap_offline_bind();
             engine.emit(json!({"type": "state"}));

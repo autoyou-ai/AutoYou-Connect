@@ -400,6 +400,9 @@ impl PapManager {
     pub fn is_enabled(&self) -> bool {
         lock(&self.state).settings.enabled
     }
+    pub(crate) fn revoked(&self, peer: &str) -> bool {
+        lock(&self.state).peers.get(peer).is_some_and(|p| p.revoked)
+    }
 
     pub fn organization_name(&self, fallback: &str) -> String {
         let name = lock(&self.state).settings.organization_name.trim().to_string();
@@ -440,7 +443,12 @@ impl PapManager {
             .iter()
             .filter_map(|v| v["agent_name"].as_str().or_else(|| v["name"].as_str()).or_else(|| v.as_str()))
             .map(|name| name.trim().to_ascii_lowercase())
-            .filter(|s| s != LOCAL && is_valid_agent_name(s) && classify_agent_tier(s) != PapSafetyTier::NeverShareable)
+            .filter(|s| {
+                s != LOCAL
+                    && !s.starts_with(crate::library::PREFIX)
+                    && is_valid_agent_name(s)
+                    && classify_agent_tier(s) != PapSafetyTier::NeverShareable
+            })
             .take(128)
             .collect();
         agents.sort();

@@ -81,7 +81,9 @@ connect to the operator's saved computers or alter live settings.
 | Screen/flow | Implementation checked | Verification |
 | --- | --- | --- |
 | Home, onboarding, role selection | Engine state, host/join controls, invitations, conversations | Shared UI walker, role and space integration tests |
-| Personal Agents and Agent invite | Live server discovery, local Ollama chat, approvals, per-device access and revocation | Offline pairing and agent access integration tests; all agent tabs drawn |
+| Personal Agents | Local chat with Ollama or llama.cpp, separate editor and thread per agent, per-device permissions, personal or automatic replies | Run `python scripts/smoke_agents.py --binary <path>` against the CLI to exercise both roles over loopback |
+| Agent invite and server agents | Live server discovery, approved Ollama questions and revocation | Connect peers must support the collection messages to browse files and edit records. An agent invite alone does not grant collection access. |
+| Peer Link replies | Direct text with the existing peer message and automatic reply metadata | A Connect device can answer with its own model. The other app receives text. Collection browsing requires Connect on both computers. |
 | Ways: Telegram Link | Dedicated bots, enrollment, policy and revoke | Synthetic local Bot API integration; no live bot credentials |
 | Ways: Local Pair / Auto Pair | Password modes, copy/paste stages, host/join roles | Real local Rust pairing sessions and Python wire vectors |
 | Ways: Cloud Pair | Providers, callback errors, account computers, shared grant binding, relay envelope | Rust callback/registration/relay tests and browser interaction tests |

@@ -139,9 +139,11 @@ Windows and macOS may warn you or block installation. Keep system protections en
 
 ## What's new
 
-- **Share a desktop** with one paired computer. Pick one display and invite your guest. Press **F11** for a clear view and **Esc** to leave full screen and release control. Sound and control are optional. Control lets your guest operate your computer. Hosting on Linux needs X11. Wayland and WSLg can view.
-- **Personal Agents** starts with sharing off. Ask a model in Ollama or connect a server that offers agents. You approve each shared local model request.
-- **Settings > Appearance** follows your computer or lets you choose a theme. Menus and forms adapt to the window.
+- **Make a private agent.** Open **Personal Agents > Create agent** and add notes, events, recordings or a folder. You can use it without a server or a model.
+- **Invite a friend.** Connect both computers and open **Share** inside your agent. Choose **View**, **Edit and add** or **Admin** for that device. Your friend opens **Shared with me**. Use this release on both ends.
+- **Choose who answers.** Reply yourself or pick a model in a local Ollama or llama.cpp service. In a direct chat, **Replies** turns AI on for just that connection. Only use notes you are comfortable sharing.
+
+Local inference needs a running model service and model weights on the computer answering. You can download a model through Ollama in the app. Only download models you trust and check their terms.
 
 [Walk through your first connection](https://autoyou-ai.github.io/AutoYou-Connect/#how) or [try the desktop preview](https://autoyou-ai.github.io/AutoYou-Connect/#desktop).
 

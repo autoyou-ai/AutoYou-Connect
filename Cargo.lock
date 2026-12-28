@@ -535,7 +535,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "autoyou-connect"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "async-trait",
  "autoyou-connect-auth",
@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "autoyou-connect-app"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "aes 0.8.4",
  "async-trait",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "autoyou-connect-auth"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "argon2",
  "autoyou-connect-wire",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "autoyou-connect-cli"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "autoyou-connect",
  "autoyou-connect-app",
@@ -620,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "autoyou-connect-core"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "async-trait",
  "autoyou-connect-auth",
@@ -636,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "autoyou-connect-desktop"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "autoyou-connect",
  "autoyou-connect-app",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "autoyou-connect-ffi"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "autoyou-connect",
  "autoyou-connect-app",
@@ -676,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "autoyou-connect-http"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "async-trait",
  "autoyou-connect-auth",
@@ -701,7 +701,7 @@ dependencies = [
 
 [[package]]
 name = "autoyou-connect-iroh"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "async-trait",
  "autoyou-connect-core",
@@ -719,7 +719,7 @@ dependencies = [
 
 [[package]]
 name = "autoyou-connect-pairing"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.11.1",
@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "autoyou-connect-quic"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "async-trait",
  "autoyou-connect-auth",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "autoyou-connect-tls"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "ml-kem",
  "rcgen",
@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "autoyou-connect-webrtc"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm 0.11.1",
@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "autoyou-connect-wire"
-version = "81.9.3"
+version = "81.9.4"
 dependencies = [
  "base64 0.22.1",
  "iroh-base",

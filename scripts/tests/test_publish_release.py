@@ -39,6 +39,9 @@ class DraftPublication(unittest.TestCase):
                     return None
                 raise RuntimeError("A draft is not visible through release-by-tag")
             if "/releases?per_page=100&page=" in path:
+                if state["created"] and not state.get("delay_seen"):
+                    state["delay_seen"] = True
+                    return []
                 return [copy.deepcopy(state["release"])] if state["release"] else []
             if path.endswith("/releases/42"):
                 state["by_id"] += 1
@@ -68,7 +71,8 @@ class DraftPublication(unittest.TestCase):
                 raise AssertionError("Unexpected publisher command")
 
         qualification = {"result": "passed", "revision": revision, "version": "1.2.3", "targets": [], "assets": []}
-        with patch.object(publisher.release, "version", return_value="1.2.3"), \
+        with patch.object(publisher.time, "sleep"), \
+                patch.object(publisher.release, "version", return_value="1.2.3"), \
                 patch.object(publisher.release, "verify_set", return_value=qualification), \
                 patch.object(publisher, "release_notes", return_value="Synthetic release notes"), \
                 patch.object(publisher, "labels", return_value={"setup.exe": "Setup", "SHA256SUMS": "Checksums"}), \

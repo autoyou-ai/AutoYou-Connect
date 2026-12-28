@@ -220,7 +220,9 @@
     document.getElementById('layer').append(scrim);
     dialogStack.push(handle);
     const first = box.querySelector('[autofocus], input, textarea, button.primary, button');
-    if (first) setTimeout(() => first.focus(), 30);
+    if (first) requestAnimationFrame(() => {
+      if (dialogStack.at(-1) === handle && !box.contains(document.activeElement)) first.focus();
+    });
     return handle;
   }
   function trapFocus(box, event) {
@@ -531,12 +533,12 @@
     const papBadge = document.getElementById('nav-pap-badge');
     if (papBadge) {
       const pap = S.pap || {};
-      const pendingApprovals = Number(pap.pending_approvals_count || 0);
-      const sharedAgents = Number(pap.shared_agents_count || 0);
+      const pendingApprovals = Number(pap.pending_approvals_count || 0) + (S.personal_agents?.waiting || 0);
+      const sharedAgents = Number(pap.shared_agents_count || 0) + (S.personal_agents?.shared || 0);
       if (pendingApprovals > 0) {
         papBadge.textContent = String(pendingApprovals);
         papBadge.className = 'badge danger';
-        papBadge.title = plural(pendingApprovals, 'request') + ' waiting for your approval';
+        papBadge.title = plural(pendingApprovals, 'request') + ' waiting for you';
       } else if (sharedAgents > 0) {
         papBadge.textContent = String(sharedAgents);
         papBadge.className = 'badge';
@@ -699,7 +701,7 @@
     const roleInfo = ROLE_TEXT[S.role || 'both'] || ROLE_TEXT.both;
     const statusDesc = S.role === 'client' ? ROLE_TEXT.client.desc : (sharing.status + (S.sharing.space ? ', and meet in your space.' : '.'));
     const page = h('div', { class: 'page' });
-    const papSummary = S.pap || {};
+    const papSummary = { ...S.pap, shared_agents_count: (S.pap?.shared_agents_count || 0) + (S.personal_agents?.shared || 0) };
     const pendingPapBanner = Number(papSummary.pending_approvals_count || 0) > 0
       ? h('div', { class: 'banner danger' },
         h('div', { class: 'body' },
@@ -723,12 +725,12 @@
         S.role === 'client' ? null : button('Share an app', { kind: 'ghost', size: 'lg', iconName: 'apps', onclick: () => { shareFocus = true; go('/sharing'); } })),
       connectionMap(),
       activeTunnelsSection(),
-      h('div', { class: S.role === 'client' ? 'section' : 'columns section' },
+      h('div', { class: S.role === 'client' && !S.personal_agents?.shared ? 'section' : 'columns section' },
         h('div', {}, h('h2', { text: 'Connections' }),
           h('p', { class: 'muted', style: 'margin-bottom:12px', text: 'Devices, spaces and servers you connect with.' }),
           connectionList(items)),
-        S.role === 'client' ? null : h('div', {}, h('h2', { text: 'Shared from this device' }),
-          h('p', { class: 'muted', style: 'margin-bottom:12px', text: 'Apps your paired devices can open.' }),
+        S.role === 'client' && !S.personal_agents?.shared ? null : h('div', {}, h('h2', { text: 'Shared from this device' }),
+          h('p', { class: 'muted', style: 'margin-bottom:12px', text: 'Apps and agents your devices can open.' }),
           appList())),
     ]);
     main.append(page);
@@ -790,7 +792,14 @@
 
   function appList() {
     const list = h('ul', { class: 'list' });
-    if (!S.apps.length) {
+    if (S.personal_agents?.shared) {
+      list.append(h('li', { class: 'row' }, icon('agent'),
+        h('div', { class: 'body' }, h('strong', { text: plural(S.personal_agents.shared, 'personal agent') }),
+          h('div', { class: 'meta', text: S.personal_agents.waiting ? plural(S.personal_agents.waiting, 'conversation') + ' waiting for you' : 'Available to selected devices' })),
+        button('Manage', { size: 'sm', onclick: () => { agentsTab = 'shares'; go('/agents'); } })));
+    }
+    if (S.role === 'client') return list;
+    if (!S.apps.length && !list.childElementCount) {
       list.append(h('li', { class: 'list-empty' }, 'Nothing shared yet. ',
         h('a', { href: '#/sharing', onclick: () => { shareFocus = true; } }, 'Share an app')));
       return list;
@@ -1136,7 +1145,7 @@
         nextRows.push(item);
         continue;
       }
-      const senderLabel = m.mine ? 'You' : (m.from_name || c.name || 'Other device');
+      const senderLabel = m.assistant ? m.assistant + ' / AI' : m.mine ? 'You' : (m.from_name || c.name || 'Other device');
       const bubble = h('div', { class: 'msg' + (m.mine ? ' mine' : ''), title: clock(m.at_ms) });
       const head = h('div', { class: 'msg-head' },
         h('span', { class: 'who', text: senderLabel }),
@@ -1558,7 +1567,9 @@
     };
     send.onclick = submit;
     input.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); } });
+    const assistant = S.personal_agents && !offline && !c.space && !looksLikeServer(c) && c.kind !== 'my-space' ? personal.chatControl(c) : null;
     wrap.append(h('div', { class: 'composer' }, fileInput, attachBtn, voiceBtn, input, send));
+    if (assistant) wrap.append(assistant);
     return wrap;
   }
 
@@ -1688,8 +1699,8 @@
     }
     const more = h('section', { class: 'section' },
       h('h2', { text: 'Personal Agents' }),
-      h('p', { class: 'muted', text: 'Give selected devices access to a local model or an agent shared by your server.' }),
-      button('Manage agents', { iconName: 'agent', onclick: () => go('/agents') }));
+      h('p', { class: 'muted', text: 'Share a collection of notes and files with a device you trust. Answer its questions yourself or let a model on this computer reply.' }),
+      button('Manage agents', { iconName: 'agent', onclick: () => { agentsTab = 'shares'; go('/agents'); } }));
     page.append(h('div', { class: 'sharing-layout' },
       h('div', {}, appsSection(), spaceSection(), more),
       h('div', {}, securitySection(), defaultsSection(), internetSection())));
@@ -2646,6 +2657,8 @@
   let agentsTab = 'shares';
   let agentsSearch = '';
   let papFullCache = null;
+  const personal = window.createPersonalAgents({ h, button, icon, busy, dialog, dialogHead, confirmDialog,
+    api, toast, avatar, plural, formatBytes, connections, refresh, go, getPeers: () => papFullCache?.offline_peers || [] });
   let lastOfflineInvite = null;
   // A request to another device that its owner still has to approve: { id, retry }.
   let waitingPapRequest = null;
@@ -2735,6 +2748,10 @@
   /** The agent's everyday name. Ids such as notes_agent stay inside the app. */
   function agentName(id) {
     if (id === LOCAL_MODEL) return 'Local AI';
+    if (personal.isShared({ agent_name: id })) {
+      const offer = papFullCache?.offline_peers?.flatMap((p) => p.advertised_agents || []).find((a) => a.agent_name === id);
+      return offer?.display_name || 'Personal agent';
+    }
     const known = ((papFullCache && papFullCache.agents) || []).find((a) => a.agent_name === id);
     return ((known && known.display_name) || sentence(String(id || '').replace(/_agent$/, ''))).replace(/ agent$/i, '');
   }
@@ -3005,8 +3022,8 @@
       const p = papFullCache || S.pap || {};
       heroBox.replaceChildren(
         h('div', {}, h('h1', { text: 'Personal Agents' }),
-          h('p', { class: 'muted', text: 'Ask a paired device a question or choose what it can ask here.' })),
-        h('div', { class: 'btn-row' }, refreshBtn, (p.agents || []).some((a) => a.enabled) ? killBtn : null));
+          h('p', { class: 'muted', text: 'Give an agent notes, files or a model. Keep it private or share it with someone you trust.' })),
+        h('div', { class: 'btn-row' }, refreshBtn, ((p.agents || []).some((a) => a.enabled) || S.personal_agents?.shared || S.personal_agents?.responders) ? killBtn : null));
     };
 
     const drawTabs = () => {
@@ -3063,7 +3080,7 @@
         const localBox = h('section', { class: 'pap-panel agent-source' },
           heading('bolt', 'Local AI'),
           h('p', { class: 'muted', text: local ? 'Ollama on this computer answers one question at a time. You approve each request.' :
-            'Have a model in Ollama? Choose one, give it instructions and try it here. You can use it without an AutoYou server.' }),
+            'Use a model in Ollama for individual questions. You can review each request before it runs.' }),
           local ? h('strong', { class: 'model-name', text: p.local_model }) : null,
           h('div', { class: 'btn-row' },
             local ? button('Try privately', { kind: 'primary', iconName: 'chat', onclick: tryLocalModel }) : null,
@@ -3079,11 +3096,13 @@
             plural(remote.filter((a) => a.available).length, 'agent') + ' available' : 'No server agents available'));
         const support = h('section', { class: 'pap-panel agent-access-summary' },
           h('div', {}, heading('shield', 'Device access'),
-            h('p', { class: 'muted', text: !canHost ? 'To share with other devices, change your role to Both or Host.' : shared.length ?
+            h('p', { class: 'muted', text: !canHost ? 'Open a personal agent and choose Share. To invite devices here, switch to Both or Host.' : shared.length ?
               'Allow agents for each paired device, or send an agent invite with the current selection.' :
-              'Nothing is shared. Turn on sharing for an agent, then choose which devices can use it.' })),
+              'For Local AI or server agents, turn on sharing and choose a device. Personal agents have their own Share button.' })),
           h('div', { class: 'btn-row' }, selectPeer, canHost && shared.length ? invite : null));
-        bodyBox.append(h('div', { class: 'agent-sources' }, localBox, serverBox), support);
+        bodyBox.append(personal.shelf(paired, reload),
+          h('h2', { class: 'pa-secondary', text: 'Other ways to answer' }),
+          h('div', { class: 'agent-sources' }, localBox, serverBox), support);
         if (remote.length) {
           const list = h('div', { class: 'pap-scroll-list' });
           const drawList = () => {
@@ -3959,6 +3978,10 @@
   // ---------- Events ----------
   function onEvent(event) {
     switch (event.type) {
+      case 'agent-update':
+        refreshSoon();
+        if (!dialogStack.length) toast('A shared agent has an update.');
+        break;
       case 'chat-preview': {
         const id = event.conversation;
         const key = JSON.stringify([id, event.request]);

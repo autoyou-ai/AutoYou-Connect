@@ -103,7 +103,68 @@ releases control. [Try the window and full screen preview](https://autoyou-ai.gi
 One guest can view one display at a time. Both people use the Connect desktop
 app. Windows, macOS and Linux with X11 can host. Wayland and WSLg can view.
 
-## Let a friend ask your local model
+## Make an agent for game night
+
+**In the source build.** The downloads above include the earlier Local AI
+workflow described below. Use the source build on both computers for this example.
+
+Put the rules, a start time and the track files in one place. Answer your
+friends yourself, or let a model on your computer answer from your notes.
+
+1. In **Personal Agents**, select **Create agent**. Call it **Byte Club**
+   and choose **Game night**. Leave **I will reply** selected to start.
+2. Choose **Add**. Write a note like "Three laps. First across the line wins."
+   Add an event, a reminder, a recording or a folder of photos and game files.
+   Files are copies. Editing the originals won't change what friends see.
+3. Connect with a friend. Open **Share** inside Byte Club. Choose **View**
+   next to their device and confirm. They open **Personal Agents > Shared
+   with me** and select Byte Club. Choose their conversation to reply.
+
+![A friend asks how many laps to race while the rules and track folder sit beside the chat](site/assets/byte-club.png)
+
+**View** includes asking questions and downloading items. **Edit and add**
+also lets a friend write notes, change dates, rename files and add content.
+**Admin** also allows deleting items. Only you control instructions, models
+and access. Each device has its own conversation. Everyone with access sees
+all current and future items in that agent. Set access to **No access** to
+stop sharing. Friends can keep copies they already saved.
+
+<details>
+<summary>How do I use a local model, with or without a friend?</summary>
+
+Run Ollama or start llama.cpp's `llama-server` with a local chat model.
+Open **Agent settings**, select the service, check its port and choose
+**Find models**. You can download a model through Ollama. Check its license
+and disk requirements first. Once installed, you can chat privately offline.
+Connect uses the running service on this computer. Model files are separate.
+
+Set **Questions from devices** to **Let the model reply** to answer
+automatically. The model can use a limited amount of shared text and recent
+messages from that thread. It cannot open attachments. Keep secrets out of
+instructions and notes. Models can repeat them or give a wrong answer.
+
+For an ordinary direct chat, choose **Replies** and pick your agent.
+This can reveal information from its notes to that person even if you
+haven't shared the collection. It ends when you disconnect. Both people
+can choose their own assistant. Shared use needs a live connection.
+
+</details>
+
+<details>
+<summary>What about dates, storage and larger files?</summary>
+
+Open a saved event or reminder and choose **Calendar file**. Import the file
+into a compatible calendar to use its alerts. Times are local. Connect does
+not send invitations or schedule system notifications.
+
+The local Connect profile stores agent instructions, content and recent
+conversations. It keeps the last 40 messages per thread. You can have 24
+agents with 256 items each. Attachments are limited to 256 MiB each and
+1 GiB total. Use the regular Files tab for larger transfers.
+
+</details>
+
+## Approve individual model questions
 
 Open **Personal Agents**. On a fresh installation, nothing is shared.
 If you already run Ollama with a local GGUF chat model, you can use it

@@ -6,6 +6,7 @@
 //! file and media transfers; HTTP-via-SCTP web proxying; pending calls; and
 //! automatic reconnection.
 
+mod agents;
 use crate::files::{
     OutgoingSpec, TransferItem, TransferStore, infer_mime_and_kind, is_file_stream, new_transfer_id, receive_stream,
     sanitize_filename, send_stream, sha256_file,
@@ -208,6 +209,7 @@ pub struct Engine {
     pub transfers: Arc<TransferStore>,
     pub pairing: Arc<PairingManager>,
     pub pap: Arc<PapManager>,
+    pub(crate) library: crate::library::Library,
     incoming_paired_rx: Mutex<Option<mpsc::Receiver<IncomingPairedSession>>>,
     /// PAP requests waiting for an answer, each with the only peer or server that may give it.
     pap_waiters: Mutex<HashMap<String, (String, tokio::sync::oneshot::Sender<Value>)>>,
@@ -256,6 +258,7 @@ impl Engine {
             loopback_only,
         );
         let pap = Arc::new(PapManager::open(state_dir.clone(), endpoint_id, host_snap.name));
+        let library = crate::library::Library::open(&state_dir);
         node.set_accept_enabled(settings.accepts_incoming());
         Arc::new(Self {
             node,
@@ -266,6 +269,7 @@ impl Engine {
             transfers,
             pairing,
             pap,
+            library,
             incoming_paired_rx: Mutex::new(Some(incoming_rx)),
             pap_waiters: Mutex::new(HashMap::new()),
             settings: Mutex::new(settings),
@@ -455,6 +459,7 @@ impl Engine {
             return;
         }
         let mut msg = self.message(conversation, sender, meta["is_transcription"] == true, text);
+        agents::label_assistant(&mut msg, Some(meta));
         if meta["source"] != "media_reply" && !request.is_empty() {
             msg["request"] = json!(request);
         }
@@ -658,9 +663,16 @@ impl Engine {
     async fn pump(self: Arc<Self>, id: u64, peer: PeerSession, role: SessionRole, remote: String) {
         while let Some(event) = peer.next_event().await {
             match event {
-                SessionEvent::Chat { text, envelope } => self.on_chat(role, &remote, &text, &envelope),
+                SessionEvent::Chat { text, envelope } => {
+                    self.on_chat(role, &remote, &text, &envelope);
+                    if envelope.payload.get("space") != Some(&Value::Bool(true))
+                        && envelope.str_field("from_id").is_none_or(|s| s == remote)
+                    {
+                        self.maybe_answer(id, &remote, &text, &Value::Object(envelope.payload.clone()));
+                    }
+                }
                 SessionEvent::Message(envelope) if envelope.message_type() == MessageType::PeerControl => {
-                    self.on_peer_control(role, &remote, &envelope);
+                    self.on_peer_control(id, role, &remote, &envelope);
                 }
                 SessionEvent::Message(envelope)
                     if envelope.message_type() == MessageType::VoiceCallControl
@@ -699,6 +711,7 @@ impl Engine {
                 }
                 SessionEvent::Input(_) => {}
                 SessionEvent::Closed(reason) => {
+                    self.library.disconnect(id);
                     if let Some(receiver) = self.desktop.get() {
                         receiver.closed(id);
                     }
@@ -740,13 +753,15 @@ impl Engine {
                 .or_else(|| self.host_name(remote))
                 .unwrap_or_else(|| "Other device".into());
             let mine = from_id == self.node.endpoint_id();
-            let message = self.message(&from_id, &from_name, mine, &text);
+            let mut message = self.message(&from_id, &from_name, mine, &text);
+            agents::label_assistant(&mut message, envelope.payload.get("metadata"));
             self.record(remote, message);
             return;
         }
         let name = self.peer_name(remote).unwrap_or_else(|| short_id(remote));
         let conversation = self.conversation_of(role, remote);
-        let message = self.message(remote, &name, false, &text);
+        let mut message = self.message(remote, &name, false, &text);
+        agents::label_assistant(&mut message, envelope.payload.get("metadata"));
         self.record(&conversation, message);
         if conversation == MY_SPACE {
             self.relay(Some(remote), &text, remote, &name);
@@ -785,7 +800,7 @@ impl Engine {
                 "poppy_version": autoyou_connect::wire::pap::PAP_PROTOCOL_VERSION,
                 "peer_name": self.my_name(),
                 "host_fingerprint": self.pap.host_fingerprint(),
-                "shared_agents": self.pap.for_peer(remote),
+                "shared_agents": self.agent_offers(remote),
             }),
         )
     }
@@ -1135,7 +1150,7 @@ impl Engine {
         Ok(json!({"approval_id": approval_id, "status": final_status, "source": item.source}))
     }
 
-    fn on_peer_control(self: &Arc<Self>, role: SessionRole, remote: &str, envelope: &Envelope) {
+    fn on_peer_control(self: &Arc<Self>, session_id: u64, role: SessionRole, remote: &str, envelope: &Envelope) {
         let event_name = envelope.str_field("event");
         match (role, event_name) {
             (SessionRole::Host, Some("hello")) => {
@@ -1179,6 +1194,17 @@ impl Engine {
                     });
                 }
                 self.emit(json!({"type": "state"}));
+            }
+            (_, Some("connect_agent_result")) => {
+                self.pap_answer(remote, &Value::Object(envelope.payload.clone()));
+            }
+            (_, Some("connect_agent_request")) => {
+                self.incoming_library(session_id, remote, envelope, false);
+            }
+            (_, Some("pap_agent_invoke"))
+                if envelope.str_field("agent_name").is_some_and(|s| s.starts_with(crate::library::PREFIX)) =>
+            {
+                self.incoming_library(session_id, remote, envelope, true);
             }
             (_, Some("pap_agent_invoke")) => {
                 let req_id = envelope.str_field("request_id").unwrap_or_default().to_string();
@@ -1757,6 +1783,7 @@ impl Engine {
             }),
             on_closed: Box::new(move |reason| {
                 if let Some(eng) = cb_engine_close.upgrade() {
+                    eng.library.disconnect(session_num);
                     let conv = lock(&sid_close).clone();
                     lock(&eng.pending_calls).remove(&session_num);
                     if !eng.remove_server_session(&conv, session_num) {
@@ -1865,6 +1892,7 @@ impl Engine {
                     && !text.trim().is_empty()
                 {
                     eng.server_chat(&cid_chat, &sender_name, &text, &payload);
+                    eng.maybe_answer(session_num, &cid_chat, &text, &payload);
                 }
             }),
             on_call: Box::new(move |call| {
@@ -1892,6 +1920,7 @@ impl Engine {
             }),
             on_closed: Box::new(move |reason| {
                 if let Some(eng) = cb_engine_close.upgrade() {
+                    eng.library.disconnect(session_num);
                     lock(&eng.pending_calls).remove(&session_num);
                     if !eng.remove_server_session(&cid_close, session_num) {
                         return;
@@ -2039,8 +2068,12 @@ impl Engine {
                     let display =
                         if sender_name.is_empty() || sender_name == label_chat { label_chat.clone() } else { sender_name };
                     let conv = if eng.space_enabled() { MY_SPACE.to_string() } else { vid_chat.clone() };
-                    let msg = eng.message(&vid_chat, &display, false, &text);
+                    let mut msg = eng.message(&vid_chat, &display, false, &text);
+                    agents::label_assistant(&mut msg, payload.get("metadata"));
                     eng.record(&conv, msg);
+                    if conv != MY_SPACE {
+                        eng.maybe_answer(session_num, &vid_chat, &text, &payload);
+                    }
                     if conv == MY_SPACE {
                         eng.relay(Some(&vid_chat), &text, &vid_chat, &display);
                     }
@@ -2072,6 +2105,7 @@ impl Engine {
             }),
             on_closed: Box::new(move |reason| {
                 if let Some(eng) = cb_close.upgrade() {
+                    eng.library.disconnect(session_num);
                     lock(&eng.pending_calls).remove(&session_num);
                     {
                         let mut visitors = lock(&eng.live_host_sctp);
@@ -2262,6 +2296,7 @@ impl Engine {
 
     /// Leave a host entirely: disconnect and forget the pairing.
     pub fn leave(&self, host: &str) -> Result<(), ApiError> {
+        self.library.remove_access(Some(host))?;
         self.pause(host)?;
         if host.starts_with("server:") {
             let mut map = lock(&self.servers);
@@ -2496,6 +2531,7 @@ impl Engine {
             },
             "pending_calls": pending,
             "pap": self.pap.summary(),
+            "personal_agents": self.library.stats(),
         })
     }
     pub fn shared_app_names(&self) -> Vec<String> {

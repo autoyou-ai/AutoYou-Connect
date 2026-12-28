@@ -11,6 +11,7 @@ pub mod desktop;
 pub mod discover;
 pub mod engine;
 pub mod files;
+mod library;
 #[cfg(target_os = "linux")]
 pub mod linux;
 mod local_model;
@@ -30,6 +31,7 @@ pub mod ui {
     pub const CHAT_JS: &str = include_str!("../ui/chat-rich.js");
     pub const CHAT_CSS: &str = include_str!("../ui/chat-rich.css");
     pub const JS: &str = include_str!("../ui/app.js");
+    pub const PERSONAL_JS: &str = include_str!("../ui/personal.js");
     pub const ICONS: &str = include_str!("../ui/icons.svg");
     pub const LOGO: &[u8] = include_bytes!("../ui/logo.png");
     pub const OAUTH_GOOGLE: &str = include_str!("../ui/oauth-google.svg");

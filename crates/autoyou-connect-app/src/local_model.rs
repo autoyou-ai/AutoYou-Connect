@@ -22,7 +22,7 @@ pub struct Model {
 }
 
 fn offline() -> ApiError {
-    ApiError::new("model_offline", "Could not reach Ollama on this computer. Check the port and start Ollama, then try again.")
+    ApiError::new("model_offline", "Check that the local model service is running on this port and try again.")
 }
 
 async fn call(port: u16, path: &'static str, payload: Option<Value>, seconds: u64) -> Result<Value, ApiError> {
@@ -45,7 +45,7 @@ async fn call(port: u16, path: &'static str, payload: Option<Value>, seconds: u6
             if !resp.status().is_success() {
                 return Err(ApiError::new(
                     "model_error",
-                    "Ollama could not complete this request. Check the model and available memory.",
+                    "The local service could not complete this request. Check the model name and available memory.",
                 ));
             }
             let bytes = Limited::new(resp.into_body(), 2 * 1024 * 1024).collect().await.map_err(|_| offline())?.to_bytes();
@@ -62,7 +62,7 @@ async fn call(port: u16, path: &'static str, payload: Option<Value>, seconds: u6
         }
     })
     .await
-    .map_err(|_| ApiError::new("model_timeout", "Ollama took too long to answer."))?
+    .map_err(|_| ApiError::new("model_timeout", "The local service took too long to answer."))?
 }
 
 pub async fn models(port: u16) -> Result<Vec<Value>, ApiError> {
@@ -114,12 +114,33 @@ impl Model {
         if question.trim().is_empty() || question.chars().count() > 4000 {
             return Err(ApiError::invalid("Enter a question of up to 4000 characters."));
         }
-        self.verify().await?;
+        self.complete(Provider::Ollama, &[], question).await
+    }
+
+    pub(crate) async fn complete(&self, provider: Provider, context: &[Value], question: &str) -> Result<String, ApiError> {
+        provider.verify(self).await?;
         let mut messages = Vec::new();
         if !self.instructions.is_empty() {
             messages.push(json!({"role":"system","content":self.instructions}));
         }
+        messages.extend_from_slice(context);
         messages.push(json!({"role":"user","content":question}));
+        if provider == Provider::Llama {
+            let result = call(
+                self.port,
+                "/v1/chat/completions",
+                Some(json!({
+                    "model": self.name, "messages": messages, "stream":false, "max_tokens":512
+                })),
+                120,
+            )
+            .await?;
+            let message = &result["choices"][0]["message"];
+            if message["role"] != "assistant" {
+                return Err(offline());
+            }
+            return answer(&message["content"]);
+        }
         let result = call(
             self.port,
             "/api/chat",
@@ -133,10 +154,81 @@ impl Model {
         if result["done"] != true || result["message"]["role"] != "assistant" {
             return Err(offline());
         }
-        result["message"]["content"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| s.chars().take(8192).collect())
-            .ok_or_else(|| ApiError::new("empty_answer", "The model returned no text. Try another local chat model."))
+        answer(&result["message"]["content"])
     }
+}
+
+fn answer(value: &Value) -> Result<String, ApiError> {
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.chars().take(8192).collect())
+        .ok_or_else(|| ApiError::new("empty_answer", "The model returned no text. Try another local chat model."))
+}
+
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Provider {
+    #[default]
+    Ollama,
+    Llama,
+}
+
+impl Provider {
+    pub(crate) async fn list(self, port: u16) -> Result<Vec<Value>, ApiError> {
+        if self == Self::Ollama {
+            return models(port).await;
+        }
+        let response = call(port, "/v1/models", None, 5).await?;
+        let rows = response["data"].as_array().ok_or_else(offline)?;
+        Ok(rows
+            .iter()
+            .filter_map(|m| {
+                let name = m["id"].as_str()?;
+                if name.is_empty()
+                    || name.len() > 240
+                    || name.chars().any(char::is_control)
+                    || !matches!(m["owned_by"].as_str(), Some("llamacpp" | "llama.cpp"))
+                {
+                    return None;
+                }
+                // llama-server exposes a model identifier, not a file checksum.
+                Some(json!({"name":name,"digest":""}))
+            })
+            .take(256)
+            .collect())
+    }
+    pub(crate) async fn verify(self, model: &Model) -> Result<(), ApiError> {
+        if self == Self::Ollama {
+            return model.verify().await;
+        }
+        if model.instructions.chars().count() > 2000
+            || !model.digest.is_empty()
+            || !self.list(model.port).await?.iter().any(|m| m["name"] == model.name)
+        {
+            return Err(ApiError::invalid("Choose a model loaded in your local llama-server."));
+        }
+        Ok(())
+    }
+}
+
+/// Owner-only. Ollama resolves a library tag. Never accept a registry, path,
+/// arbitrary URL or a command line from an agent or another device.
+pub(crate) async fn pull(port: u16, name: &str) -> Result<(), ApiError> {
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 96
+            && part.as_bytes()[0].is_ascii_alphanumeric()
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    };
+    let (model, tag) = name.split_once(':').unwrap_or((name, "latest"));
+    if !valid(model) || !valid(tag) || name.len() > 180 || name.to_ascii_lowercase().contains("cloud") {
+        return Err(ApiError::invalid("Enter an Ollama library name and optional tag, for example qwen3:0.6b."));
+    }
+    models(port).await?;
+    let r = call(port, "/api/pull", Some(json!({"model":name,"stream":false})), 3600).await?;
+    if r["status"] != "success" {
+        return Err(ApiError::invalid("Ollama did not finish the download."));
+    }
+    Ok(())
 }

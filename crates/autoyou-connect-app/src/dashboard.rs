@@ -212,6 +212,7 @@ async fn route_inner(engine: Arc<Engine>, token: &str, request: Request<Incoming
             "/chat-rich.js" => return respond(StatusCode::OK, "text/javascript; charset=utf-8", ui::CHAT_JS),
             "/chat-rich.css" => return respond(StatusCode::OK, "text/css; charset=utf-8", ui::CHAT_CSS),
             "/app.js" => return respond(StatusCode::OK, "text/javascript; charset=utf-8", ui::JS),
+            "/personal.js" => return respond(StatusCode::OK, "text/javascript; charset=utf-8", ui::PERSONAL_JS),
             "/icons.svg" => return respond(StatusCode::OK, "image/svg+xml", ui::ICONS),
             "/oauth-google.svg" => return respond(StatusCode::OK, "image/svg+xml", ui::OAUTH_GOOGLE),
             "/oauth-apple.png" => return respond(StatusCode::OK, "image/png", ui::OAUTH_APPLE),

@@ -44,6 +44,8 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: '1.91.0'
         run: cargo build --release --locked -p autoyou-connect-cli -p autoyou-connect-desktop --features tauri/custom-protocol
+      - name: Exercise personal agents in both directions
+        run: python scripts/smoke_agents.py --binary target/release/autoyou-connect${{ runner.os == 'Windows' && '.exe' || '' }}
   container:
     strategy:
       fail-fast: false

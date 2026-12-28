@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AutoYou Connect",
-  "version": "81.9.3",
+  "version": "81.9.4",
   "description": "Chat, call and share files with your AutoYou server, or browse through a device that shares its internet with you.",
   "permissions": [
     "storage",
