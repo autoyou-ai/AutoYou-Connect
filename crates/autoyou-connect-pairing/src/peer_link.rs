@@ -87,9 +87,10 @@ pub struct PeerSdp {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PeerCandidate {
     pub candidate: String,
-    #[serde(rename = "sdpMid", skip_serializing_if = "Option::is_none")]
+    // Android's nullable constructor parameters still require both JSON keys.
+    #[serde(rename = "sdpMid")]
     pub sdp_mid: Option<String>,
-    #[serde(rename = "sdpMLineIndex", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "sdpMLineIndex")]
     pub sdp_mline_index: Option<u16>,
 }
 
@@ -773,16 +774,26 @@ pub fn merge_ice_servers(own: &[IceServerSpec], peer: &[IceServerSpec]) -> Vec<I
 
 /// Extract `a=candidate:...` lines from an SDP together with each m-line's `sdpMid` and `sdpMLineIndex`.
 pub fn candidates_from_sdp(sdp: &str) -> Vec<PeerCandidate> {
-    let mut out = Vec::new();
+    let mut out: Vec<PeerCandidate> = Vec::new();
+    let mut section_start = 0;
     let mut current_mline: Option<u16> = None;
     let mut current_mid: Option<String> = None;
     for raw_line in sdp.lines() {
         let line = raw_line.trim();
         if line.starts_with("m=") {
+            if current_mline.is_some() {
+                section_start = out.len();
+            }
             current_mline = Some(current_mline.map_or(0, |n| n.saturating_add(1)));
             current_mid = None;
-        } else if let Some(mid) = line.strip_prefix("a=mid:") {
+        } else if let Some(mid) = line.strip_prefix("a=mid:")
+            && current_mid.is_none()
+        {
             current_mid = Some(mid.trim().to_string());
+            // A media section can list candidates before its mid attribute.
+            for candidate in &mut out[section_start..] {
+                candidate.sdp_mid.clone_from(&current_mid);
+            }
         } else if let Some(cand) = line.strip_prefix("a=candidate:") {
             out.push(PeerCandidate {
                 candidate: format!("candidate:{cand}"),
@@ -1148,6 +1159,27 @@ impl PeerLinkEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_candidate_fields_survive_late_and_absent_mids() {
+        let sdp = concat!(
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
+            "a=candidate:first\r\na=mid:voice\r\n",
+            "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n",
+            "a=mid:data\r\na=candidate:second\r\n",
+            "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=candidate:third\r\n",
+        );
+        let values = serde_json::to_value(candidates_from_sdp(sdp)).unwrap();
+        assert_eq!(values[0]["sdpMid"], "voice");
+        assert_eq!(values[1]["sdpMid"], "data");
+        assert_eq!(values[1]["sdpMLineIndex"], 1);
+        assert_eq!(values[2].get("sdpMid"), Some(&Value::Null));
+        assert_eq!(values[2]["sdpMLineIndex"], 2);
+        let older: PeerCandidate = serde_json::from_value(serde_json::json!({"candidate":"candidate:legacy"})).unwrap();
+        let encoded = serde_json::to_value(older).unwrap();
+        assert_eq!(encoded.get("sdpMid"), Some(&Value::Null));
+        assert_eq!(encoded.get("sdpMLineIndex"), Some(&Value::Null));
+    }
 
     #[test]
     fn codec_round_trip_and_share_url_parity() {

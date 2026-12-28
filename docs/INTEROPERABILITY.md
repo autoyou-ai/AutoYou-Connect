@@ -85,16 +85,20 @@ connect to the operator's saved computers or alter live settings.
 | Agent invite and server agents | Live server discovery, approved Ollama questions and revocation | Connect peers must support the collection messages to browse files and edit records. An agent invite alone does not grant collection access. |
 | Peer Link replies | Direct text with the existing peer message and automatic reply metadata | A Connect device can answer with its own model. The other app receives text. Collection browsing requires Connect on both computers. |
 | Ways: Telegram Link | Dedicated bots, enrollment, policy and revoke | Synthetic local Bot API integration; no live bot credentials |
-| Ways: Local Pair / Auto Pair | Passwords, codes, offer and reply order, host and join roles | Two-way chat with the v2 desktop runtime. Android emulator and Swift harness checks used mobile signaling code with a Rust data channel. |
+| Ways: Local Pair / Auto Pair | Passwords, codes, offer and reply order, host and join roles | Two-way chat with the v2 desktop runtime and Android client code in an emulator. The Swift Local Pair harness used a Rust data channel. |
 | Ways: Cloud Pair | Providers, callback errors, account computers, shared grant binding, relay envelope | Rust callback/registration/relay tests and browser interaction tests |
 | Ways: Bluetooth Pair | Selection, host state and permission errors | In-memory BLE framing and real local data-channel tests; hardware not exercised |
-| Ways: Peer Link | Offer/answer matching, replay refusal and invitation handling | Pairing-crate and application integration tests |
+| Ways: Peer Link | Offer/answer matching, replay refusal and invitation handling | Rust integration tests and two-way chat with the Android client's Peer Link and WebRTC code in an emulator |
 | Sharing / Devices | Invite security, permissions, per-device removal | Engine tests plus all relevant UI states; these are Connect devices |
 | Conversations, files, apps and calls | API dispatch, role controls, transfer handlers and browser handoff | Transfer/server/space tests and UI walker; camera/microphone hardware not exercised |
 | Settings | Rename, role, network, appearance, identity wording | UI states and command-handler review; restart-dependent settings remain explicit |
 
-All 65 literal shared-UI API commands resolve to dispatch handlers. Existing
-all-screen tests render host, join and both roles, success/error states, agent
+The Android checks used the client's signaling, message and WebRTC components
+in a test app. The harness mapped the test host's loopback address to the
+emulator's host address. These checks cover pairing and chat on a local
+network. They do not exercise a physical phone or a carrier network.
+
+Screen tests render host, join and both roles, success/error states, agent
 tabs, conversations, dialogs and narrow layouts. Rendering checks do not prove
 provider consent or physical-device behavior.
 
