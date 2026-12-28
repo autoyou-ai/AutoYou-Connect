@@ -11,6 +11,10 @@ on:
         options: [macos-15, macos-15-intel]
 permissions:
   contents: read
+# A newer push replaces stale builds for that branch. Keep manual runs independent.
+concurrency:
+  group: connect-source-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 env:
   CARGO_BUILD_JOBS: '2'
   # The current windows-latest MSVC linker requires this for Rust 1.91's

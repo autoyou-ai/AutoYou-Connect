@@ -6,6 +6,10 @@ plugins {
 android {
     namespace = "me.autoyou.connect"
     compileSdk = 35
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
     defaultConfig {
         applicationId = "me.autoyou.connect.sample"
         minSdk = 26
@@ -15,6 +19,12 @@ android {
         java.srcDir("autoyou-connect/src/main/kotlin")
         jniLibs.srcDir("autoyou-connect/src/main/jniLibs")
         assets.srcDir("autoyou-connect/src/main/assets")
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
