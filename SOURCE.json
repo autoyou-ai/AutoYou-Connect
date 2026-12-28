@@ -1,7 +1,7 @@
 {
   "product": "AutoYou Connect",
   "version": "81.9.5",
-  "revision": "d5e884f3423f4ed35ed83dc74dd46379f96b696c",
+  "revision": "47cd284f043b0be993c1aa51cd35821ef0d80332",
   "scope": "Committed Connect tree with standalone release version, matching license inventory and publisher-supplied Store configuration",
   "files": 450
 }

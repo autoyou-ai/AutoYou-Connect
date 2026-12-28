@@ -163,7 +163,29 @@ impl From<ConnectError> for ApiError {
     }
 }
 
+// Agent lists travel on independent streams. A slow initial bind or its
+// acknowledgement must not overwrite a newer grant or withdrawal. Keep
+// both counters on the connection so a reconnect always starts fresh.
+#[derive(Default)]
+struct OfferOrder {
+    sent: u64,
+    received: u64,
+}
+
+impl OfferOrder {
+    fn accept(&mut self, revision: Option<&Value>) -> bool {
+        let Some(value) = revision else {
+            // Peers predating revisions always omit this field.
+            return self.received == 0;
+        };
+        let Some(next) = value.as_u64().filter(|n| *n > self.received) else { return false };
+        self.received = next;
+        true
+    }
+}
+
 struct Live {
+    offers: OfferOrder,
     peer: PeerSession,
     role: SessionRole,
     remote: String,
@@ -553,7 +575,10 @@ impl Engine {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let role = peer.role();
         let remote = peer.remote_id().to_string();
-        lock(&self.sessions).insert(id, Live { peer: peer.clone(), role, remote: remote.clone(), forwards: Vec::new() });
+        lock(&self.sessions).insert(
+            id,
+            Live { peer: peer.clone(), role, remote: remote.clone(), forwards: Vec::new(), offers: OfferOrder::default() },
+        );
         if role == SessionRole::Client {
             lock(&self.statuses).remove(&remote);
             let hello = Envelope::new(MessageType::PeerControl, json!({"event": "hello", "name": self.my_name()}));
@@ -563,11 +588,7 @@ impl Engine {
             });
         }
         if self.pap.is_enabled() {
-            let bind_env = self.build_pap_offline_bind_envelope("pap_offline_bind", &remote);
-            let p_bind = peer.clone();
-            tokio::spawn(async move {
-                let _ = p_bind.send_envelope(&bind_env).await;
-            });
+            self.send_agent_offers(id, "pap_offline_bind");
         }
         self.emit(json!({"type": "session", "session": id, "role": role_name(role), "remote": remote}));
         if role == SessionRole::Host {
@@ -796,28 +817,36 @@ impl Engine {
         }
     }
 
-    fn build_pap_offline_bind_envelope(&self, event_name: &str, remote: &str) -> Envelope {
-        Envelope::new(
+    fn send_agent_offers(&self, session_id: u64, event_name: &str) {
+        // Reserve before reading the permissions, not when the send task runs.
+        let (peer, remote, revision) = {
+            let mut sessions = lock(&self.sessions);
+            let Some(live) = sessions.get_mut(&session_id) else { return };
+            live.offers.sent += 1;
+            (live.peer.clone(), live.remote.clone(), live.offers.sent)
+        };
+        let message = Envelope::new(
             MessageType::PeerControl,
             json!({
                 "event": event_name,
+                "offer_revision": revision,
                 "protocol": autoyou_connect::wire::pap::PAP_OFFLINE_PROTOCOL,
                 "poppy_version": autoyou_connect::wire::pap::PAP_PROTOCOL_VERSION,
                 "peer_name": self.my_name(),
                 "host_fingerprint": self.pap.host_fingerprint(),
-                "shared_agents": self.agent_offers(remote),
+                "shared_agents": self.agent_offers(&remote),
             }),
-        )
+        );
+        tokio::spawn(async move {
+            let _ = peer.send_envelope(&message).await;
+        });
     }
 
     /// Push fresh shared-agent capabilities to every live Connect peer after policy changes.
     pub fn broadcast_pap_offline_bind(&self) {
-        let peers: Vec<_> = lock(&self.sessions).values().map(|live| (live.remote.clone(), live.peer.clone())).collect();
-        for (remote, peer) in peers {
-            let msg = self.build_pap_offline_bind_envelope("pap_offline_bind", &remote);
-            tokio::spawn(async move {
-                let _ = peer.send_envelope(&msg).await;
-            });
+        let ids: Vec<_> = lock(&self.sessions).keys().copied().collect();
+        for id in ids {
+            self.send_agent_offers(id, "pap_offline_bind");
         }
     }
 
@@ -1195,25 +1224,23 @@ impl Engine {
                 self.emit(json!({"type": "presence", "conversation": remote}));
             }
             (_, Some("pap_offline_bind" | "pap_offline_bind_ack")) => {
+                let transport = {
+                    let mut sessions = lock(&self.sessions);
+                    let Some((&id, live)) = sessions.iter_mut().rev().find(|(_, live)| live.remote == remote) else { return };
+                    if id != session_id || !live.offers.accept(envelope.payload.get("offer_revision")) {
+                        return;
+                    }
+                    live.peer.transport().to_string()
+                };
                 let peer_name = envelope
                     .str_field("peer_name")
                     .map(str::to_string)
                     .or_else(|| self.peer_name(remote))
                     .unwrap_or_else(|| short_id(remote));
                 let shared = envelope.payload.get("shared_agents").and_then(Value::as_array).cloned().unwrap_or_default();
-                let transport = self
-                    .session_for(remote)
-                    .map(|(_, p)| p.transport().to_string())
-                    .unwrap_or_else(|| "autoyou-connect-quic-pq".into());
                 self.pap.record_peer_binding(remote, &peer_name, &transport, shared);
-                if event_name == Some("pap_offline_bind")
-                    && self.pap.is_enabled()
-                    && let Some((_, peer)) = self.session_for(remote)
-                {
-                    let ack = self.build_pap_offline_bind_envelope("pap_offline_bind_ack", remote);
-                    tokio::spawn(async move {
-                        let _ = peer.send_envelope(&ack).await;
-                    });
+                if event_name == Some("pap_offline_bind") && self.pap.is_enabled() {
+                    self.send_agent_offers(session_id, "pap_offline_bind_ack");
                 }
                 self.emit(json!({"type": "state"}));
             }
@@ -3142,6 +3169,22 @@ pub fn short_id(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{CHECK_APP, INTERNET_NOT_SHARED, LOCAL_NETWORK_NOT_SHARED, page_failed, visitor_label, visitor_page};
+
+    #[test]
+    fn delayed_agent_lists_cannot_undo_a_grant_or_restore_withdrawn_offers() {
+        let mut order = super::OfferOrder::default();
+        let update = |n: u64| serde_json::json!(n);
+        assert!(order.accept(None)); // older clients
+        assert!(order.accept(None));
+        assert!(order.accept(Some(&update(2)))); // ticket redeemed
+        assert!(!order.accept(Some(&update(1)))); // initial empty list
+        assert!(!order.accept(None));
+        assert!(order.accept(Some(&update(3)))); // offer withdrawn
+        assert!(!order.accept(Some(&update(2))));
+        assert!(!order.accept(Some(&update(3))));
+        assert!(!order.accept(Some(&serde_json::Value::Null)));
+        assert!(super::OfferOrder::default().accept(Some(&update(1))));
+    }
 
     #[test]
     fn a_visitor_page_is_readable_and_escapes_names() {
