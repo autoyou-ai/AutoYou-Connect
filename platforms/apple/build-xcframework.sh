@@ -21,7 +21,8 @@ target_dir=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import js
 for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin; do
     cargo build --release --locked -p autoyou-connect-ffi --target "$target"
 done
-cargo build --release --locked -p autoyou-connect-ffi --features bindgen
+# UniFFI reads the host library's symbol table. Keep the packaged slices stripped.
+CARGO_PROFILE_RELEASE_STRIP=none cargo build --release --locked -p autoyou-connect-ffi --features bindgen
 generated=$(mktemp -d)
 trap 'rm -rf "$generated"' EXIT
 "$target_dir/release/autoyou-connect-bindgen" "$target_dir/release/libautoyou_connect_ffi.dylib" "$generated"

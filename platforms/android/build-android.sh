@@ -19,8 +19,8 @@ done
 target_dir=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o "$out/jniLibs" \
     build --release --locked -p autoyou-connect-ffi
-# Bindings are generated from a host build of the same crate.
-cargo build --release --locked -p autoyou-connect-ffi --features bindgen
+# UniFFI reads the host library's symbol table. Keep the packaged ABIs stripped.
+CARGO_PROFILE_RELEASE_STRIP=none cargo build --release --locked -p autoyou-connect-ffi --features bindgen
 case "$(uname -s)" in
     Darwin) lib="$target_dir/release/libautoyou_connect_ffi.dylib" ;;
     MINGW*|MSYS*|CYGWIN*) lib="$target_dir/release/autoyou_connect_ffi.dll" ;;

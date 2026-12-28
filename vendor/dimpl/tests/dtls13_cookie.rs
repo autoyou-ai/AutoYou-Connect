@@ -288,6 +288,7 @@ fn dtls13_wolfssl_cookie_only_retry_preserves_key_share() {
     use std::time::Duration;
 
     use crate::wolfssl_helper::WolfDtlsCert;
+    use dimpl::crypto::NamedGroup;
 
     const COOKIE: u16 = 44;
     const KEY_SHARE: u16 = 51;
@@ -297,7 +298,13 @@ fn dtls13_wolfssl_cookie_only_retry_preserves_key_share() {
     let mut server = wolf_cert.new_dtls13_impl(true).expect("wolfSSL server");
     let mut events = VecDeque::new();
     let mut now = Instant::now();
-    let mut client = Dtls::new_13(cookie_fixture(), certificate(), now);
+    // Offer a share supported by both peers so wolfSSL only needs to request
+    // a cookie. The other tests exercise the provider's default hybrid share.
+    let config = dimpl::Config::builder()
+        .kx_groups(&[NamedGroup::Secp256r1])
+        .build()
+        .expect("wolfSSL interop config");
+    let mut client = Dtls::new_13(Arc::new(config), certificate(), now);
     client.set_active(true);
 
     client.handle_timeout(now).expect("send CH1");
