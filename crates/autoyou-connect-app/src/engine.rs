@@ -7,6 +7,7 @@
 //! automatic reconnection.
 
 mod agents;
+mod preview;
 use crate::files::{
     OutgoingSpec, TransferItem, TransferStore, infer_mime_and_kind, is_file_stream, new_transfer_id, receive_stream,
     sanitize_filename, send_stream, sha256_file,
@@ -30,6 +31,7 @@ use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
+pub(crate) use preview::Preview;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -212,7 +214,7 @@ pub struct Engine {
     pub(crate) library: crate::library::Library,
     incoming_paired_rx: Mutex<Option<mpsc::Receiver<IncomingPairedSession>>>,
     /// PAP requests waiting for an answer, each with the only peer or server that may give it.
-    pap_waiters: Mutex<HashMap<String, (String, tokio::sync::oneshot::Sender<Value>)>>,
+    pap_waiters: Mutex<HashMap<String, preview::Pending>>,
     settings: Mutex<UiSettings>,
     sessions: Mutex<BTreeMap<u64, Live>>,
     servers: Mutex<BTreeMap<String, SavedServer>>,
@@ -863,23 +865,24 @@ impl Engine {
     fn pap_waiter(&self, source: &str) -> (String, tokio::sync::oneshot::Receiver<Value>) {
         let request_id = format!("papreq-{}", self.message_id.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = tokio::sync::oneshot::channel();
-        lock(&self.pap_waiters).insert(request_id.clone(), (source.to_string(), tx));
+        lock(&self.pap_waiters)
+            .insert(request_id.clone(), preview::Pending { source: source.to_owned(), reply: tx, preview: None });
         (request_id, rx)
     }
 
     fn pap_answer(&self, source: &str, payload: &Value) {
         let request_id = payload["request_id"].as_str().unwrap_or_default();
         let mut waiters = lock(&self.pap_waiters);
-        if waiters.get(request_id).is_some_and(|(expected, _)| expected == source)
-            && let Some((_, tx)) = waiters.remove(request_id)
+        if waiters.get(request_id).is_some_and(|w| w.source == source)
+            && let Some(w) = waiters.remove(request_id)
         {
-            let _ = tx.send(payload.clone());
+            let _ = w.reply.send(payload.clone());
         }
     }
 
     /// Give up on everything a closed connection still had to answer.
     fn pap_connection_closed(&self, source: &str) {
-        lock(&self.pap_waiters).retain(|_, (expected, _)| expected != source);
+        lock(&self.pap_waiters).retain(|_, w| w.source != source);
         if self.pap.set_offers(source, &[]) {
             self.broadcast_pap_offline_bind();
         }
@@ -911,11 +914,11 @@ impl Engine {
     }
 
     /// Run a permitted request on the first connected server that lets this device use the agent.
-    async fn run_pap_agent(&self, run: &PermittedRun, peer_name: &str) -> (u16, Value) {
+    async fn run_pap_agent(&self, run: &PermittedRun, peer_name: &str, preview: Preview<'_>) -> (u16, Value) {
         let mut answer =
             (503, json!({"error": "agent_unavailable", "message": "No connected AutoYou server could run this agent."}));
         if run.agent_name == crate::local_model::NAME {
-            return match self.pap.ask_model(&run.prompt, Some(&run.peer_id)).await {
+            return match self.pap.ask_model(&run.prompt, Some(&run.peer_id), preview).await {
                 Ok(text) => (200, json!({"text":text})),
                 Err(e) => (503, json!({"error":e.code,"message":"Local AI did not answer. Ask the owner to check their model."})),
             };
@@ -1029,6 +1032,20 @@ impl Engine {
         action: &str,
         approval_id: Option<&str>,
     ) -> Result<Value, ApiError> {
+        self.invoke_with_preview(peer_id, agent_name, prompt, &json!({"intent":intent,"action":action,"approval_id":approval_id}))
+            .await
+    }
+
+    pub(crate) async fn invoke_with_preview(
+        &self,
+        peer_id: &str,
+        agent_name: &str,
+        prompt: &str,
+        body: &Value,
+    ) -> Result<Value, ApiError> {
+        let intent = body["intent"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("read");
+        let action = body["action"].as_str().unwrap_or_default().trim();
+        let approval_id = body["approval_id"].as_str().map(str::trim).filter(|s| !s.is_empty());
         let live_server = lock(&self.live_servers).get(peer_id).map(|live| live.server.clone());
         if let Some(server) = live_server {
             let (req_id, rx) = self.pap_waiter(peer_id);
@@ -1053,12 +1070,14 @@ impl Engine {
             self.emit(json!({"type": "state"}));
             return Ok(reply);
         }
-        let (_, peer) = self.session_for(peer_id).ok_or_else(|| ApiError::new("offline", NOT_CONNECTED))?;
+        let (sid, peer) = self.session_for(peer_id).ok_or_else(|| ApiError::new("offline", NOT_CONNECTED))?;
         let (req_id, rx) = self.pap_waiter(peer_id);
+        let preview = self.want_previews(&req_id, sid, body);
         let env = Envelope::new(
             MessageType::PeerControl,
             json!({
                 "event": "pap_agent_invoke",
+                "preview":preview,
                 "request_id": req_id,
                 "agent_name": agent_name,
                 "prompt": prompt,
@@ -1195,6 +1214,7 @@ impl Engine {
                 }
                 self.emit(json!({"type": "state"}));
             }
+            (_, Some("pap_agent_progress")) => self.receive_preview(session_id, remote, envelope),
             (_, Some("connect_agent_result")) => {
                 self.pap_answer(remote, &Value::Object(envelope.payload.clone()));
             }
@@ -1249,11 +1269,20 @@ impl Engine {
                 let reply_payload = match outcome {
                     InvokeEvalOutcome::Allowed(run) => {
                         let engine = self.clone();
+                        let wants_preview = envelope.payload.get("preview") == Some(&Value::Bool(true));
                         tokio::spawn(async move {
-                            let (status, body) = engine.run_pap_agent(&run, &peer_name).await;
+                            let preview = Preview::remote(
+                                &engine,
+                                session_id,
+                                &run.peer_id,
+                                &req_id,
+                                run.max_response_bytes,
+                                wants_preview,
+                            );
+                            let (status, body) = engine.run_pap_agent(&run, &peer_name, preview).await;
                             let (status, body) = engine.pap.finish_run(&run, status, &body);
                             engine.emit(json!({"type": "state"}));
-                            if let Some((_, peer)) = engine.session_for(&run.peer_id) {
+                            if let Some((_, peer)) = engine.session_for(&run.peer_id).filter(|(id, _)| *id == session_id) {
                                 let reply = json!({"event": "pap_agent_result", "request_id": req_id, "status_code": status, "body": body});
                                 let _ = peer.send_envelope(&Envelope::new(MessageType::PeerControl, reply)).await;
                             }

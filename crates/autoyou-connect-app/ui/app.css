@@ -786,6 +786,10 @@ textarea.input { min-height: 84px; resize: vertical; font-family: var(--font-mon
 .agent-access-summary p { margin-top: var(--s-1); }
 .agent-search, .pap-scroll-list { margin-top: var(--s-4); }
 .pap-agent-row .agent-access { margin-left: auto; }
+.inference-options { display: grid; gap: var(--s-2) var(--s-3); grid-template-columns: repeat(auto-fit,minmax(min(100%,156px),1fr)); }
+.inference-options[hidden], .inference-options > [hidden], .inference-options > .hint:empty { display: none; }
+.inference-options > .hint { grid-column: 1 / -1; margin: 0; }
+.field + .inference-options { margin-top: var(--s-3); }
 .model-answer { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .model-answer:not(:empty) { padding: var(--s-4); background: var(--surface-2); border-radius: var(--r-md); margin-top: var(--s-3); }
 @container (min-width: 650px) {

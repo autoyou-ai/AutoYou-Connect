@@ -181,11 +181,30 @@ text conversation with no tools. The owner must approve each remote
 question. Peers cannot set the port, model or system message. Local
 requests never fall back to a server.
 
+**Owner controls.** A local model can include optional `stream` (boolean)
+and `think` (boolean, `"auto"`, or an advertised Ollama effort level).
+Omitting them preserves prior behavior. The owner command `pap-local-options`
+validates the selected Ollama model and returns only `{thinking, levels}`.
+Connect reads Ollama NDJSON through the terminal `done` record, or
+llama.cpp chat-completion SSE through `[DONE]`. A broken stream fails the
+request. Only a completed answer can enter a conversation.
+
+**Answer previews.** Supply a unique `stream_id` (1-80 ASCII letters, digits,
+hyphens or underscores) to `pap-local-test`, `personal-agent` with `op: "ask"`,
+or `pap-peer-invoke`. Listen on the local event channel for
+`{type:"model-preview", stream_id, thinking, text}`. Each update replaces the
+last one. An empty text with `thinking:true` is a status indicator. Discard
+previews when the request ends. The command response remains authoritative.
+Only the peer request ID and the optional preview flag go on the wire for
+correlation. Either side can omit previews. Existing server requests and
+automatic direct-chat messages keep their original delivery format.
+
 | Event | Direction | Meaning |
 | --- | --- | --- |
 | `pap_offline_bind`, `pap_offline_bind_ack` | both | Names the device and currently available agents granted to this peer. Grants nothing. |
 | `pap_ticket_redeem` → `pap_ticket_result` | visitor → host | `{request_id, ticket, pin}` → `{paired, allowed_agents}` or `{paired: false, error, message}`. |
-| `pap_agent_invoke` → `pap_agent_result` | both | `{request_id, agent_name, prompt, intent, action, approval_id?}` → `{status_code, body}`. |
+| `pap_agent_invoke` → `pap_agent_result` | both | `{request_id, agent_name, prompt, intent, action, approval_id?, preview?}` → `{status_code, body}`. |
+| `pap_agent_progress` | answering device to asker | Optional `{request_id, text}` with a scrubbed prefix or an empty thinking indicator. Requires a matching live session and outstanding request. |
 | `pap_approval_result` | host → asker | The owner's answer. Send the same request again with `approval_id` to run it. |
 
 A device may use only the agents its owner chose for it, from a ticket or on the

@@ -28,7 +28,7 @@ fn local_port(body: &Value) -> Result<u16, ApiError> {
 impl Engine {
     // A direct guest must retain permission on both its current session and saved grant.
     // A joined host requires an explicit local agent grant, just like a guest.
-    fn agent_session(&self, peer: &str) -> Option<(u64, PeerSession)> {
+    pub(super) fn agent_session(&self, peer: &str) -> Option<(u64, PeerSession)> {
         if peer.is_empty() || !self.pap.is_enabled() || self.pap.revoked(peer) {
             return None;
         }
@@ -61,7 +61,9 @@ impl Engine {
         if !peer.is_empty() {
             let (_, remote) = self.agent_session(peer).ok_or_else(unavailable)?;
             if op == "ask" {
-                let status = self.pap_invoke_peer_agent(peer, key, string(v, "message"), "read", "ask", None).await?;
+                let status = self
+                    .invoke_with_preview(peer, key, string(v, "message"), &json!({"action":"ask","stream_id":v["stream_id"]}))
+                    .await?;
                 if status["status_code"] != 200 {
                     return Err(ApiError::new("agent", string(&status["body"], "message")));
                 }
@@ -100,7 +102,7 @@ impl Engine {
                 return Ok(json!({"ok":true}));
             }
             "configure" => self.library.configure(v).await?,
-            "ask" => self.library.ask("", key, string(v, "message"), None).await?,
+            "ask" => self.library.ask("", key, string(v, "message"), None, Preview::local(self, v)).await?,
             "grant" => {
                 if string(v, "access") != "none" && self.agent_session(string(v, "device")).is_none() {
                     return Err(unavailable());
@@ -135,6 +137,7 @@ impl Engine {
         let engine = self.clone();
         let request_id = rid.to_owned();
         let peer = peer.to_owned();
+        let wants_preview = env.payload.get("preview") == Some(&Value::Bool(true));
         let request = if pap {
             json!({"op":"ask","agent":env.str_field("agent_name"),"message":env.str_field("prompt")})
         } else {
@@ -146,7 +149,8 @@ impl Engine {
             let result = if engine.agent_session(&peer).is_none_or(|(n, _)| sid != n) {
                 Err(unavailable())
             } else if pap {
-                engine.library.ask(&peer, key, string(&request, "message"), None).await
+                let preview = Preview::remote(&engine, sid, &peer, &request_id, 8000, wants_preview);
+                engine.library.ask(&peer, key, string(&request, "message"), None, preview).await
             } else {
                 engine.library.action(&peer, &request)
             };
@@ -222,7 +226,7 @@ impl Engine {
         let peer = peer.to_owned();
         let text = text.to_owned();
         tokio::spawn(async move {
-            let result = engine.library.ask(&peer, &key, &text, Some(sid)).await;
+            let result = engine.library.ask(&peer, &key, &text, Some(sid), Preview::Off).await;
             if engine.assistant_session(&peer) != Some(sid) || engine.library.responder(sid, &peer).as_deref() != Some(&key) {
                 return;
             }

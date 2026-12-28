@@ -75,6 +75,13 @@ verifier, never the password.
   rechecks the installed digest and verifies text completion support.
   The owner controls the runtime and its network access. For offline use,
   disable Ollama cloud features and verify the runtime.
+- The model owner controls thinking and streaming. Connect discards separate
+  reasoning fields and suppresses leading `<think>` blocks. Only use trusted
+  runners that separate reasoning from answer text. Any ordinary answer
+  text can be seen by the requester. Streaming makes partial answers visible
+  before the request completes. Revoking access prevents further previews
+  but cannot retract text already delivered. Each peer preview requires
+  a live grant and is scrubbed and size-limited like the final reply.
 - Local instructions are stored in `pap.json` in the profile. Models may repeat
   them. Never include passwords, keys or confidential information. An approved
   question goes to the selected model. The owner can read requests. Activity

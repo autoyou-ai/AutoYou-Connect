@@ -292,15 +292,9 @@ impl Library {
         let model = if v["model"].is_null() {
             None
         } else {
-            let model = Model {
-                port: v["model"]["port"]
-                    .as_u64()
-                    .and_then(|n| u16::try_from(n).ok())
-                    .ok_or_else(|| ApiError::invalid("Check the local port."))?,
-                name: field(&v["model"], "name").into(),
-                digest: field(&v["model"], "digest").into(),
-                instructions: String::new(),
-            };
+            let mut model: Model =
+                serde_json::from_value(v["model"].clone()).map_err(|_| ApiError::invalid("Check the local model settings."))?;
+            model.instructions.clear();
             Provider::verify(provider, &model).await?;
             Some(model)
         };
@@ -606,7 +600,14 @@ impl Library {
     }
     /// A chat responder uses an ephemeral session grant. A PAP question uses
     /// a persistent per-agent grant. Neither path reads the owner's private chat.
-    pub(crate) async fn ask(&self, peer: &str, key: &str, question: &str, session: Option<u64>) -> Result<Value> {
+    pub(crate) async fn ask(
+        &self,
+        peer: &str,
+        key: &str,
+        question: &str,
+        session: Option<u64>,
+        preview: crate::engine::Preview<'_>,
+    ) -> Result<Value> {
         let question = question.trim();
         if question.is_empty() || question.chars().count() > 4000 {
             return Err(ApiError::invalid("Use up to 4000 characters."));
@@ -647,7 +648,18 @@ impl Library {
             (model, provider, revision, context, name)
         };
         let _permit = self.inference.try_acquire().map_err(|_| ApiError::new("busy", "The model is busy. Try again shortly."))?;
-        let reply = model.complete(provider, &context, question).await?;
+        let current = || {
+            let st = held(&self.state);
+            st.data.agents.get(key).is_some_and(|a| {
+                a.revision == revision
+                    && if let Some(sid) = session {
+                        st.responders.get(&sid).is_some_and(|(p, k)| p == peer && k == key)
+                    } else {
+                        a.access(peer).is_ok()
+                    }
+            })
+        };
+        let reply = model.complete(provider, &context, question, preview, &current).await?;
         let reply = if peer.is_empty() { reply } else { autoyou_connect::wire::pap::scrub_pap_text(&reply, 8000).0 };
         let mut st = held(&self.state);
         let a = st.data.agents.get(key).filter(|a| a.revision == revision).ok_or_else(denied)?;
@@ -720,8 +732,8 @@ mod tests {
         let grant = json!({"agent":a,"op":"grant","device":peer,"access":"admin"});
         l.action("", &grant).unwrap();
         l.action("", &json!({"agent":a,"op":"grant","device":second,"access":"view"})).unwrap();
-        l.ask(&peer, &a, "Question one", None).await.unwrap();
-        l.ask(&second, &a, "Question two", None).await.unwrap();
+        l.ask(&peer, &a, "Question one", None, crate::engine::Preview::Off).await.unwrap();
+        l.ask(&second, &a, "Question two", None, crate::engine::Preview::Off).await.unwrap();
         let l = Library::open(&root.0);
         assert_eq!(l.offers(&peer).len(), 1);
         assert!(l.action(&peer, &json!({"op":"open","agent":private})).is_err());

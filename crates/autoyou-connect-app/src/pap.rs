@@ -346,7 +346,7 @@ pub struct PermittedRun {
     pub intent: &'static str,
     tier: PapSafetyTier,
     access_mode: PapAccessMode,
-    max_response_bytes: usize,
+    pub(crate) max_response_bytes: usize,
 }
 
 pub struct PapManager {
@@ -494,7 +494,12 @@ impl PapManager {
         Ok(())
     }
 
-    pub(crate) async fn ask_model(&self, question: &str, peer: Option<&str>) -> Result<String, ApiError> {
+    pub(crate) async fn ask_model(
+        &self,
+        question: &str,
+        peer: Option<&str>,
+        preview: crate::engine::Preview<'_>,
+    ) -> Result<String, ApiError> {
         let _slot = self
             .inference
             .try_acquire()
@@ -511,7 +516,9 @@ impl PapManager {
             st.local_model.clone()
         };
         let model = current().ok_or_else(|| ApiError::new("unavailable", "Local AI is unavailable."))?;
-        let text = model.ask(question).await?;
+        let text = model
+            .complete(crate::local_model::Provider::Ollama, &[], question, preview, &|| current().as_ref() == Some(&model))
+            .await?;
         if current().as_ref() != Some(&model) {
             return Err(ApiError::new("revoked", "Local AI settings changed. Ask again."));
         }

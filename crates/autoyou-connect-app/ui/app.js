@@ -2685,7 +2685,74 @@
   let agentsTab = 'shares';
   let agentsSearch = '';
   let papFullCache = null;
-  const personal = window.createPersonalAgents({ noOllamaModels, h, button, icon, busy, dialog, dialogHead, confirmDialog,
+  // One short-lived subscription per question. The command's final response
+  // remains authoritative even if events are delayed or the peer is older.
+  const modelPreviews = new Map();
+  async function streamed(command, body, show) {
+    const stream_id = crypto.getRandomValues(new Uint32Array(4)).join('-');
+    modelPreviews.set(stream_id, show);
+    try { return await api(command, { ...body, stream_id }); }
+    finally { modelPreviews.delete(stream_id); }
+  }
+
+  function inferenceControls(saved) {
+    const thinking = h('select', { class: 'input', 'aria-label': 'Thinking' });
+    const stream = h('select', { class: 'input', 'aria-label': 'Stream replies' },
+      h('option', { value: 'on' }, 'As generated'), h('option', { value: 'off' }, 'All at once'));
+    stream.value = !saved || saved.stream ? 'on' : 'off';
+    const thinkField = h('label', { class: 'pa-field' }, 'Thinking', thinking);
+    const note = h('p', { class: 'hint' });
+    const node = h('div', { class: 'inference-options', hidden: true }, thinkField,
+      h('label', { class: 'pa-field' }, 'Stream replies', stream), note);
+    let generation = 0;
+    const refresh = async (model, port, provider = 'ollama') => {
+      const n = ++generation;
+      node.hidden = !model;
+      note.textContent = '';
+      if (!model) return;
+      const same = saved && saved.name === model.name && saved.digest === model.digest && saved.port === port;
+      const llama = provider === 'llama';
+      const pref = same ? saved.think ?? (llama ? 'auto' : false) : 'auto';
+      thinking.replaceChildren(h('option', { value: 'auto' }, 'Auto'), h('option', { value: 'off' }, 'Off'));
+      if (pref === true || llama) thinking.append(h('option', { value: 'on' }, 'On'));
+      if (typeof pref === 'string' && pref !== 'auto') thinking.append(h('option', { value: 'level-' + pref }, pref));
+      thinking.value = pref === false ? 'off' : pref === true ? 'on' : pref === 'auto' ? 'auto' : 'level-' + pref;
+      thinking.disabled = !llama;
+      if (llama) {
+        note.textContent = 'Auto uses the llama.cpp template default. On and Off need a compatible model template.';
+        return;
+      }
+      note.textContent = 'Checking thinking support…';
+      try {
+        const info = await api('pap-local-options', { model: { name: model.name, digest: model.digest, port } });
+        if (n !== generation) return;
+        if (info.thinking) {
+          const selected = thinking.value;
+          thinking.options.length = 2;
+          thinking.append(h('option', { value: 'on' }, 'On'));
+          for (const level of info.levels) thinking.append(h('option', { value: 'level-' + level }, level));
+          thinking.value = selected;
+          if (!thinking.value) thinking.value = 'auto';
+          thinking.disabled = false;
+          note.textContent = 'Auto enables thinking when supported. Some models use their lowest setting for Off.';
+        } else {
+          thinking.value = 'off';
+          note.textContent = 'This model does not report thinking support.';
+        }
+      } catch (err) {
+        if (n === generation) note.textContent = err.message;
+      }
+    };
+    function values() {
+      const opts = { stream: stream.value === 'on' };
+      const v = thinking.value;
+      opts.think = v.startsWith('level-') ? v.slice(6) : v === 'auto' ? v : v === 'on';
+      return opts;
+    }
+    return { node, refresh, values };
+  }
+
+  const personal = window.createPersonalAgents({ noOllamaModels, inferenceControls, streamed, h, button, icon, busy, dialog, dialogHead, confirmDialog,
     api, toast, avatar, plural, formatBytes, connections, refresh, go, getPeers: () => papFullCache?.offline_peers || [] });
   let lastOfflineInvite = null;
   // A request to another device that its owner still has to approve: { id, retry }.
@@ -2954,6 +3021,8 @@
         placeholder: 'For example, explain the answer in three short steps.' });
       instructions.value = model?.instructions || '';
       const status = h('p', { class: 'subtle', role: 'status' });
+      const generation = inferenceControls(model);
+      models.onchange = () => generation.refresh(choices[Number(models.value)], Number(port.value));
       const save = button('Save model', { kind: 'primary' });
       let choices = [];
       const populate = (items) => {
@@ -2961,6 +3030,7 @@
         models.replaceChildren(...items.map((item, i) => h('option', { value: String(i), selected: item.name === model?.name }, item.name)));
         models.disabled = save.disabled = !items.length;
         if (!items.length) models.append(h('option', {}, 'Find a local model first'));
+        models.onchange();
       };
       populate(model ? [model] : []);
       port.oninput = () => { populate([]); status.textContent = ''; };
@@ -2979,7 +3049,7 @@
         const pick = choices[Number(models.value)];
         if (!pick) return;
         try {
-          await api('pap-local-save', { model: { name: pick.name, digest: pick.digest, port: Number(port.value), instructions: instructions.value.trim() } });
+          await api('pap-local-save', { model: { name: pick.name, digest: pick.digest, port: Number(port.value), ...generation.values(), instructions: instructions.value.trim() } });
           d.close(); toast('Local model saved.'); await reload();
         } catch (err) { status.textContent = err.message; }
       });
@@ -2991,7 +3061,7 @@
       append(box, [
         dialogHead('Local AI', 'Use a chat model already installed in Ollama on this computer. Only text is sent to the model.', d),
         h('div', { class: 'field' }, h('label', { for: 'ai-port', text: 'Ollama port on 127.0.0.1' }), h('div', { class: 'input-row' }, port, find)),
-        h('div', { class: 'field' }, h('label', { for: 'ai-model', text: 'Model' }), models, status),
+        h('div', { class: 'field' }, h('label', { for: 'ai-model', text: 'Model' }), models, status), generation.node,
         h('div', { class: 'field' }, h('label', { for: 'ai-system', text: 'System instructions (optional)' }), instructions,
           h('p', { class: 'hint', text: 'Saved on this computer. Leave out secrets. The model may repeat these instructions in an answer.' })),
         h('p', { class: 'subtle', style: 'margin-top:12px', text: model ? 'Changing these settings turns off sharing and clears device access to Local AI.' : 'Saving lets you try the model privately. Sharing starts off.' }),
@@ -3008,7 +3078,8 @@
       ask.onclick = () => busy(ask, async () => {
         if (!input.value.trim()) { input.focus(); return; }
         result.textContent = 'Waiting for the local model...';
-        try { result.textContent = (await api('pap-local-test', { prompt: input.value.trim() })).text; }
+        try { result.textContent = (await streamed('pap-local-test', { prompt: input.value.trim() },
+          (text) => { result.textContent = text; })).text; }
         catch (err) { result.textContent = err.message; }
       });
       append(box, [dialogHead('Try Local AI', 'Only you see this test. Each question starts a new conversation.', d),
@@ -3262,7 +3333,7 @@
           if (out) { out.classList.remove('hidden'); out.textContent = papResultText; }
         };
         const invoke = async (request) => {
-          const res = await api('pap-peer-invoke', request);
+          const res = await streamed('pap-peer-invoke', request, showResult);
           const operation = res.body?.error === 'approval_required' ? res.body.operation : null;
           if (!operation) { showResult(res); return; }
           showResult('Waiting for the owner of that device to approve this request. It runs as soon as they do.');
@@ -4012,6 +4083,9 @@
       case 'agent-update':
         refreshSoon();
         if (!dialogStack.length) toast('A shared agent has an update.');
+        break;
+      case 'model-preview':
+        modelPreviews.get(event.stream_id)?.(event.thinking ? 'Thinking…' : event.text);
         break;
       case 'chat-preview': {
         const id = event.conversation;

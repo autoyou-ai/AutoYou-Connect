@@ -2,7 +2,7 @@
 // The browser and Tauri window share the same owner API. No model URLs,
 // credentials or local file paths are provided by the other device.
 'use strict';
-window.createPersonalAgents = function ({ noOllamaModels, h, button, icon, busy, dialog, dialogHead, confirmDialog,
+window.createPersonalAgents = function ({ noOllamaModels, inferenceControls, streamed, h, button, icon, busy, dialog, dialogHead, confirmDialog,
   api, toast, avatar, plural, formatBytes, connections, refresh, getPeers, go }) {
   const call = (op, body = {}) => api('personal-agent', { op, ...body });
   const warn = (e) => toast(e.message || String(e), { error: true });
@@ -43,6 +43,7 @@ window.createPersonalAgents = function ({ noOllamaModels, h, button, icon, busy,
       const provider = select('Local service', [['ollama', 'Ollama'], ['llama', 'llama.cpp']], current?.provider);
       const port = h('input', { class: 'input', type: 'number', min: 1024, max: 65535, value: current?.model?.port || (provider.value === 'llama' ? 8080 : 11434) });
       const model = select('Model', []);
+      const options = inferenceControls(current?.model);
       const mode = select('Questions from devices', [['manual', 'I will reply'], ['auto', 'Let the model reply']], current?.auto ? 'auto' : 'manual');
       const help = hint('');
       const result = h('p', { class: 'pa-status', role: 'status' });
@@ -50,10 +51,10 @@ window.createPersonalAgents = function ({ noOllamaModels, h, button, icon, busy,
       function setChoices(found, preferred) {
         models = found;
         model.replaceChildren(option('', 'No model'), ...found.map((m, i) => option(String(i), m.name, m.name === preferred)));
-        mode.options[1].disabled = !model.value;
-        if (!model.value) mode.value = 'manual';
+        model.onchange();
       }
       model.onchange = () => {
+        options.refresh(model.value ? models[Number(model.value)] : null, Number(port.value), provider.value);
         mode.options[1].disabled = !model.value;
         if (!model.value) mode.value = 'manual';
       };
@@ -100,7 +101,7 @@ window.createPersonalAgents = function ({ noOllamaModels, h, button, icon, busy,
         if (!name.value.trim()) { name.focus(); return; }
         const r = await call('configure', { agent: current?.agent_name || '', name: name.value.trim(),
           instructions: instructions.value, provider: provider.value, auto: mode.value === 'auto',
-          model: chosen && { name: chosen.name, digest: chosen.digest, port: Number(port.value) } });
+          model: chosen && { name: chosen.name, digest: chosen.digest, port: Number(port.value), ...options.values() } });
         d.close();
         onSaved(r.agent);
       }, { kind: 'primary', iconName: 'check' });
@@ -113,7 +114,7 @@ window.createPersonalAgents = function ({ noOllamaModels, h, button, icon, busy,
           h('section', { class: 'pa-well' },
             h('div', { class: 'pa-runtime' }, field('Local service', provider), field('Port', port),
               action('Find models', () => detect(), { iconName: 'search' })),
-            help, field('Model', model), result, download),
+            help, field('Model', model), result, options.node, download),
           field('Questions from devices', mode),
           hint('AI uses recent messages in this thread and text from notes, events and reminders. It cannot open attached files.')),
         h('div', { class: 'dialog-foot' }, button('Cancel', { onclick: () => d.close() }), save));
@@ -174,11 +175,29 @@ window.createPersonalAgents = function ({ noOllamaModels, h, button, icon, busy,
         input.readOnly = true;
         const personal = owner && thread;
         status.textContent = personal || (peer && !data.auto) ? 'Sending...' : 'Waiting for the local model...';
+        const draft = h('article', { class: 'pa-bubble', 'aria-live': 'off' });
+        const question = h('article', { class: 'pa-bubble mine', text: message });
+        const start = log.querySelector('.pa-start');
+        const preview = (text) => {
+          if (!box.isConnected) return;
+          const follow = !draft.isConnected || log.scrollTop + log.clientHeight >= log.scrollHeight - 42;
+          if (!draft.isConnected) {
+            start?.remove();
+            log.append(question, draft);
+            status.textContent = 'Generating…';
+          }
+          draft.textContent = text;
+          if (follow) log.scrollTop = log.scrollHeight;
+        };
         try {
-          await ask(personal ? 'reply' : 'ask', { thread, message });
+          if (personal) await ask('reply', { thread, message });
+          else await streamed('personal-agent', { op: 'ask', agent, peer, thread, message }, preview);
           input.value = '';
           await update(true);
         } finally {
+          draft.remove();
+          question.remove();
+          if (start && !log.childElementCount) log.append(start);
           sending = false;
           input.readOnly = false;
           status.textContent = '';

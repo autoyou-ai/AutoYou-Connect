@@ -340,11 +340,26 @@ async fn local_chat_is_explicit_scoped_and_approved_once() {
                                     Some("local:mini") => "safetensors",
                                     _ => panic!("unexpected model"),
                                 };
-                                json!({"capabilities":["completion"],"details":{"format":format}})
+                                json!({"capabilities":["completion","thinking"],"thinking":{"values":[false,true]},"details":{"format":format}})
                             }
                             "/api/chat" => {
                                 let q: Value = serde_json::from_slice(&bytes).unwrap();
-                                assert!(q.get("tools").is_none() && q["stream"] == false && q["think"] == false);
+                                assert!(q.get("tools").is_none());
+                                if q["stream"] == true {
+                                    assert_eq!(q["think"], true);
+                                    assert_eq!(q["model"], "bit:tiny");
+                                    assert_eq!(q["messages"][1]["content"], "Say hello");
+                                    calls.fetch_add(1, Ordering::SeqCst);
+                                    let chunks = [
+                                        json!({"message":{"role":"assistant","thinking":"never disclose"}}),
+                                        json!({"message":{"role":"assistant","content":"Hello, "}}),
+                                        json!({"message":{"role":"assistant","content":"world!"}}),
+                                        json!({"done":true}),
+                                    ];
+                                    let stream = chunks.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+                                    return Ok(Response::new(Full::new(Bytes::from(stream))));
+                                }
+                                assert!(q["stream"] == false && q["think"] == false);
                                 let reply = match q["model"].as_str() {
                                     Some("local:mini") => {
                                         assert_eq!(q["messages"].as_array().unwrap().len(), 1);
@@ -404,6 +419,10 @@ async fn local_chat_is_explicit_scoped_and_approved_once() {
     let mut save = json!({"model":{"port":port,"digest":"f".repeat(64),"name":"bit:tiny","instructions":"Use short replies."}});
     assert!(dispatch(&host, "pap-local-save", &save).await.is_err());
     save["model"]["digest"] = json!("a".repeat(64));
+    let options = dispatch(&host, "pap-local-options", &save).await.unwrap();
+    assert_eq!(options, json!({"thinking":true,"levels":[]}));
+    save["model"]["think"] = json!("auto");
+    save["model"]["stream"] = json!(true);
     dispatch(&host, "pap-local-save", &save).await.unwrap();
     assert_eq!(host.state()["pap"]["shared_agents_count"], 0);
     let settings = dispatch(&host, "pap-set-agent-share", &enable).await.unwrap();
@@ -415,7 +434,8 @@ async fn local_chat_is_explicit_scoped_and_approved_once() {
     until("live offer", || guest.state()["pap"]["offline_peers"].to_string().contains(name)).await;
     let info = guest.state()["pap"].to_string();
     assert!(!info.contains("short replies") && !info.contains("bit:tiny"));
-    let mut q = json!({"agent_name":name,"peer_id":id,"prompt":"Say hello"});
+    let mut events = guest.events.subscribe();
+    let mut q = json!({"agent_name":name,"peer_id":id,"prompt":"Say hello","stream_id":"test-question"});
     let challenge = dispatch(&guest, "pap-peer-invoke", &q).await.unwrap();
     assert_eq!(challenge["body"]["error"], "approval_required", "{challenge}");
     assert_eq!(count.load(Ordering::SeqCst), 0);
@@ -424,6 +444,19 @@ async fn local_chat_is_explicit_scoped_and_approved_once() {
     q["approval_id"] = key;
     let reply = dispatch(&guest, "pap-peer-invoke", &q).await.unwrap();
     assert_eq!(reply["body"]["text"], "Hello, world!", "{reply}");
+    let mut previews = Vec::new();
+    while let Ok(e) = events.try_recv() {
+        if e["type"] == "model-preview" {
+            previews.push(e);
+        }
+    }
+    assert_eq!(
+        previews,
+        vec![
+            json!({"type":"model-preview","stream_id":"test-question","thinking":true,"text":""}),
+            json!({"type":"model-preview","stream_id":"test-question","thinking":false,"text":"Hello,"}),
+        ]
+    );
     assert_eq!(dispatch(&guest, "pap-peer-invoke", &q).await.unwrap()["status_code"], 409);
     save["model"]["instructions"] = json!("Use longer replies.");
     dispatch(&host, "pap-local-save", &save).await.unwrap();
@@ -437,5 +470,79 @@ async fn local_chat_is_explicit_scoped_and_approved_once() {
     for engine in [&guest, &host] {
         engine.node.shutdown().await;
     }
+    service.abort();
+}
+
+/// llama-server can return reasoning separately or use an inline template.
+/// A malformed SSE response must leave the conversation unchanged.
+#[tokio::test]
+async fn personal_agent_streams_llama_answers_only() {
+    use bytes::Bytes;
+    use http_body_util::{BodyExt, Full};
+    use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
+    use hyper_util::rt::TokioIo;
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let service = tokio::spawn(async move {
+        while let Ok((connection, _)) = socket.accept().await {
+            let route = service_fn(|request: Request<Incoming>| async move {
+                let response = match request.uri().path() {
+                    "/v1/models" => json!({"data":[{"id":"example","owned_by":"llamacpp"}]}).to_string(),
+                    "/v1/chat/completions" => {
+                        let q: Value = serde_json::from_slice(&request.collect().await.unwrap().to_bytes()).unwrap();
+                        assert_eq!(q["stream"], true);
+                        assert_eq!(q["reasoning_format"], "deepseek");
+                        let expected = match q["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap() {
+                            "On" => json!(true),
+                            "Off" => json!(false),
+                            "Auto" => Value::Null,
+                            "Interrupted" => {
+                                return Ok(Response::new(Full::new(Bytes::from(
+                                    "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+                                ))));
+                            }
+                            _ => panic!("unexpected prompt"),
+                        };
+                        assert_eq!(q["chat_template_kwargs"]["enable_thinking"], expected);
+                        concat!(
+                            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"}}]}\n\n",
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"<thi\"}}]}\n\n",
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"nk>internal</think>Good\"}}]}\n\n",
+                            "data: {\"choices\":[{\"delta\":{\"content\":\" morning\"}}]}\n\n",
+                            "data: [DONE]\n\n"
+                        )
+                        .to_string()
+                    }
+                    _ => panic!("unexpected route"),
+                };
+                Ok::<_, std::convert::Infallible>(Response::new(Full::new(Bytes::from(response))))
+            });
+            let _ = http1::Builder::new().serve_connection(TokioIo::new(connection), route).await;
+        }
+    });
+    let host = engine(&root("llama"), "Synthetic Host").await;
+    for (question, think) in [("Auto", json!("auto")), ("On", json!(true)), ("Off", json!(false))] {
+        let setup = json!({"op":"configure","name":question,"provider":"llama",
+            "model":{"port":port,"name":"example","think":think,"stream":true}});
+        let agent = dispatch(&host, "personal-agent", &setup).await.unwrap()["agent"].clone();
+        let mut events = host.events.subscribe();
+        let request = json!({"op":"ask","message":question,"agent":agent,"stream_id":"sample"});
+        let answer = dispatch(&host, "personal-agent", &request).await.unwrap();
+        assert_eq!(answer["text"], "Good morning");
+        let mut visible = false;
+        while let Ok(e) = events.try_recv() {
+            if e["type"] == "model-preview" {
+                assert!("Good morning".starts_with(e["text"].as_str().unwrap()));
+                visible |= e["text"] == "Good";
+            }
+        }
+        assert!(visible);
+        let broken = json!({"op":"ask","message":"Interrupted","agent":agent,"stream_id":"sample2"});
+        assert!(dispatch(&host, "personal-agent", &broken).await.is_err());
+        let opened = dispatch(&host, "personal-agent", &json!({"op":"open","agent":agent})).await.unwrap();
+        assert_eq!(opened["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(opened["messages"][1]["content"], "Good morning");
+    }
+    host.node.shutdown().await;
     service.abort();
 }

@@ -139,6 +139,20 @@ Open **Agent settings**, select the service, check its port and choose
 and disk requirements first. Once installed, you can chat privately offline.
 Connect uses the running service on this computer. Model files are separate.
 
+Both **Local AI** and **Agent settings** have two controls after you pick
+a model. New setups use **Auto** thinking and **As generated** replies.
+Existing setups keep their behavior until you edit them.
+
+- **Thinking** can improve harder answers and take longer. Auto asks Ollama
+  for thinking on supported models. Choose **On**, **Off** or an effort
+  level reported by the model. Some models use their lowest level for Off.
+  With llama.cpp, Auto uses the template default. Explicit choices require
+  a template that supports them.
+- **Stream replies** shows the answer as it arrives. Choose **All at once**
+  to wait for the full answer. The thinking indicator contains no reasoning
+  text. Updated Connect peers can see progress on approved Local AI questions
+  and shared agent questions. Older peers receive the final answer.
+
 Set **Questions from devices** to **Let the model reply** to answer
 automatically. The model can use a limited amount of shared text and recent
 messages from that thread. It cannot open attachments. Keep secrets out of
@@ -173,8 +187,8 @@ source supports GGUF and Safetensors. Older builds that say "No local GGUF
 models found" skip Safetensors models. Use a Connect build with Safetensors
 support and keep the model already installed in Ollama.
 
-1. Choose **Set up Local AI** and **Find models**. Pick one, add instructions
-   and click **Save model**. Use **Try privately** to check its answers.
+1. Choose **Set up Local AI** and **Find models**. Pick one, set **Thinking**
+   and **Stream replies**, add instructions and click **Save model**. Use **Try privately** to check its answers.
    Keep secrets out of the instructions. A model can repeat them.
 2. Turn on **Share**. Choose **Manage devices** to allow a paired device,
    or **Invite a device** to pair a new one.

@@ -587,6 +587,11 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
         // ---------- Personal Agent Protocol (Poppy v1.0) & Offline Pairing ----------
         "personal-agent" => engine.agent_api(body).await,
         "pap-local-settings" => Ok(json!({"model":engine.pap.local_model()})),
+        "pap-local-options" => {
+            let model: crate::local_model::Model =
+                serde_json::from_value(body["model"].clone()).map_err(|_| ApiError::invalid("Choose a local model."))?;
+            model.controls().await
+        }
         "pap-local-models" => {
             let port = body["port"]
                 .as_u64()
@@ -608,7 +613,9 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
             engine.emit(json!({"type":"state"}));
             Ok(json!({"ok":true}))
         }
-        "pap-local-test" => Ok(json!({"text":engine.pap.ask_model(&text(body,"prompt"),None).await?})),
+        "pap-local-test" => {
+            Ok(json!({"text":engine.pap.ask_model(&text(body,"prompt"),None,crate::engine::Preview::local(engine,body)).await?}))
+        }
         "pap-status" => {
             if body.get("refresh").and_then(Value::as_bool) == Some(true) {
                 engine.refresh_pap_server_bindings();
@@ -684,16 +691,7 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
             Ok(json!({"peer": peer}))
         }
         "pap-peer-invoke" => {
-            engine
-                .pap_invoke_peer_agent(
-                    &text(body, "peer_id"),
-                    &text(body, "agent_name"),
-                    &text(body, "prompt"),
-                    &opt_text(body, "intent").unwrap_or_else(|| "read".into()),
-                    &text(body, "action"),
-                    opt_text(body, "approval_id").as_deref(),
-                )
-                .await
+            engine.invoke_with_preview(&text(body, "peer_id"), &text(body, "agent_name"), &text(body, "prompt"), body).await
         }
         "pap-approvals" => Ok(json!({"approvals": engine.pap.list_approvals()})),
         "pap-decide-approval" => {
