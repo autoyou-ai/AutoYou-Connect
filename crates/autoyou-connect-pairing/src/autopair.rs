@@ -157,16 +157,8 @@ pub fn strip_command_prefix<'a>(raw: &'a str, prefix: &str) -> &'a str {
 
 /// Strip `candidate:` / `a=` prefixes when serializing trickle candidates, or normalize back.
 pub fn format_ice_servers_json(servers: &[IceServerSpec]) -> Value {
-    let items: Vec<Value> = servers
-        .iter()
-        .map(|s| {
-            if s.username.is_empty() && s.credential.is_empty() {
-                json!({"urls": s.urls})
-            } else {
-                json!({"urls": s.urls, "username": s.username, "credential": s.credential})
-            }
-        })
-        .collect();
+    let items: Vec<Value> =
+        servers.iter().filter(|s| s.username.is_empty() && s.credential.is_empty()).map(|s| json!({"urls": s.urls})).collect();
     Value::Array(items)
 }
 
@@ -360,6 +352,18 @@ fn build_offer_json(password: &str, offer_sdp: &str, ice_servers: &[IceServerSpe
         obj.insert("iceServers".into(), format_ice_servers_json(ice_servers));
     }
     Value::Object(obj).to_string()
+}
+
+#[test]
+fn offers_only_advertise_public_helpers() {
+    let servers = [
+        IceServerSpec::turn("turn:private.example.org", "fixture-user", "fixture-pass"),
+        IceServerSpec::stun("stun:example.org"),
+    ];
+    let offer = build_offer_json("", "demo", &servers);
+    assert!(offer.contains("stun:example.org"));
+    assert!(!offer.contains("fixture"));
+    assert!(!offer.contains("private.example.org"));
 }
 
 // ===========================================================================
@@ -641,6 +645,7 @@ impl AutoPairHost {
 
         let rtc_cfg = RtcPeerConfig {
             ice_servers,
+            local_ice: true,
             udp_addrs: if cfg.loopback_only { vec!["127.0.0.1:0".into()] } else { vec!["0.0.0.0:0".into()] },
             dtls_policy: cfg.dtls_policy,
         };

@@ -60,15 +60,18 @@ impl Default for UiSettings {
 }
 
 impl UiSettings {
-    pub fn load(dir: &Path) -> Self {
-        let mut loaded: Self =
-            std::fs::read(dir.join("ui.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        if let Some(normalized) = normalize_role(&loaded.role) {
-            loaded.role = normalized.into();
-        } else {
-            loaded.role = default_role();
-        }
-        loaded
+    pub fn load(dir: &Path) -> Result<Self, &'static str> {
+        // Only a genuinely new profile should receive the first-run network and role.
+        let mut loaded: Self = match std::fs::read(dir.join("ui.json")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(_) => return Err("Cannot read the saved connection settings. Check your file permissions."),
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|_| "Cannot read the saved connection settings. Restore ui.json.")?
+            }
+        };
+        loaded.role = normalize_role(&loaded.role).ok_or("Check the saved device role in ui.json.")?.into();
+        check_ice_urls(&loaded.ice_servers)?;
+        Ok(loaded)
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
@@ -93,4 +96,17 @@ impl UiSettings {
             _ => "relay",
         }
     }
+}
+
+pub(crate) fn check_ice_urls(urls: &[String]) -> Result<(), &'static str> {
+    if urls.len() > 8
+        || urls.iter().any(|url| {
+            url.len() > 512
+                || !["stun:", "turn:", "turns:"].iter().any(|s| url.starts_with(s))
+                || autoyou_connect_webrtc::ice::parse_ice_url(url).is_none()
+        })
+    {
+        return Err("Enter up to eight call helper addresses without passwords.");
+    }
+    Ok(())
 }

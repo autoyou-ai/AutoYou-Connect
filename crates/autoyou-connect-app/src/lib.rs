@@ -68,14 +68,14 @@ pub async fn start(
         tracing::debug!(error = %e, "data folder not created");
         NodeError::Invalid(format!("Couldn't create the data folder at {}. Check that you can add files there.", dir.display()))
     })?;
-    let settings = UiSettings::load(&dir);
+    let settings = UiSettings::load(&dir).map_err(|e| NodeError::Invalid(e.into()))?;
     let mut options = NodeOptions::named(&default_device_name());
     options.state_dir = Some(dir.clone());
     options.accept = accept && settings.accepts_incoming();
     options.network = match network_override {
         Some(config) => config,
         None => {
-            let mode: NetworkMode = settings.network.parse().unwrap_or(NetworkMode::Public);
+            let mode: NetworkMode = settings.network.parse().map_err(NodeError::Invalid)?;
             IrohConfig { mode, port: settings.port, advertise: Vec::new() }
         }
     };

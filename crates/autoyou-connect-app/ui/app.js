@@ -1979,10 +1979,13 @@
       try { await api('settings', { ice_servers: ice.value.split(',').map((v) => v.trim()).filter(Boolean) }); toast('Call settings saved.'); refresh(); }
       catch (error) { toast(error.message, { error: true }); }
     });
-    page.append(h('section', { class: 'section' }, h('h2', { text: 'Calls' }),
+    if (S.settings.managed_calls) {
+      page.append(h('section', { class: 'section' }, h('h2', { text: 'Calls' }),
+        h('p', { class: 'muted', text: 'This computer uses private call settings.' })));
+    } else page.append(h('section', { class: 'section' }, h('h2', { text: 'Calls' }),
       h('p', { class: 'muted', text: callsInBrowser()
         ? 'On this computer, calls open in your web browser.'
-        : 'Calls go straight from one device to the other. If they fail between different networks, enter the address of a call helper server. Most people can leave this empty.' }),
+        : 'Most people can leave this empty. If you have a public call helper address, enter it here. Never include a password.' }),
       h('div', { class: 'input-row', style: 'margin-top:12px' }, ice, saveIce)));
 
     page.append(appearance());
@@ -2025,7 +2028,8 @@
     return 'On. On the other device, enter ' + url;
   }
   const REPLY_AS_TEXT = 'If the link doesn\'t open AutoYou there, copy the reply as text and paste it in the app.';
-  let pairingTab = 'telegram';
+  let pairingTab = 'peer_link';
+  let pairingExpanded = false;
   let pairingStatusCache = null;
   let cloudSignInView = null;
 
@@ -2063,10 +2067,24 @@
   function renderPairing(main) {
     const page = h('div', { class: 'page' });
     const refreshBtn = button('Refresh', { size: 'sm', iconName: 'refresh' });
-    append(page, [h('div', { class: 'page-head' },
-      h('div', {}, h('h1', { text: 'Ways to connect' }),
-        h('p', { class: 'muted', text: 'An invite link is the easiest way to connect. These other ways also work with AutoYou servers and the other AutoYou apps.' })),
-      h('div', { class: 'btn-row' }, refreshBtn))]);
+    const canInvite = S.role !== 'client';
+    const canJoin = S.role !== 'host';
+    const quick = h('div', { class: 'pair-start' });
+    const choice = (title, detail, label, iconName, action, primary) =>
+      h('section', { class: 'section' },
+        h('div', { class: 'pair-emblem' }, icon(iconName)),
+        h('h2', { text: title }), h('p', { class: 'muted', text: detail }),
+        button(label, { iconName, kind: primary ? 'primary' : '', onclick: action }));
+    if (canInvite) quick.append(choice('Share from this computer',
+      S.sharing.mode === 'invite' ? 'Send a private link. It works once and expires in 10 minutes.'
+        : 'Check who can join under Sharing, then send your link privately.',
+      'Invite someone', 'link', openInvite, true));
+    if (canJoin) quick.append(choice('Have an invitation?',
+      'Paste a link from someone you trust to open their shared apps or start a chat.',
+      'Join with a link', 'join', () => openJoin(), !canInvite));
+    page.append(h('div', { class: 'page-head' }, h('div', {},
+      h('h1', { text: 'Ways to connect' }),
+      h('p', { class: 'muted', text: 'Between two computers running Connect, all you need is an invite link.' }))), quick);
 
     // The Mac App Store build has no account sign-in, so it leaves out Cloud Pair.
     const tabs = [
@@ -2647,12 +2665,21 @@
     };
     refreshBtn.onclick = () => busy(refreshBtn, loadPairingStatus);
     drawTabs();
-    page.append(tabBar, bodyBox);
+    const more = h('details', { class: 'pair-more', open: pairingExpanded },
+      h('summary', {}, h('span', { text: 'More ways to connect' }),
+        h('span', { class: 'muted', text: 'Peer Link, agent invites and other AutoYou apps' })),
+      h('div', { class: 'pair-tools' }, tabBar, refreshBtn), bodyBox);
+    more.addEventListener('toggle', () => {
+      if (!more.isConnected) return;
+      pairingExpanded = more.open;
+      if (more.open && !bodyBox.childElementCount) loadPairingStatus();
+    });
+    page.append(more);
     main.append(page);
-    loadPairingStatus();
+    if (more.open) { drawTabBody(); loadPairingStatus(); }
   }
 
-  // ----- Personal Agents (the Personal Agent Protocol, PAP, in code and docs) -----
+  // ----- Personal Agents -----
   const LOCAL_MODEL = 'connect_local_model';
   const noOllamaModels = 'No compatible local models found. Check that Ollama has a GGUF or Safetensors chat model on this port.';
   let agentsTab = 'shares';
@@ -3513,6 +3540,7 @@
   // ---------- Voice & Video Calls (with Live Voice Aura, Timer & Screen Share) ----------
   const calls = new Map();
   function iceServers() {
+    if (S?.settings?.local_calls || S?.settings?.managed_calls) return [];
     const urls = (S && S.settings.ice_servers) || [];
     if (urls.length) return [{ urls }];
     return [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
@@ -3706,7 +3734,9 @@
     }
     state.pendingCandidates = state.pendingCandidates || [];
     state.remoteDescSet = false;
-    state.pc = new RTCPeerConnection({ iceServers: iceServers() });
+    const configured = S?.settings?.managed_calls ? await api('call-servers') : null;
+    if (calls.get(state.session) !== state) throw new ApiError('ended', 'This call has ended.');
+    state.pc = new RTCPeerConnection({ iceServers: configured ?? iceServers() });
     state.pc.onicecandidate = (event) => {
       if (!event.candidate || !state.id) return;
       const cand = typeof event.candidate.toJSON === 'function'

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 OpenStorey LLC. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Two real WebRTC peers on loopback, no STUN/TURN and no signaling server.
+//! Local WebRTC peers. Only the opt-in relay test uses a local TURN server.
 
 use autoyou_connect_auth::store::StateDir;
 use autoyou_connect_core::{
@@ -16,6 +16,47 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run in an isolated network namespace with a disposable loopback TURN service"]
+async fn chat_when_only_turn_candidates_are_exchanged() {
+    assert!(std::env::var_os("AUTOYOU_TEST_ROOT").is_some());
+    let list = autoyou_connect_webrtc::ice::private_servers().unwrap().unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(list[0].urls.iter().all(|url| url.starts_with("turn:127.0.0.1:")));
+    fn relay_only(sdp: &str) -> String {
+        assert!(sdp.contains(" typ relay"));
+        sdp.lines()
+            .filter(|line| !line.starts_with("a=candidate:") || line.contains(" typ relay"))
+            .collect::<Vec<_>>()
+            .join("\r\n")
+            + "\r\n"
+    }
+    let config = RtcPeerConfig { local_ice: true, ..RtcPeerConfig::default() };
+    let (sender, offer) = RtcPeer::create_offer(&config, &[DataChannelSpec::reliable("chat")]).await.unwrap();
+    let (receiver, answer) = RtcPeer::accept_offer(&config, &relay_only(&offer)).await.unwrap();
+    sender.accept_answer(&relay_only(&answer)).await.unwrap();
+    let first = sender.channel_by_label("chat").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        first.wait_open().await.unwrap();
+        let second = receiver.next_incoming_channel().await.unwrap();
+        first.send_text("packet").await.unwrap();
+        assert_eq!(&second.recv().await.unwrap().data[..], b"packet");
+        second.send_text("raccoon").await.unwrap();
+        assert_eq!(&first.recv().await.unwrap().data[..], b"raccoon");
+    })
+    .await
+    .unwrap();
+    if std::env::var_os("AUTOYOU_TEST_TURN_RENEWAL").is_some() {
+        tokio::time::sleep(Duration::from_secs(315)).await;
+        first.send_text("after renewal").await.unwrap();
+        let second = receiver.channel_by_label("chat").await.unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(10), second.recv()).await.unwrap().unwrap();
+        assert_eq!(&next.data[..], b"after renewal");
+    }
+    sender.close();
+    receiver.close();
+}
 
 fn temp_dir(name: &str) -> PathBuf {
     static NEXT_ROOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

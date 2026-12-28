@@ -506,7 +506,10 @@ fn build_macos_menu(app: &AppHandle) -> tauri::Result<()> {
                 state.remote.stop();
             }
             if let Some(w) = app.get_webview_window("main") {
-                let _ = w.hide();
+                // Keep a recovery path if installation of the menu bar icon failed.
+                if !tray_available(app) || w.hide().is_err() {
+                    let _ = w.minimize();
+                }
             }
         }
         "menu-settings" => {
@@ -753,9 +756,8 @@ fn main() {
                 if let Some(state) = window.try_state::<Shared>() {
                     state.remote.stop();
                 }
-                if tray_available(window.app_handle()) {
+                if tray_available(window.app_handle()) && window.hide().is_ok() {
                     api.prevent_close();
-                    let _ = window.hide();
                 }
             }
             WindowEvent::DragDrop(drop_event) if window.label() == "main" => match drop_event {

@@ -13,9 +13,8 @@ use bytes::Bytes;
 use http::{Method, Request, StatusCode, header};
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+use rustls::{ClientConfig, RootCertStore};
 use serde_json::Value;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -54,9 +53,15 @@ pub fn parse_url(raw: &str) -> Result<ParsedUrl, String> {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/"),
     };
+    if authority.contains(['@', '?', '#', '\\']) || authority.chars().any(char::is_whitespace) {
+        return Err("Invalid server address.".into());
+    }
     let default_port = if https { 443 } else { 80 };
     let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
         let (h, after) = stripped.split_once(']').ok_or_else(|| "invalid IPv6 host".to_string())?;
+        if h.parse::<std::net::Ipv6Addr>().is_err() || (!after.is_empty() && !after.starts_with(':')) {
+            return Err("Invalid IPv6 address.".into());
+        }
         let p = match after.strip_prefix(':') {
             Some(p) => p.parse::<u16>().map_err(|_| "invalid port".to_string())?,
             None => default_port,
@@ -67,7 +72,7 @@ pub fn parse_url(raw: &str) -> Result<ParsedUrl, String> {
     } else {
         (authority.to_string(), default_port)
     };
-    if host.is_empty() {
+    if host.is_empty() || port == 0 {
         return Err("empty host in URL".into());
     }
     Ok(ParsedUrl { https, host, port, path_and_query: path_part.to_string() })
@@ -109,54 +114,58 @@ pub fn is_loopback_or_private_ip(ip: IpAddr) -> bool {
     }
 }
 
-#[derive(Debug)]
-struct LocalOrLanVerifier(Arc<rustls::crypto::CryptoProvider>);
-
-impl ServerCertVerifier for LocalOrLanVerifier {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
-    }
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
-    }
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
-fn build_tls_config(allow_lan_self_signed: bool, host: &str) -> Result<Arc<ClientConfig>, String> {
-    let provider = autoyou_connect_tls::provider();
-    let builder = ClientConfig::builder_with_provider(provider.clone())
+/// Never skip identity verification based on a private address. An operator can
+/// restrict a private CA to exactly one service name, including a literal IP.
+pub fn build_tls_config(host: &str) -> Result<Arc<ClientConfig>, String> {
+    let builder = ClientConfig::builder_with_provider(autoyou_connect_tls::provider())
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("TLS config error: {e}"))?;
-    let mut cfg = if allow_lan_self_signed && is_loopback_or_private_host(host) {
-        builder.dangerous().with_custom_certificate_verifier(Arc::new(LocalOrLanVerifier(provider))).with_no_client_auth()
-    } else {
-        let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-        builder.with_root_certificates(roots).with_no_client_auth()
-    };
+    let mut roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    if std::env::var("AUTOYOU_CONNECT_CA_HOST").is_ok_and(|name| host.eq_ignore_ascii_case(&name)) {
+        let error = "Check the private server certificate settings.";
+        let path = std::path::PathBuf::from(std::env::var_os("AUTOYOU_CONNECT_CA_FILE").ok_or(error)?);
+        if !path.is_absolute() || !path.metadata().is_ok_and(|m| m.is_file() && m.len() <= 65536) {
+            return Err(error.into());
+        }
+        if let Some(root) = std::env::var_os("AUTOYOU_TEST_ROOT") {
+            let root = std::fs::canonicalize(root).map_err(|_| error)?;
+            if !path.canonicalize().map_err(|_| error)?.starts_with(root) {
+                return Err(error.into());
+            }
+        }
+        let ca = CertificateDer::from_pem_file(path).map_err(|_| error)?;
+        roots = RootCertStore::empty();
+        roots.add(ca).map_err(|_| error)?;
+    }
+    let mut cfg = builder.with_root_certificates(roots).with_no_client_auth();
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(cfg))
+}
+
+// Local Pair has its own authenticated exchange. Other HTTP callers must stay
+// on loopback. Check the actual destination as well as the requested name.
+fn check_destination(parsed: &ParsedUrl, peer: IpAddr, local_pair: bool) -> Result<(), String> {
+    if is_loopback_host(&parsed.host) && !peer.is_loopback() {
+        return Err("Local names must resolve to this computer.".into());
+    }
+    if parsed.https || (is_loopback_host(&parsed.host) && peer.is_loopback()) || (local_pair && is_loopback_or_private_ip(peer)) {
+        return Ok(());
+    }
+    Err("Use an HTTPS address for a remote server.".into())
+}
+
+#[test]
+fn restrict_cleartext_to_local_endpoints() {
+    let lan = "192.168.1.2".parse().unwrap();
+    let remote = "192.0.2.1".parse().unwrap();
+    let same = parse_url("http://localhost").unwrap();
+    let local = parse_url("http://192.168.1.2").unwrap();
+    assert!(check_destination(&same, "127.0.0.1".parse().unwrap(), false).is_ok());
+    assert!(check_destination(&same, lan, true).is_err());
+    assert!(check_destination(&local, lan, false).is_err());
+    assert!(check_destination(&local, lan, true).is_ok());
+    assert!(check_destination(&local, remote, true).is_err());
+    assert!(check_destination(&parse_url("https://example.org").unwrap(), remote, false).is_ok());
 }
 
 #[derive(Debug, Clone)]
@@ -183,7 +192,7 @@ pub async fn http_request(
     headers: &[(&str, &str)],
     body: Bytes,
     timeout: Duration,
-    allow_lan_self_signed: bool,
+    local_pair: bool,
 ) -> Result<HttpResponse, String> {
     let parsed = parse_url(url)?;
     let addr = if parsed.host.contains(':') {
@@ -195,6 +204,7 @@ pub async fn http_request(
         .await
         .map_err(|_| format!("timed out connecting to {addr}"))?
         .map_err(|e| format!("could not connect to {addr}: {e}"))?;
+    check_destination(&parsed, tcp.peer_addr().map_err(|e| e.to_string())?.ip(), local_pair)?;
     let _ = tcp.set_nodelay(true);
 
     let host_hdr = if (parsed.https && parsed.port == 443) || (!parsed.https && parsed.port == 80) {
@@ -225,7 +235,7 @@ pub async fn http_request(
     let req = req_builder.body(Full::new(body)).map_err(|e| format!("request build error: {e}"))?;
 
     if parsed.https {
-        let tls_cfg = build_tls_config(allow_lan_self_signed, &parsed.host)?;
+        let tls_cfg = build_tls_config(&parsed.host)?;
         let sni = ServerName::try_from(parsed.host.clone()).map_err(|_| "invalid TLS server name".to_string())?;
         let tls = tokio::time::timeout(timeout.min(Duration::from_secs(15)), TlsConnector::from(tls_cfg).connect(sni, tcp))
             .await
@@ -266,7 +276,7 @@ pub async fn http_json(
     extra_headers: &[(&str, &str)],
     body: Option<&Value>,
     timeout: Duration,
-    allow_lan_self_signed: bool,
+    local_pair: bool,
 ) -> Result<(StatusCode, http::HeaderMap, Value), String> {
     let mut hdrs: Vec<(&str, &str)> = vec![("Accept", "application/json")];
     let payload = match body {
@@ -277,7 +287,7 @@ pub async fn http_json(
         None => Bytes::new(),
     };
     hdrs.extend_from_slice(extra_headers);
-    let resp = http_request(method, url, &hdrs, payload, timeout, allow_lan_self_signed).await?;
+    let resp = http_request(method, url, &hdrs, payload, timeout, local_pair).await?;
     let val = serde_json::from_slice::<Value>(&resp.body)
         .unwrap_or_else(|_| serde_json::json!({"raw": String::from_utf8_lossy(&resp.body)}));
     Ok((resp.status, resp.headers, val))
@@ -297,7 +307,7 @@ pub async fn open_sse_stream(
     url: &str,
     extra_headers: &[(&str, &str)],
     connect_timeout: Duration,
-    allow_lan_self_signed: bool,
+    local_pair: bool,
 ) -> Result<(StatusCode, http::HeaderMap, Option<mpsc::Receiver<SseEvent>>), String> {
     let parsed = parse_url(url)?;
     let addr = if parsed.host.contains(':') {
@@ -309,6 +319,7 @@ pub async fn open_sse_stream(
         .await
         .map_err(|_| format!("timed out connecting to SSE {addr}"))?
         .map_err(|e| format!("SSE connect error: {e}"))?;
+    check_destination(&parsed, tcp.peer_addr().map_err(|e| e.to_string())?.ip(), local_pair)?;
     let _ = tcp.set_nodelay(true);
 
     let host_hdr = if (parsed.https && parsed.port == 443) || (!parsed.https && parsed.port == 80) {
@@ -331,7 +342,7 @@ pub async fn open_sse_stream(
     let req = req_builder.body(Full::new(Bytes::new())).map_err(|e| format!("SSE req error: {e}"))?;
 
     if parsed.https {
-        let tls_cfg = build_tls_config(allow_lan_self_signed, &parsed.host)?;
+        let tls_cfg = build_tls_config(&parsed.host)?;
         let sni = ServerName::try_from(parsed.host.clone()).map_err(|_| "invalid TLS server name".to_string())?;
         let tls = tokio::time::timeout(connect_timeout, TlsConnector::from(tls_cfg).connect(sni, tcp))
             .await

@@ -892,6 +892,7 @@ impl PeerLinkEngine {
         let ice_servers = merge_ice_servers(own_ice_servers, &peer_ice);
         let rtc_cfg = RtcPeerConfig {
             ice_servers,
+            local_ice: true,
             udp_addrs: if loopback_only { vec!["127.0.0.1:0".into()] } else { vec!["0.0.0.0:0".into()] },
             dtls_policy: DtlsPolicy::AutoPrefer13,
         };
@@ -1008,6 +1009,7 @@ impl PeerLinkEngine {
         };
         let rtc_cfg = RtcPeerConfig {
             ice_servers: own_ice_servers.to_vec(),
+            local_ice: true,
             udp_addrs: if loopback_only { vec!["127.0.0.1:0".into()] } else { vec!["0.0.0.0:0".into()] },
             dtls_policy: DtlsPolicy::AutoPrefer13,
         };
@@ -1021,13 +1023,8 @@ impl PeerLinkEngine {
         let offer_nonce = generate_nonce()?;
         let ice_json: Vec<Value> = own_ice_servers
             .iter()
-            .map(|s| {
-                if s.username.is_empty() && s.credential.is_empty() {
-                    json!({"urls": s.urls})
-                } else {
-                    json!({"urls": s.urls, "username": s.username, "credential": s.credential})
-                }
-            })
+            .filter(|s| s.username.is_empty() && s.credential.is_empty())
+            .map(|s| json!({"urls": s.urls}))
             .collect();
 
         let envelope = PeerOfferEnvelope {
@@ -1209,6 +1206,25 @@ mod tests {
     #[tokio::test]
     async fn peer_link_end_to_end_webrtc_dtls13_loopback() {
         round_trip(Duration::ZERO).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable, authenticated local TURN service and a private ICE file under AUTOYOU_TEST_ROOT"]
+    async fn private_turn_candidate_without_exporting_credentials() {
+        assert!(std::env::var_os("AUTOYOU_TEST_ROOT").is_some());
+        let list = autoyou_connect_webrtc::ice::private_servers().unwrap().expect("missing private ICE file");
+        assert_eq!(list.len(), 1);
+        let server = &list[0];
+        assert!(!server.username.is_empty() && !server.credential.is_empty());
+        assert!(server.urls.iter().all(|url| url.starts_with("turn:127.0.0.1:")));
+        let created = PeerLinkEngine::create_offer(None, "peer-1", "Packet Raccoon", &[], false).await.unwrap();
+        let offer = PeerPairCodec::parse_offer_text(&created.command, &created.authenticator).unwrap();
+        let actual = serde_json::to_string(&offer).unwrap();
+        assert!(offer.ice_servers.is_empty());
+        assert!(!actual.contains(&server.username));
+        assert!(!actual.contains(&server.credential));
+        assert!(offer.offer.sdp.contains(" typ relay"));
+        created.pending.peer.close();
     }
 
     #[tokio::test]

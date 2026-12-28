@@ -36,9 +36,7 @@ use http_body_util::{BodyExt, Full, StreamBody, combinators::BoxBody};
 use hyper::body::{Frame as HttpFrame, Incoming};
 use hyper_util::rt::TokioIo;
 use ring::{hmac, pbkdf2};
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -336,97 +334,33 @@ pub fn resolve_server_credentials(raw: &str, password: &str, code_or_otp: &str) 
     Ok((url, otp))
 }
 
-#[derive(Debug)]
-struct LocalOrLanVerifier(Arc<rustls::crypto::CryptoProvider>);
-
-impl ServerCertVerifier for LocalOrLanVerifier {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
-    }
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
-    }
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
-fn is_loopback_or_private_host(host: &str) -> bool {
-    if host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost") {
-        return true;
-    }
-    match host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private(),
-        Ok(IpAddr::V6(v6)) => v6.is_loopback(),
-        Err(_) => false,
-    }
-}
-
 /// The signaling address need not be an ICE candidate. A server on this
 /// computer may only advertise its interface addresses. Use normal host
 /// gathering (including loopback), without contacting STUN or TURN for it.
 fn server_rtc_config(host: &str, mut ice_servers: Vec<IceServerSpec>) -> RtcPeerConfig {
-    if host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|addr| addr.is_loopback()) {
+    let local = host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|addr| addr.is_loopback());
+    if local {
         ice_servers.clear();
     }
-    RtcPeerConfig { ice_servers, ..RtcPeerConfig::default() }
+    RtcPeerConfig { ice_servers, local_ice: !local, ..RtcPeerConfig::default() }
 }
 
-struct ParsedUrl {
-    https: bool,
-    host: String,
-    port: u16,
-    path_and_query: String,
-}
-
-fn parse_http_url(raw: &str) -> Result<ParsedUrl, ApiError> {
-    let (scheme, rest) = raw.split_once("://").ok_or_else(|| ApiError::invalid(BAD_ADDRESS))?;
-    let https = match scheme.to_ascii_lowercase().as_str() {
-        "https" => true,
-        "http" => false,
-        _ => return Err(ApiError::invalid("The server address must start with https:// or http://.")),
-    };
-    let (authority, path_part) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, "/"),
-    };
-    let default_port = if https { 443 } else { 80 };
-    let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
-        let (h, after) = stripped.split_once(']').ok_or_else(|| ApiError::invalid(BAD_ADDRESS))?;
-        let p = match after.strip_prefix(':') {
-            Some(p) => p.parse().map_err(|_| ApiError::invalid(BAD_ADDRESS))?,
-            None => default_port,
-        };
-        (h.to_string(), p)
-    } else if let Some((h, p)) = authority.rsplit_once(':') {
-        (h.to_string(), p.parse().map_err(|_| ApiError::invalid(BAD_ADDRESS))?)
-    } else {
-        (authority.to_string(), default_port)
-    };
-    if host.is_empty() {
-        return Err(ApiError::invalid(BAD_ADDRESS));
+fn parse_http_url(raw: &str) -> Result<autoyou_connect_pairing::http_client::ParsedUrl, ApiError> {
+    let parsed = autoyou_connect_pairing::http_client::parse_url(raw).map_err(|_| ApiError::invalid(BAD_ADDRESS))?;
+    if !parsed.https && !autoyou_connect_pairing::http_client::is_loopback_host(&parsed.host) {
+        return Err(ApiError::invalid("Use the server's HTTPS address to sign in from another computer."));
     }
-    Ok(ParsedUrl { https, host, port, path_and_query: path_part.to_string() })
+    Ok(parsed)
+}
+
+#[test]
+fn server_sign_in_requires_https_off_device() {
+    assert!(parse_http_url("http://127.0.0.1:8001").is_ok());
+    assert!(parse_http_url("http://[::1]:8001").is_ok());
+    assert!(parse_http_url("http://192.168.1.2").is_err());
+    assert!(parse_http_url("http://example.org").is_err());
+    assert!(parse_http_url("https://example.org").is_ok());
+    assert!(parse_http_url("https://someone@example.org").is_err());
 }
 
 async fn http_json(method: Method, url: &str, body: Option<&Value>) -> Result<(StatusCode, Value), ApiError> {
@@ -446,6 +380,9 @@ async fn http_json(method: Method, url: &str, body: Option<&Value>) -> Result<(S
             let message = format!("Couldn't connect to {addr}. Check the address and that the server is on, then try again.");
             ApiError::logged("unreachable", message, e)
         })?;
+    if !parsed.https && !tcp.peer_addr().is_ok_and(|address| address.ip().is_loopback()) {
+        return Err(ApiError::invalid("Use HTTPS to connect to another computer."));
+    }
     let _ = tcp.set_nodelay(true);
 
     let payload_bytes = match body {
@@ -473,19 +410,10 @@ async fn http_json(method: Method, url: &str, body: Option<&Value>) -> Result<(S
     let req = req_builder.body(Full::new(Bytes::from(payload_bytes))).map_err(|e| ApiError::logged("invalid", BAD_ADDRESS, e))?;
 
     let (status, bytes) = if parsed.https {
-        let provider = autoyou_connect_tls::provider();
-        let builder = ClientConfig::builder_with_provider(provider.clone())
-            .with_safe_default_protocol_versions()
+        let tls_cfg = autoyou_connect_pairing::http_client::build_tls_config(&parsed.host)
             .map_err(|e| ApiError::logged("network", SERVER_TROUBLE, e))?;
-        let mut tls_cfg = if is_loopback_or_private_host(&parsed.host) {
-            builder.dangerous().with_custom_certificate_verifier(Arc::new(LocalOrLanVerifier(provider))).with_no_client_auth()
-        } else {
-            let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-            builder.with_root_certificates(roots).with_no_client_auth()
-        };
-        tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
         let sni = ServerName::try_from(parsed.host.clone()).map_err(|_| ApiError::invalid(BAD_ADDRESS))?;
-        let tls = tokio::time::timeout(Duration::from_secs(12), TlsConnector::from(Arc::new(tls_cfg)).connect(sni, tcp))
+        let tls = tokio::time::timeout(Duration::from_secs(12), TlsConnector::from(tls_cfg).connect(sni, tcp))
             .await
             .map_err(|_| ApiError::logged("unreachable", SERVER_SILENT, "TLS handshake timed out"))?
             .map_err(|e| {

@@ -550,7 +550,7 @@ pub struct PairingManager {
     peer_link: PeerLinkEngine,
     pending_peer_offers: tokio::sync::Mutex<std::collections::HashMap<String, PendingPeerLinkOffer>>,
     last_errors: Mutex<std::collections::BTreeMap<String, String>>,
-    loopback_only: bool,
+    pub(crate) loopback_only: bool,
 }
 
 impl PairingManager {
@@ -721,6 +721,7 @@ impl PairingManager {
         }
         RtcPeerConfig {
             ice_servers,
+            local_ice: true,
             udp_addrs: if self.loopback_only { vec!["127.0.0.1:0".into()] } else { vec!["0.0.0.0:0".into()] },
             dtls_policy: DtlsPolicy::AutoPrefer13,
         }

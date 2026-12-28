@@ -41,19 +41,26 @@ const CONNECTED_ICE_DISCONNECT_GRACE: Duration = Duration::from_secs(180);
 #[derive(Debug, Clone)]
 pub struct RtcPeerConfig {
     pub ice_servers: Vec<IceServerSpec>,
+    /// Apply the operator's private list only while gathering, never in signaling.
+    pub local_ice: bool,
     pub udp_addrs: Vec<String>,
     pub dtls_policy: DtlsPolicy,
 }
 
 impl Default for RtcPeerConfig {
     fn default() -> Self {
-        Self { ice_servers: Vec::new(), udp_addrs: vec!["0.0.0.0:0".into()], dtls_policy: DtlsPolicy::AutoPrefer13 }
+        Self {
+            ice_servers: Vec::new(),
+            local_ice: false,
+            udp_addrs: vec!["0.0.0.0:0".into()],
+            dtls_policy: DtlsPolicy::AutoPrefer13,
+        }
     }
 }
 
 impl RtcPeerConfig {
     pub fn loopback() -> Self {
-        Self { ice_servers: Vec::new(), udp_addrs: vec!["127.0.0.1:0".into()], dtls_policy: DtlsPolicy::AutoPrefer13 }
+        Self { udp_addrs: vec!["127.0.0.1:0".into()], ..Self::default() }
     }
 
     pub fn with_dtls_policy(mut self, policy: DtlsPolicy) -> Self {
@@ -537,7 +544,10 @@ async fn init_rtc(
     let mut turn_alloc: Option<TurnAllocation> = None;
     let mut got_srflx = false;
     if !loopback_only {
-        for server in &config.ice_servers {
+        // Never mutate config. Some pairing protocols encode its public list in an offer.
+        let managed = if config.local_ice { crate::ice::private_servers()? } else { None };
+        let servers = managed.as_deref().unwrap_or(&config.ice_servers);
+        for server in servers {
             for url in &server.urls {
                 let lower = url.trim().to_ascii_lowercase();
                 if lower.starts_with("stun:") && !got_srflx {
@@ -878,6 +888,9 @@ async fn run_driver(
         {
             let pkt = alloc.build_refresh();
             let _ = socket.send_to(&pkt, alloc.server_addr).await;
+            for request in alloc.renew_permissions() {
+                let _ = socket.send_to(&request, alloc.server_addr).await;
+            }
             next_turn_refresh = now + TURN_REFRESH_INTERVAL;
         }
 

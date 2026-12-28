@@ -56,11 +56,58 @@ impl std::str::FromStr for NetworkMode {
             "quic" | "noq" => Self::Quic,
             "public" | "n0" | "internet" => Self::Public,
             "loopback" | "local" => Self::Loopback,
-            other if other.starts_with("http://") || other.starts_with("https://") => {
-                Self::Relays(value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+            other if other.starts_with("https://") => {
+                let urls: Vec<_> = value.split(',').map(str::trim).map(str::to_owned).collect();
+                validate_relays(&urls)?;
+                Self::Relays(urls)
             }
-            other => return Err(format!("unknown network mode {other:?}; use direct, quic, public, loopback or relay URL(s)")),
+            _ => return Err("Use direct, quic, public, loopback or an HTTPS relay address.".into()),
         })
+    }
+}
+
+fn validate_relays(urls: &[String]) -> Result<(), String> {
+    let error = "Enter up to eight HTTPS relay addresses without paths, passwords or query strings.";
+    if !(1..=8).contains(&urls.len()) {
+        return Err(error.into());
+    }
+    for raw in urls {
+        if raw.len() > 512 || raw.contains(['@', '\\']) || raw.chars().any(char::is_whitespace) {
+            return Err(error.into());
+        }
+        let url = raw.parse::<RelayUrl>().map_err(|_| error)?;
+        if url.scheme() != "https"
+            || !url.has_host()
+            || url.port() == Some(0)
+            || url.path() != "/"
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn validate_every_relay_without_echoing_input() {
+    assert!(
+        matches!("https://relay.example.org, https://second.example.org:8443/".parse::<NetworkMode>(), Ok(NetworkMode::Relays(r)) if r.len()==2)
+    );
+    for bad in [
+        "http://relay.example.org",
+        "https://",
+        "https://example.org,http://example.org",
+        "https://example.org,",
+        "https://name:fixture@example.org",
+        "https://example.org?key=fixture",
+        "https://example.org/path",
+        "https://example.org#fixture",
+        "unknown-fixture",
+    ] {
+        assert!(!bad.parse::<NetworkMode>().unwrap_err().contains("fixture"));
     }
 }
 
@@ -144,12 +191,10 @@ impl IrohTransport {
                 builder.relay_mode(RelayMode::Disabled).portmapper_config(PortmapperConfig::Disabled)
             }
             NetworkMode::Relays(urls) => {
-                if urls.is_empty() {
-                    return Err(IrohError::Config("at least one relay URL is required".into()));
-                }
+                validate_relays(urls).map_err(IrohError::Config)?;
                 let map = RelayMap::empty();
                 for url in urls {
-                    let url: RelayUrl = url.parse().map_err(|_| IrohError::Config(format!("invalid relay URL {url}")))?;
+                    let url: RelayUrl = url.parse().map_err(|_| IrohError::Config("Invalid relay address".into()))?;
                     map.insert(url.clone(), Arc::new(RelayConfig::new(url, None)));
                 }
                 builder.relay_mode(RelayMode::Custom(map))

@@ -42,13 +42,80 @@ const ATTR_REQUESTED_TRANSPORT: u16 = 0x0019;
 const ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020;
 
 /// One ICE server specification (STUN or TURN with optional long-term credentials).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IceServerSpec {
     pub urls: Vec<String>,
     #[serde(default)]
     pub username: String,
     #[serde(default)]
     pub credential: String,
+}
+
+impl std::fmt::Debug for IceServerSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IceServerSpec").field("url_count", &self.urls.len()).finish_non_exhaustive()
+    }
+}
+
+const FILE_ERROR: &str = "Check the private call settings file and its access permissions.";
+
+/// An explicit operator list supersedes all discovered and default helpers.
+/// Read at call time so a short-lived credential can be rotated without restart.
+pub fn private_servers() -> Result<Option<Vec<IceServerSpec>>, &'static str> {
+    let Some(path) = std::env::var_os("AUTOYOU_CONNECT_ICE_SERVERS_FILE") else { return Ok(None) };
+    read_private_servers(std::path::Path::new(&path)).map(Some)
+}
+
+fn read_private_servers(path: &std::path::Path) -> Result<Vec<IceServerSpec>, &'static str> {
+    use std::io::Read;
+    if !path.is_absolute() || !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Err(FILE_ERROR);
+    }
+    if let Some(root) = std::env::var_os("AUTOYOU_TEST_ROOT") {
+        let root = std::fs::canonicalize(root).map_err(|_| FILE_ERROR)?;
+        if !path.canonicalize().map_err(|_| FILE_ERROR)?.starts_with(root) {
+            return Err(FILE_ERROR);
+        }
+    }
+    let file = std::fs::File::open(path).map_err(|_| FILE_ERROR)?;
+    let meta = file.metadata().map_err(|_| FILE_ERROR)?;
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0 {
+        return Err(FILE_ERROR);
+    }
+    const LIMIT: u64 = 16 * 1024;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return Err(FILE_ERROR);
+    }
+    let mut data = zeroize::Zeroizing::new(Vec::new());
+    file.take(LIMIT + 1).read_to_end(&mut data).map_err(|_| FILE_ERROR)?;
+    if data.len() > LIMIT as usize {
+        return Err(FILE_ERROR);
+    }
+    decode_servers(&data)
+}
+
+fn decode_servers(bytes: &[u8]) -> Result<Vec<IceServerSpec>, &'static str> {
+    let servers: Vec<IceServerSpec> = serde_json::from_slice(bytes).map_err(|_| FILE_ERROR)?;
+    if servers.len() > 8 {
+        return Err(FILE_ERROR);
+    }
+    for s in &servers {
+        if !(1..=8).contains(&s.urls.len()) || s.username.len() > 512 || s.credential.len() > 2048 {
+            return Err(FILE_ERROR);
+        }
+        for url in &s.urls {
+            let parsed = parse_ice_url(url).ok_or(FILE_ERROR)?;
+            if parsed.is_turn {
+                if s.username.trim().is_empty() || s.credential.is_empty() {
+                    return Err(FILE_ERROR);
+                }
+            } else if !s.username.is_empty() || !s.credential.is_empty() {
+                return Err(FILE_ERROR);
+            }
+        }
+    }
+    Ok(servers)
 }
 
 impl IceServerSpec {
@@ -81,18 +148,26 @@ pub fn parse_ice_url(raw: &str) -> Option<ParsedIceUrl> {
         (true, trimmed.strip_prefix("turns:")?)
     };
     let (host_port, query) = rest.split_once('?').unwrap_or((rest, ""));
-    let udp = !query.to_ascii_lowercase().contains("transport=tcp");
+    if !(query.is_empty() || is_turn && matches!(query, "transport=udp" | "transport=tcp")) {
+        return None;
+    }
+    let udp = query != "transport=tcp";
     let default_port = if trimmed.starts_with("stuns:") || trimmed.starts_with("turns:") { 5349 } else { 3478 };
     let (host, port) = if let Some(stripped) = host_port.strip_prefix('[') {
         let (h, after) = stripped.split_once(']')?;
-        let p = after.strip_prefix(':').and_then(|s| s.parse().ok()).unwrap_or(default_port);
+        h.parse::<Ipv6Addr>().ok()?;
+        let p = if after.is_empty() { default_port } else { after.strip_prefix(':')?.parse().ok()? };
         (h.to_string(), p)
     } else if let Some((h, p)) = host_port.rsplit_once(':') {
-        (h.to_string(), p.parse().ok().unwrap_or(default_port))
+        (h.to_string(), p.parse().ok()?)
     } else {
         (host_port.to_string(), default_port)
     };
-    if host.is_empty() {
+    if port == 0
+        || host.is_empty()
+        || host.len() > 253
+        || (!host_port.starts_with('[') && !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')))
+    {
         return None;
     }
     Some(ParsedIceUrl { is_turn, host, port, udp })
@@ -288,7 +363,7 @@ fn encode_xor_addr(addr: SocketAddr, tx_id: &[u8; 12]) -> Vec<u8> {
 /// Discover our public server-reflexive address from a STUN server over an existing UDP socket.
 pub async fn stun_discover_srflx(socket: &UdpSocket, stun_url: &str, timeout: Duration) -> Option<SocketAddr> {
     let parsed = parse_ice_url(stun_url)?;
-    if parsed.is_turn {
+    if parsed.is_turn || !stun_url.trim().starts_with("stun:") {
         return None;
     }
     let target = resolve_ipv4(&parsed.host, parsed.port, timeout).await?;
@@ -326,7 +401,7 @@ pub async fn stun_discover_srflx(socket: &UdpSocket, stun_url: &str, timeout: Du
 }
 
 /// Active RFC 5766 TURN UDP allocation sharing a peer's UDP socket.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TurnAllocation {
     pub server_addr: SocketAddr,
     pub relayed_addr: SocketAddr,
@@ -348,7 +423,8 @@ impl TurnAllocation {
         timeout: Duration,
     ) -> Option<Self> {
         let parsed = parse_ice_url(turn_url)?;
-        if !parsed.is_turn || !parsed.udp || username.is_empty() || credential.is_empty() {
+        if !parsed.is_turn || !parsed.udp || !turn_url.trim().starts_with("turn:") || username.is_empty() || credential.is_empty()
+        {
             return None;
         }
         let server_addr = resolve_ipv4(&parsed.host, parsed.port, timeout).await?;
@@ -445,9 +521,18 @@ impl TurnAllocation {
         if !self.permitted.insert(peer.ip()) {
             return None;
         }
+        Some(self.permission(peer.ip()))
+    }
+
+    // TURN allocations and permissions expire independently (RFC 8656 section 9).
+    pub(crate) fn renew_permissions(&self) -> impl Iterator<Item = Vec<u8>> + '_ {
+        self.permitted.iter().map(|ip| self.permission(*ip))
+    }
+
+    fn permission(&self, ip: IpAddr) -> Vec<u8> {
         let tx = random_tx_id();
-        let xpeer = encode_xor_addr(SocketAddr::new(peer.ip(), 0), &tx);
-        Some(build_stun_message(
+        let xpeer = encode_xor_addr(SocketAddr::new(ip, 0), &tx);
+        build_stun_message(
             TURN_CREATE_PERM_REQUEST,
             &tx,
             &[
@@ -457,7 +542,7 @@ impl TurnAllocation {
                 (ATTR_NONCE, self.nonce.as_bytes().to_vec()),
             ],
             Some(&self.key),
-        ))
+        )
     }
 
     /// Wrap an outbound payload in a TURN Send Indication directed to `peer`.
@@ -591,6 +676,25 @@ mod tests {
         assert_eq!(hex(md5(b"abc")), "900150983cd24fb0d6963f7d28e17f72");
         assert_eq!(hex(md5(b"message digest")), "f96b697d7cb7938d525a2f31aaf161d0");
         assert_eq!(hex(md5(b"abcdefghijklmnopqrstuvwxyz")), "c3fcd3d76192e4007dfb496cca67e13b");
+    }
+
+    #[test]
+    fn private_helpers_validate_credentials_and_never_log_them() {
+        let good = br#"[{"urls":["stun:example.org"]},{"urls":["turn:example.org:3478?transport=udp","turns:example.org:443?transport=tcp"],"username":"fixture-user","credential":"fixture-pass"}]"#;
+        let list = decode_servers(good).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(!format!("{list:?}").contains("fixture"));
+        assert!(decode_servers(b"[]").unwrap().is_empty());
+        for invalid in
+            [r#"[{"urls":["turn:example.org"]}]"#, r#"[{"urls":["stun:example.org"],"credential":"fixture-pass"}]"#, "bad"]
+        {
+            assert_eq!(decode_servers(invalid.as_bytes()).unwrap_err(), FILE_ERROR);
+        }
+        for bad in
+            ["stun:user@server", "turn:host:bad", "stun:example.org:0", "turn:host?password=x", "turn:[::1]more", "stun://host"]
+        {
+            assert!(parse_ice_url(bad).is_none());
+        }
     }
 
     #[test]

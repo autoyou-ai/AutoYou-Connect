@@ -185,6 +185,10 @@ Connect sends text to the local model one question at a time. Install
 Ollama and the model separately. If you connect an AutoYou server,
 only the agents it makes available to this device appear.
 
+For a server on another computer, use its HTTPS address and a trusted
+certificate. For Peer Link, Cloud Pair or an agent invitation, open
+**Ways to connect** and expand **More ways to connect**.
+
 ## Keep in touch
 
 Send files, chat or start a call while you test. Calls depend on browser

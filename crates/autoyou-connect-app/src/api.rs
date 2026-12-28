@@ -77,6 +77,13 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
     let node = &engine.node;
     match command {
         "state" => Ok(engine.state()),
+        // For the local call page only. The dashboard requires its per-run token.
+        "call-servers" => {
+            if engine.pairing.loopback_only {
+                return Ok(json!([]));
+            }
+            Ok(json!(autoyou_connect_webrtc::ice::private_servers().map_err(ApiError::invalid)?))
+        }
         "messages" => Ok(engine.messages(&text(body, "conversation"))),
         "transfers" => {
             let conv = opt_text(body, "conversation");
@@ -264,24 +271,37 @@ pub async fn dispatch(engine: &Arc<Engine>, command: &str, body: &Value) -> Resu
         }
         "settings" => {
             let before = engine.settings();
+            let network = body
+                .get("network")
+                .map(|v| {
+                    let value = v.as_str().unwrap_or_default().trim();
+                    if !matches!(value, "direct" | "quic" | "public" | "loopback") && !value.starts_with("https://") {
+                        return Err(ApiError::invalid("Choose a network or enter an HTTPS relay address."));
+                    }
+                    value.parse::<autoyou_connect::NetworkMode>().map_err(ApiError::invalid)?;
+                    Ok(value.to_string())
+                })
+                .transpose()?;
+            let helpers = body.get("ice_servers").map(|v| {
+                let mut urls: Vec<String> = serde_json::from_value(v.clone()).map_err(|_| ApiError::invalid("Check the call helper addresses."))?;
+                for url in &mut urls {
+                    *url = url.trim().to_string();
+                }
+                crate::settings::check_ice_urls(&urls).map_err(ApiError::invalid)?;
+                if urls.iter().any(|url| !url.starts_with("stun:")) {
+                    return Err(ApiError::invalid("Only public discovery addresses go here. Ask the person running your relay for private call settings."));
+                }
+                Ok(urls)
+            }).transpose()?;
             if let Some(role) = body.get("role").and_then(Value::as_str) {
                 engine.set_role(role)?;
             }
             let after = engine.update_settings(|s| {
-                if let Some(network) = body.get("network").and_then(Value::as_str) {
-                    let network = network.trim();
-                    if matches!(network, "public" | "direct" | "quic") || network.starts_with("https://") {
-                        s.network = network.to_string();
-                    }
+                if let Some(network) = network {
+                    s.network = network;
                 }
-                if let Some(servers) = body.get("ice_servers").and_then(Value::as_array) {
-                    s.ice_servers = servers
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(|v| v.trim().to_string())
-                        .filter(|v| v.starts_with("stun:") || v.starts_with("turn:") || v.starts_with("turns:"))
-                        .take(8)
-                        .collect();
+                if let Some(servers) = helpers {
+                    s.ice_servers = servers;
                 }
             })?;
             let ice_val = Value::Array(after.ice_servers.iter().map(|u| json!(u)).collect());

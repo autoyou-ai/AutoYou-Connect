@@ -2526,6 +2526,8 @@ impl Engine {
                 "role": settings.role,
                 "network": settings.network, "network_label": settings.network_label(),
                 "ice_servers": settings.ice_servers,
+                "managed_calls": std::env::var_os("AUTOYOU_CONNECT_ICE_SERVERS_FILE").is_some(),
+                "local_calls": self.pairing.loopback_only,
                 "calls_in_browser": self.platform.calls_in_browser,
                 "shell": self.platform.shell, "os": self.platform.os,
             },

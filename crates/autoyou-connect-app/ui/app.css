@@ -354,6 +354,30 @@ p { margin: 0; }
 .page .section > :last-child { margin-bottom: 0; }
 .page .section .btn-row .btn { max-width: 100%; white-space: normal; }
 .section .list { box-shadow: none; }
+.pair-start {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: var(--s-4);
+}
+.pair-start > .section { display: flex; flex-direction: column; align-items: flex-start; margin: 0; gap: var(--s-2); }
+.pair-start p { flex: 1; max-width: 56ch; margin-bottom: var(--s-2); }
+.pair-emblem {
+  display: grid; place-items: center; width: 40px; height: 40px;
+  color: var(--primary); background: var(--primary-soft); border-radius: var(--r-md);
+}
+.pair-start > .section + .section .pair-emblem { color: var(--signal); background: var(--signal-soft); }
+.pair-more { margin-block-start: var(--s-5); min-width: 0; }
+.pair-more > summary {
+  padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-lg);
+  background: var(--surface); font-weight: 600; cursor: pointer;
+}
+.pair-more > summary:hover { border-color: var(--line-strong); }
+.pair-more > summary .muted { font-weight: 400; margin-inline-start: var(--s-3); }
+.pair-tools { margin-top: var(--s-4); display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); flex-wrap: wrap; }
+.pair-tools .subnav { margin: 0; min-width: 0; }
+@media (max-width: 960px) {
+  .pair-more > summary .muted { display: block; margin: var(--s-1) 0 0; }
+}
 .section .field > label > .input { display: block; margin-top: 6px; font-weight: 400; font-size: var(--t-15); }
 .input::placeholder { color: var(--ink-3); opacity: 1; }
 
@@ -743,7 +767,7 @@ textarea.input { min-height: 84px; resize: vertical; font-family: var(--font-mon
   .msg .att-audio { flex-wrap: wrap; }
 }
 
-/* Personal Agent Protocol (Poppy v1.0) & Offline Pairing Studio */
+/* Personal Agents and offline invitations */
 .agent-sources { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); }
 .agent-source { align-content: start; grid-template-rows: auto 1fr auto auto; }
 .agent-source .btn-row { align-self: end; }

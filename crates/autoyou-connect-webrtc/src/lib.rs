@@ -109,7 +109,7 @@ impl WebRtcConfig {
         } else {
             vec![IceServerSpec { urls: self.ice_servers.clone(), username: String::new(), credential: String::new() }]
         };
-        RtcPeerConfig { ice_servers, udp_addrs: self.udp_addrs.clone(), dtls_policy: self.dtls_policy }
+        RtcPeerConfig { ice_servers, local_ice: true, udp_addrs: self.udp_addrs.clone(), dtls_policy: self.dtls_policy }
     }
 }
 
