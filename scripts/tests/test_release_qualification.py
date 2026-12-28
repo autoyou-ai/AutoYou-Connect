@@ -125,6 +125,20 @@ class Qualification(unittest.TestCase):
         path.write_text(json.dumps(receipt))
         return artifact, path, receipt
 
+    def test_executable_limit_applies_to_each_component_before_promotion(self):
+        release.check_executable_size(49_999_999, "desktop")
+        for size in [None, True, 0, -1, 50_000_000, 50_000_001]:
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "under 50 MB"):
+                release.check_executable_size(size, "desktop")
+        for component in ("desktop", "cli"):
+            with self.subTest(component=component), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _, path, receipt = self.fixture(root)
+                receipt["binaries"][component]["bytes"] = 50_000_000
+                path.write_text(json.dumps(receipt))
+                with self.assertRaisesRegex(ValueError, component + ".*under 50 MB"):
+                    release.verify_set(root, "b" * 40, {receipt["target"]}, "1.2.3")
+
     def test_exact_payload_and_matrix_qualify_but_replaced_bytes_do_not(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

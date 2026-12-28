@@ -2,10 +2,10 @@
 # Copyright (c) 2026 OpenStorey LLC. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Ubuntu / Debian x86_64 release packager for AutoYou Connect (pure Rust, DTLS 1.3).
+# Ubuntu x86_64 and arm64 release packager for AutoYou Connect.
 # Produces:
-#   - AutoYou-Connect-<version>-Ubuntu-x86_64.deb (+ .sha256)
-#   - AutoYou-Connect-<version>-Ubuntu-x86_64.tar.gz (+ .sha256)
+#   - AutoYou-Connect-<version>-Ubuntu-<arch>.deb (+ .sha256)
+#   - AutoYou-Connect-<version>-Ubuntu-<arch>.tar.gz (+ .sha256)
 #
 # Usage:
 #   bash AutoYou-Connect/platforms/linux-wsl/package-ubuntu.sh [--check] [--cli-only] [--output DIR] [--stage-website]
@@ -182,9 +182,9 @@ Architecture: $arch
 Maintainer: AutoYou Connect contributors <support@autoyou.me>
 Depends: $deb_depends
 Description: Private connections between your devices
- Share apps, chat, send files and call between your devices and the people
- you invite. Connect with an invite link, Telegram Link, Local Pair, Auto Pair,
- Cloud Pair or Bluetooth Pair. Everything you send is encrypted.
+ Invite someone to try a web app on your computer, exchange files, chat
+ or ask your personal agent a question. Both devices use Connect.
+ A private invite creates an encrypted connection without an account.
 EOF
 
 printf '%s\n' "$deb_depends" >"$tar_stage/RUNTIME-DEPENDENCIES.txt"

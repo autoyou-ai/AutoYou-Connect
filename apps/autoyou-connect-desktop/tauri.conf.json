@@ -43,7 +43,7 @@
     },
     "category": "Utility",
     "shortDescription": "Private connections between your devices",
-    "longDescription": "Share apps, chat, send files and call between your devices and the people you invite. One invite link connects two devices. Everything you send between them is encrypted, and you do not need an account.",
+    "longDescription": "Invite someone to try a web app on your computer, exchange files or ask your personal agent a question. You can also share a screen and choose whether to allow control. Both devices use Connect. A private invite creates an encrypted connection without an account.",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "macOS": {
       "entitlements": "entitlements.plist",

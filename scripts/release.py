@@ -18,6 +18,7 @@ import release_windows
 
 
 ROOT = Path(__file__).resolve().parents[1]
+EXECUTABLE_LIMIT = 50_000_000  # Decimal bytes per uncompressed executable.
 TARGETS = {
     "x86_64-pc-windows-msvc": ("windows", "x64"),
     "aarch64-pc-windows-msvc": ("windows", "arm64"),
@@ -33,6 +34,11 @@ CLI_CHECKS = {"mcp_initialization", "invite_pairing", "http_app_forwarding", "we
 def sha256(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def check_executable_size(size: int, component: str) -> None:
+    if type(size) is not int or not 0 < size < EXECUTABLE_LIMIT:
+        raise ValueError(f"{component} must be a nonempty executable under 50 MB")
 
 
 def binary_identity(path: Path) -> tuple[str, str]:
@@ -149,6 +155,7 @@ def record(target: str, cli: Path, desktop: Path, output: Path, cli_report: Path
     if target not in TARGETS or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Expected a supported native target and full Git revision")
     for binary in (cli, desktop):
+        check_executable_size(binary.stat().st_size, binary.name)
         if binary_identity(binary) != TARGETS[target]:
             raise ValueError("Executable OS/CPU differs from the release target")
     cli_proof = read_proof(cli_report, cli)
@@ -209,8 +216,8 @@ def verify_set(folder: Path, revision: str, expected_targets: set[str], source_v
         for component, proof_key in [("cli", "cli"), ("desktop", "desktop_startup")]:
             binary = receipt.get("binaries", {}).get(component, {})
             proof = receipt.get("qualification", {}).get(proof_key, {})
-            if (not isinstance(binary.get("bytes"), int) or binary["bytes"] <= 0
-                    or not re.fullmatch(r"[0-9a-f]{64}", binary.get("sha256", ""))
+            check_executable_size(binary.get("bytes"), component)
+            if (not re.fullmatch(r"[0-9a-f]{64}", binary.get("sha256", ""))
                     or proof.get("result") != "passed" or proof.get("binary_sha256") != binary["sha256"]):
                 raise ValueError("Qualification does not identify the tested native binaries")
         cli_proof = receipt["qualification"]["cli"]
