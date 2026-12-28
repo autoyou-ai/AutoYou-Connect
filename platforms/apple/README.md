@@ -2,7 +2,7 @@
 
 ## Product names and links
 
-The native app in `v2/macos` is **AutoYou.app**. The standalone Rust app in
+The native macOS app is **AutoYou.app**. The standalone Rust app in
 `apps/autoyou-connect-desktop` is **AutoYou Connect.app**, bundle ID
 `me.autoyou.connect`. State lives under `~/Library/Application Support/me.autoyou.connect`,
 separate from native AutoYou and the old Python app. Existing AutoYou Store
@@ -21,7 +21,7 @@ items: AutoYou's import/upgrade paths still use them. The Rust app does not
 import or delete them. An initial Rust prototype can reuse an explicitly chosen
 state directory through `AUTOYOU_CONNECT_HOME`; no legacy state is moved automatically.
 
-## Build and package on the Mac mini
+## Build and package on macOS
 
 Two lanes: a direct-download Developer ID DMG (below) and a Mac App Store
 edition (see "Mac App Store edition"). Neither has an automatic updater.

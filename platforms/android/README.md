@@ -34,8 +34,8 @@ while (true) { val event = app.nextEvent() ?: break }       // chat, call, prese
   `app.call("join", …)`.
 * To embed the shared UI in your own Android app,
   use [`src/main/java/me/autoyou/connect/ConnectWebViewActivity.kt`](src/main/java/me/autoyou/connect/ConnectWebViewActivity.kt), which calls
-  `app.startLocalUi()` and hosts the full UI inside a camera/microphone/file-chooser
-  `WebView`.
+  `app.startLocalUi()` and hosts the UI in a `WebView` with camera and microphone
+  permission handling.
   The sample includes a manifest and lifecycle handling. Supply your own
   application identity and signing configuration for distribution.
 * Voice/video: use the platform WebRTC stack and carry its offer/answer

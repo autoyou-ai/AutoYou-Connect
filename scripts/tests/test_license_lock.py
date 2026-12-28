@@ -10,6 +10,16 @@ SPEC.loader.exec_module(licenses)
 
 
 class LockedNotices(unittest.TestCase):
+    def test_git_notices_record_the_locked_revision_separately_from_the_registry(self):
+        rev = "1" * 40
+        package = {"name": "sample", "version": "1.0.0", "source": "registry+https://github.com/rust-lang/crates.io-index"}
+        self.assertEqual(licenses.notice_source(package), "https://crates.io/api/v1/crates/sample/1.0.0/download")
+        package["source"] = f"git+https://github.com/example/sample?rev={rev}#{rev}"
+        self.assertEqual(licenses.notice_source(package), f"https://github.com/example/sample/archive/{rev}.tar.gz")
+        package["source"] = package["source"].replace("#1", "#2")
+        with self.assertRaises(ValueError):
+            licenses.notice_source(package)
+
     def test_checkout_line_endings_preserve_binding_but_dependency_changes_do_not(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

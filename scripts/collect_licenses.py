@@ -34,6 +34,19 @@ def lock_digest(root):
     return digest((root / "Cargo.lock").read_text(encoding="utf-8").encode("utf-8"))
 
 
+def notice_source(package):
+    source = package.get("source")
+    if not source:
+        relative = Path(package["manifest_path"]).resolve().parent.relative_to(ROOT / "vendor")
+        return f"vendor/{relative.as_posix()}"
+    if source == "registry+https://github.com/rust-lang/crates.io-index":
+        return f"https://crates.io/api/v1/crates/{package['name']}/{package['version']}/download"
+    git = re.fullmatch(r"git\+(https://github\.com/[\w.-]+/[\w.-]+)\?rev=([a-f0-9]{40})#\2", source)
+    if git:
+        return f"{git[1].removesuffix('.git')}/archive/{git[2]}.tar.gz"
+    raise ValueError(f"Unknown or unpinned dependency source for {package['name']}")
+
+
 def get(url):
     with urlopen(url, timeout=30) as response:
         data = response.read(2 * 1024 * 1024 + 1)
@@ -101,7 +114,7 @@ def collect():
                 if files or not package.get("source"):
                     continue
                 name, version = package["name"], package["version"]
-                source = f"https://crates.io/api/v1/crates/{name}/{version}/download"
+                source = notice_source(package)
                 saved = index.get((name, version, package.get("license"), source), {})
                 for notice in saved.get("notices", []):
                     path = notice["path"]
@@ -160,7 +173,7 @@ def collect():
             entries[entry] = data
             notices.append({"path": entry, "sha256": digest(data), "origin": origin})
         records.append({"name": package["name"], "version": package["version"], "license": package.get("license"),
-                        "source": f"https://crates.io/api/v1/crates/{package['name']}/{package['version']}/download" if package.get("source") else "vendor/dimpl",
+                        "source": notice_source(package),
                         "notices": notices})
     if missing:
         raise ValueError("Missing redistribution notices: " + ", ".join(missing))

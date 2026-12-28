@@ -104,3 +104,5 @@ debug = "line-tables-only"
 # See vendor/dimpl/AUTOYOU-PATCH.md for what changed and why.
 [patch.crates-io]
 dimpl = { path = "vendor/dimpl" }
+# Upstream iOS fix. The registry release calls a macOS-only libc API.
+netdev = { git = "https://github.com/shellrow/netdev", rev = "b3bfb0fb5595cd143bfa0b9f07d1ad6e0ef0c313" }
