@@ -750,7 +750,8 @@
           h('p', { class: 'muted', text: statusDesc }))),
       pendingPapBanner,
       h('div', { class: 'actions' },
-        S.role === 'client' ? null : button('Invite someone', { kind: 'primary', size: 'lg', iconName: 'link', onclick: openInvite }),
+        button('Auto Pair', { kind: 'primary', size: 'lg', iconName: 'link', onclick: () => go('/pairing') }),
+        S.role === 'client' ? null : button('Invite someone', { size: 'lg', iconName: 'link', onclick: openInvite }),
         S.role === 'host' ? null : button('Join a device or server', { kind: S.role === 'client' ? 'primary' : '', size: 'lg', iconName: 'join', onclick: () => openJoin() }),
         button('Personal Agents', { kind: 'ghost', size: 'lg', iconName: 'agent', onclick: () => go('/agents') }),
         S.role === 'client' ? null : button('Share an app', { kind: 'ghost', size: 'lg', iconName: 'apps', onclick: () => { shareFocus = true; go('/sharing'); } })),
@@ -2300,6 +2301,26 @@
     document.querySelector('#main [role="tablist"] [aria-selected="true"]')?.focus();
   });
 
+  // A blank authenticator field must never silently select a weaker owner mode.
+  function ownerCodeField() {
+    return h('input', { class: 'input', type: 'password', inputmode: 'numeric', autocomplete: 'one-time-code',
+      maxlength: '6', 'aria-label': 'Authenticator code', placeholder: '6-digit authenticator code' });
+  }
+
+  function ownerReady(password, code) {
+    if (!password.value.trim()) {
+      toast('Enter the computer password.', { error: true });
+      password.focus();
+      return false;
+    }
+    if (!/^[0-9]{6}$/.test(code.value)) {
+      toast('Enter the current 6-digit authenticator code.', { error: true });
+      code.focus();
+      return false;
+    }
+    return true;
+  }
+
   function renderPairing(main) {
     const page = h('div', { class: 'page' });
     const refreshBtn = button('Refresh', { size: 'sm', iconName: 'refresh' });
@@ -2318,9 +2339,18 @@
     if (canJoin) quick.append(choice('Have an invitation?',
       'Paste a link from someone you trust to open their shared apps or start a chat.',
       'Join with a link', 'join', () => openJoin(), !canInvite));
+    const devices = connections().filter((c) => c.kind !== 'my-space');
+    const shortcuts = h('div', { class: 'actions', 'aria-label': 'Auto Pair', role: 'group' });
     page.append(h('div', { class: 'page-head' }, h('div', {},
-      h('h1', { text: 'Ways to connect' }),
-      h('p', { class: 'muted', text: 'Between two computers running Connect, all you need is an invite link.' }))), quick);
+      h('h1', { text: 'Auto Pair' }),
+      h('p', { class: 'muted', text: platform.store
+        ? 'Choose a device or share an invitation. No account needed.'
+        : 'Choose a device or share an invitation. AutoYou Cloud is optional.' }))));
+    if (devices.length) {
+      page.append(h('section', { class: 'section' }, h('h2', { text: 'Devices' }),
+        connectionList(devices)));
+    }
+    page.append(shortcuts, quick);
 
     // The Mac App Store build has no account sign-in, so it leaves out Cloud Pair.
     const tabs = [
@@ -2560,8 +2590,8 @@
           const cPw = h('input', { class: 'input', type: 'password', 'aria-label': 'Password of the other device', placeholder: 'Password of the other device' });
           const cCode = h('input', { class: 'input', 'aria-label': CODE_PLACEHOLDER, placeholder: CODE_PLACEHOLDER });
           const cMode = h('select', { class: 'input', 'aria-label': 'What the other device asks for' },
-            h('option', { value: 'secure' }, 'Password (Secure)'),
             h('option', { value: 'secure_professional' }, 'Password and 6-digit code (Secure Professional)'),
+            h('option', { value: 'secure' }, 'Password (Secure)'),
             h('option', { value: 'normal' }, 'No password (Normal)'));
           const pingBtn = button('See if it answers', { size: 'sm' });
           const connBtn = button('Connect', { kind: 'primary', size: 'sm' });
@@ -2573,6 +2603,7 @@
           });
           connBtn.onclick = () => busy(connBtn, async () => {
             try {
+              if (cMode.value === 'secure_professional' && !ownerReady(cPw, cCode)) return;
               const r = await api('telegram-client-connect', { device_bot_token: cTok.value || undefined, target_bot: cTarget.value, password: cPw.value, code: cCode.value, security_mode: cMode.value, tier: 'a' });
               toast('Connected with Telegram Link.');
               await refresh(true);
@@ -2611,11 +2642,12 @@
         if (canClient) {
           const url = h('input', { class: 'input', 'aria-label': 'Address of the other device', placeholder: 'Its address, for example http://192.168.1.25:8001' });
           const pw = h('input', { class: 'input', type: 'password', 'aria-label': 'Password of the other device', placeholder: 'Password of the other device' });
-          const code = h('input', { class: 'input', 'aria-label': CODE_PLACEHOLDER, placeholder: CODE_PLACEHOLDER });
+          const code = ownerCodeField();
           const conn = button('Connect', { kind: 'primary', size: 'sm' });
           conn.onclick = () => busy(conn, async () => {
             try {
-              const r = await api('local-pair-connect', { url: url.value, password: pw.value, code: code.value, security_mode: code.value.trim() ? 'secure_professional' : (pw.value ? 'secure' : 'normal') });
+              if (!ownerReady(pw, code)) return;
+              const r = await api('local-pair-connect', { url: url.value, password: pw.value, code: code.value, security_mode: 'secure_professional' });
               toast('Connected with Local Pair.');
               await refresh(true);
               go('/c/' + encodeURIComponent(r.conversation));
@@ -2751,7 +2783,7 @@
           const computer = h('select', { class: 'input', 'aria-label': 'Cloud computer' }, h('option', { value: '', text: 'Enter a computer ID' }));
           const computerStatus = h('p', { class: 'hint', role: 'status' });
           const pw = h('input', { class: 'input', type: 'password', 'aria-label': 'Password of the other device', placeholder: 'Password of the other device' });
-          const code = h('input', { class: 'input', 'aria-label': CODE_PLACEHOLDER, placeholder: CODE_PLACEHOLDER });
+          const code = ownerCodeField();
           const conn = button('Connect', { kind: 'primary', size: 'sm' });
           const computers = new Map();
           let directoryAccount = null;
@@ -2860,7 +2892,8 @@
             try {
               if (!/^[a-z0-9]{15}$/.test(sid.value.trim())) { toast('Enter the 15-character computer ID from your AutoYou account.', { error: true }); sid.focus(); return; }
               const grant = computers.get(computer.value)?.grant;
-              const r = await api('cloud-pair-connect', { server_device_id: sid.value.trim(), grant_id: grant, password: grant ? '' : pw.value, code: grant ? '' : code.value, security_mode: !grant && code.value.trim() ? 'secure_professional' : 'secure', tier: 'a' });
+              if (!grant && !ownerReady(pw, code)) return;
+              const r = await api('cloud-pair-connect', { server_device_id: sid.value.trim(), grant_id: grant, password: grant ? '' : pw.value, code: grant ? '' : code.value, security_mode: grant ? 'secure' : 'secure_professional', tier: 'a' });
               toast('Connected with Cloud Pair.');
               await refresh(true);
               go('/c/' + encodeURIComponent(r.conversation));
@@ -2921,7 +2954,7 @@
         if (canClient) {
           const targetId = h('input', { class: 'input', 'aria-label': 'Device to connect to', placeholder: 'Find and select a device' });
           const pw = h('input', { class: 'input', type: 'password', 'aria-label': 'Password of the other device', placeholder: 'Password of the other device' });
-          const code = h('input', { class: 'input', 'aria-label': CODE_PLACEHOLDER, placeholder: CODE_PLACEHOLDER });
+          const code = ownerCodeField();
           const scanList = h('ul', { class: 'list', style: 'margin-top:8px' });
           const scanBtn = button('Find nearby devices', { size: 'sm' });
           const connBtn = button('Connect', { kind: 'primary', size: 'sm' });
@@ -2939,7 +2972,8 @@
           });
           connBtn.onclick = () => busy(connBtn, async () => {
             try {
-              const r = await api('ble-pair-connect', { target_id: targetId.value, password: pw.value, code: code.value, security_mode: code.value.trim() ? 'secure_professional' : 'secure', tier: 'a' });
+              if (!ownerReady(pw, code)) return;
+              const r = await api('ble-pair-connect', { target_id: targetId.value, password: pw.value, code: code.value, security_mode: 'secure_professional', tier: 'a' });
               toast('Connected with Bluetooth Pair.');
               await refresh(true);
               go('/c/' + encodeURIComponent(r.conversation));
@@ -2973,6 +3007,27 @@
       pairingExpanded = more.open;
       if (more.open && !bodyBox.childElementCount) loadPairingStatus();
     });
+    // Reuse the same mode panel and status request as the keyboard-accessible tab list.
+    // A shortcut never sends an invitation, changes the sharing role or starts a call.
+    const showMode = (id) => {
+      if (!tabs.some(([key]) => key === id)) return;
+      const changed = pairingTab !== id;
+      pairingTab = id;
+      drawTabs();
+      if (changed && bodyBox.childElementCount) drawTabBody();
+      more.open = true;
+      tabBar.querySelector('[aria-selected="true"]')?.focus();
+      more.scrollIntoView({ block: 'nearest' });
+    };
+    if (canJoin) shortcuts.append(button('Pair on this network', {
+      iconName: 'server', kind: 'primary', onclick: () => showMode('local'),
+    }));
+    shortcuts.append(button('Peer Link', { iconName: 'link', onclick: () => showMode('peer_link') }),
+      button('Personal Agents', { iconName: 'agent', onclick: () => go('/agents') }));
+    if (hostsSpace()) shortcuts.append(button('Your space', {
+      iconName: 'chat', onclick: () => go('/c/' + encodeURIComponent(MY_SPACE)),
+    }));
+    if (!platform.store && canJoin) shortcuts.append(button('AutoYou Cloud', { onclick: () => showMode('cloud') }));
     page.append(more);
     main.append(page);
     if (more.open) { drawTabBody(); loadPairingStatus(); }

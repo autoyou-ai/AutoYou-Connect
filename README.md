@@ -236,6 +236,8 @@ on the internet. Stop the host and the app goes offline for your friend.
 If you run Docker, you can [host a space](platforms/docker/README.md) or
 [run your own invite relay](platforms/docker/relay/README.md).
 
+Open **Auto Pair** on Home or **Ways to connect** in the sidebar. Your devices appear first. To add your own computer over Local Pair, Cloud Pair or Bluetooth, use its password and a current six-digit authenticator code. Choose one to open its conversation, use **Pair on this network** for Local Pair, or open **Peer Link** to exchange invitations. The **Your space** shortcut appears when you host a space. Start voice or video calls with a connected person from their conversation. AutoYou Cloud is optional and is absent from the Mac App Store build.
+
 **Peer Link** uses its own key. Accepting a link leaves your own key
 unchanged. To share web apps or internet access, open **Devices** and
 enable those permissions for the current connection. They expire when
