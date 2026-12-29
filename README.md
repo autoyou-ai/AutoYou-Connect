@@ -59,6 +59,10 @@ paired device from reconnecting, open **Devices**, choose **Permissions** next
 to its name, then **Remove device**. Reset any reusable link they know too.
 An expired invite does not end a pairing.
 
+On the joining device, **Stop reconnecting** cancels a pending connection and
+keeps the computer saved. Choose **Connect** to resume. **Leave and forget**
+removes the pairing from that device.
+
 <details>
 <summary>Try the included game if you don't have an app running</summary>
 

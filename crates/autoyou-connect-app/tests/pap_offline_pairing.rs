@@ -242,10 +242,13 @@ async fn signed_ticket_pairs_over_the_link_with_pin_limit_and_anti_replay() {
     let deep_link = inv["deep_link"].as_str().unwrap().to_string();
     assert!(ticket.starts_with("aypap1."));
     assert!(deep_link.starts_with("ay://a#1.a."));
-    assert!(inv["qr"].as_str().unwrap().contains("<svg"));
+    assert!(inv["qr"].as_str().unwrap().contains("<svg"), "agent link is {} bytes", deep_link.len());
+    let route = autoyou_connect::ConnectTicket::decode(inv["connect_ticket"].as_str().unwrap()).unwrap();
+    assert_eq!(route.endpoint_id().unwrap(), host.node.endpoint_id());
+    assert!(route.expires_at_ms.unwrap() <= autoyou_connect::wire::now_ms() + 600_000);
     assert_eq!(inv["allowed_agents"], json!(["page_agent"]));
 
-    // Unified preview recognizes autoyou-connect://pap#t=aypap1. links and checks the signature.
+    // Unified preview recognizes the full AY/1 agent link and checks the signature.
     let preview = dispatch(&guest, "preview", &json!({"link": deep_link})).await.unwrap();
     assert_eq!(preview["kind"], "pap-offline");
     assert_eq!(preview["require_pin"], true);

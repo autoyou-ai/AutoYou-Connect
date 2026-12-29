@@ -42,6 +42,26 @@ test('a first visit to Devices and questions only shows the empty list', async (
   assert.match(body.children[0].children[0].text, /No paired devices yet/);
 });
 
+test('stopping a retry preserves the computer and a disconnected device offers Connect', async () => {
+  const requests = [];
+  const render = load(dashboard, 'function statusBanner(', 'function moreMenu(', 'statusBanner', {
+    isPeerLink: () => false, h: (tag, props, ...children) => ({ children }),
+    button: label => ({ label }), busy: (_, work) => work(), refresh() {},
+    api: async (command, { id }) => requests.push([command, id]),
+  });
+  for (const status of ['offline', 'connecting', 'paused']) {
+    let actions;
+    render({ kind: 'joined', id: 'synthetic-computer', status }, {
+      append: banner => { actions = banner.children.filter(child => child?.label); },
+    });
+    const labels = status === 'paused' ? ['Connect'] : ['Stop reconnecting'];
+    if (status === 'offline') labels.push('Reconnect now');
+    assert.deepEqual(actions.map(btn => btn.label), labels);
+    await actions[0].onclick();
+    assert.deepEqual(requests.pop(), [status === 'paused' ? 'reconnect' : 'disconnect', 'synthetic-computer']);
+  }
+});
+
 test('pairing controls follow the native adapter and Store capabilities', () => {
   const tabs = (state, platform) => load(dashboard, "const tabs = [\n      ['offline_pap'", 'if (!tabs.some',
     'tabs', { S: state, platform }).map(([id]) => id);
@@ -70,22 +90,27 @@ test('ending a call while permission is pending stops all acquired tracks', asyn
   const calls = new Map([[state.session, state]]);
   let resolvePermission;
   const permission = new Promise(resolve => { resolvePermission = resolve; });
-  const makePeer = load(dashboard, 'async function makePeer(', 'function newCallId(', 'makePeer', {
-    S: { settings: { local_calls: true } }, calls, iceServers: () => [], RTCPeerConnection: class {},
-    acquireCallMedia: () => permission, ApiError: Error
+  const ownsCall = load(dashboard, 'function ownsCall(', 'function stopCallStream(', 'ownsCall', { calls });
+  const stopCallStream = load(dashboard, 'function stopCallStream(', 'function callKey(', 'stopCallStream');
+  let closed = false;
+  const makePeer = load(dashboard, 'async function makePeer(', 'async function startCall(', 'makePeer', {
+    S: { settings: { local_calls: true } }, calls, iceServers: () => [],
+    RTCPeerConnection: class { close() { closed = true; } },
+    acquireCallMedia: () => permission, ApiError: Error, ownsCall, stopCallStream,
   });
   const pending = makePeer(state);
   assert.ok(state.pc);
   calls.delete(state.session);
   let stopped = 0;
   resolvePermission({ stream: { getTracks: () => [1, 2].map(() => ({ stop: () => ++stopped })) } });
-  await assert.rejects(pending, /ended/);
+  await pending;
+  assert.equal(closed, true);
   assert.equal(stopped, 2);
   assert.equal(state.stream, undefined);
 });
 
 test('progress-only updates preserve forms while status changes invalidate the view', () => {
-  const signature = load(dashboard, 'function signature(', '\n', 'signature');
+  const signature = load(dashboard, 'function signature(', 'function userBusy(', 'signature');
   const item = { id: 'demo', status: 'sending', transferred: 1, speed_bps: 100 };
   assert.equal(signature([item]), signature([{ ...item, transferred: 2, speed_bps: 200 }]));
   assert.notEqual(signature([item]), signature([{ ...item, status: 'completed' }]));

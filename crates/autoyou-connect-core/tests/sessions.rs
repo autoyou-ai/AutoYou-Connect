@@ -129,6 +129,31 @@ async fn invite_pairs_once_then_reconnects_by_key() {
     assert_eq!(next_chat(&host_again).await, "back");
 }
 
+#[tokio::test]
+async fn a_reply_in_flight_cannot_restore_a_forgotten_host() {
+    let mut world = world("forget");
+    let (registry, connector) = client(&mut world, "forget");
+    let ticket = world.host.ticket(world.route.clone(), None).unwrap();
+    let credentials = Credentials::none();
+    let session = joined(registry.join(&connector, &ticket, &credentials).await.unwrap());
+    let _first_host_session = host_session(&mut world).await;
+    session.close("done");
+    let host_id = ticket.endpoint_id().unwrap();
+
+    // On the single-thread executor the host cannot answer during this first poll.
+    let retry = registry.reconnect(&connector, &host_id, &credentials);
+    tokio::pin!(retry);
+    tokio::select! {
+        biased;
+        _ = &mut retry => panic!("the host has not answered yet"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(registry.forget(&host_id).unwrap());
+    assert!(matches!(retry.await, Err(ConnectError::NeedsPairing)));
+    assert!(registry.hosts().is_empty());
+    assert!(StateDir::open(&world.roots[1]).unwrap().load_client().unwrap().hosts.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn password_and_authenticator_mode_enforces_both_factors() {
     let mut world = world("totp");

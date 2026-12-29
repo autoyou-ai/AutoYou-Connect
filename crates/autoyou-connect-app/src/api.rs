@@ -723,9 +723,14 @@ async fn dispatch_inner(engine: &Arc<Engine>, command: &str, body: &Value) -> Re
                 .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>());
             let connect_link = if body.get("embed_connect_ticket").and_then(Value::as_bool) != Some(false) {
                 node.wait_online(Duration::from_secs(3)).await;
-                node.ticket_struct(Some(Duration::from_secs(minutes * 60))).ok().and_then(|mut t| {
-                    t.pap = engine.pap.ticket_metadata();
-                    t.link().ok()
+                // The signed agent invitation already wraps this route in AY/1.
+                // Embedding a second URI duplicates the routes and overflows QR.
+                // Keep the inner approval at most as long-lived as that URI.
+                node.ticket_struct(Some(Duration::from_secs(minutes.min(10) * 60))).ok().and_then(|mut t| {
+                    let limit = (autoyou_connect::wire::now_ms() / 1000 + 600) * 1000;
+                    t.expires_at_ms = Some(t.expires_at_ms.unwrap_or(limit).min(limit));
+                    t.services.clear();
+                    t.encode().ok()
                 })
             } else {
                 None

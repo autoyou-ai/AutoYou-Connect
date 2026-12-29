@@ -1010,7 +1010,8 @@
       if (!oldHeader.isEqualNode(header) || shell.dataset.session !== String(c.session)) oldHeader.replaceWith(header);
       shell.dataset.session = String(c.session);
       if (!oldTabs.isEqualNode(tabs)) oldTabs.replaceWith(tabs);
-      if (!previous.querySelector('.banner:focus-within')) {
+      if (previous.dataset.connectionStatus !== c.status || !previous.querySelector('.banner input:focus')) {
+        previous.dataset.connectionStatus = c.status;
         const banner = document.createDocumentFragment();
         statusBanner(c, banner);
         previous.querySelector('.banner')?.remove();
@@ -1032,6 +1033,7 @@
     }
     view.dataset.session = String(c.session);
     const body = h('div', { class: 'convo-body', id: 'convo-body', 'data-id': c.id, 'data-tab': route.tab });
+    body.dataset.connectionStatus = c.status;
     statusBanner(c, body);
     if (route.tab === 'files') renderFilesTab(c, body);
     else if (route.tab === 'apps') renderApps(c, body);
@@ -1059,7 +1061,7 @@
       const btn = button('Reconnect', { kind: 'primary', size: 'sm' });
       btn.onclick = () => busy(btn, async () => {
         try { await api('reconnect', { id: c.id, password: pw.value, code: code.value }); refresh(true); }
-        catch (e) { toast(e.message, { error: true }); }
+        catch (e) { if (e.code !== 'cancelled') toast(e.message, { error: true }); }
       });
       body.append(h('div', { class: 'banner' },
         h('div', { class: 'body' }, h('strong', { text: 'This AutoYou server is disconnected. ' }), (c.status === 'needs_invite' && c.error) || 'To reconnect, get a new pairing code from the server, or enter the 6-digit code from your authenticator app.'),
@@ -1072,7 +1074,7 @@
       const go2 = button('Reconnect', { kind: 'primary' });
       go2.onclick = () => busy(go2, async () => {
         try { await api('reconnect', { id: c.id, password: password.value, code: code.value }); refresh(); }
-        catch (error) { toast(error.message, { error: true }); }
+        catch (error) { if (error.code !== 'cancelled') toast(error.message, { error: true }); }
       });
       body.append(h('div', { class: 'banner' }, h('div', { class: 'body' }, h('strong', { text: 'This device asks for its password each time you connect. ' }), c.error || ''), h('div', { class: 'input-row', style: 'flex:2' }, password, code, go2)));
       return;
@@ -1082,12 +1084,21 @@
         button('Join with a link', { onclick: () => openJoin() }), button('Remove', { kind: 'danger', onclick: () => leave(c) })));
       return;
     }
-    const text = c.status === 'paused' ? 'You disconnected from this device.' : c.status === 'connecting' ? 'Connecting…' : 'Offline. Reconnecting automatically.';
-    const retry = button(c.status === 'paused' ? 'Connect' : 'Reconnect now', { kind: 'primary', size: 'sm' });
-    retry.onclick = () => busy(retry, async () => {
-      try { await api('reconnect', { id: c.id }); refresh(); } catch (error) { toast(error.message, { error: true }); }
-    });
-    body.append(h('div', { class: 'banner' }, h('div', { class: 'body', text: text }), c.status === 'connecting' ? null : retry));
+    const paused = c.status === 'paused';
+    const connecting = c.status === 'connecting';
+    const text = paused ? 'You disconnected from this device.' : connecting ? 'Connecting…' : 'Offline. Reconnecting automatically.';
+    const action = (label, command, kind) => {
+      const btn = button(label, { kind, size: 'sm' });
+      btn.onclick = () => busy(btn, async () => {
+        try { await api(command, { id: c.id }); }
+        catch (error) { if (error.code !== 'cancelled') toast(error.message, { error: true }); }
+        finally { refresh(true); }
+      });
+      return btn;
+    };
+    body.append(h('div', { class: 'banner' }, h('div', { class: 'body', text }),
+      !paused && action('Stop reconnecting', 'disconnect', ''),
+      !connecting && action(paused ? 'Connect' : 'Reconnect now', 'reconnect', 'primary')));
   }
 
   function moreMenu(c) {
@@ -3281,8 +3292,10 @@
       const drawInvite = () => {
         outBox.replaceChildren();
         if (!lastOfflineInvite) return;
-        const qr = h('div', { class: 'qr', 'aria-label': 'QR code for the agent invite' });
-        qr.innerHTML = lastOfflineInvite.qr || '';
+        const qr = lastOfflineInvite.qr
+          ? h('div', { class: 'qr', 'aria-label': 'QR code for the agent invite' })
+          : h('p', { class: 'subtle', text: 'This invitation is too long for one QR code. Copy the link and send it privately.' });
+        if (lastOfflineInvite.qr) qr.innerHTML = lastOfflineInvite.qr;
         const linkIn = h('input', { class: 'input', readonly: true, 'aria-label': 'Agent invite link', value: lastOfflineInvite.deep_link || lastOfflineInvite.ticket || '', onfocus: (e) => e.target.select() });
         const sharedDesc = (lastOfflineInvite.allowed_agents || []).length
           ? 'It may use: ' + agentNames(lastOfflineInvite.allowed_agents)

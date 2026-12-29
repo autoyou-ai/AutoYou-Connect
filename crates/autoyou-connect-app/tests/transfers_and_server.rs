@@ -835,6 +835,46 @@ async fn start_mock_autoyou_server(otp: &str, password: &str) -> (SocketAddr, Ar
     (addr, state)
 }
 
+#[tokio::test]
+async fn stopping_a_saved_server_request_prevents_late_registration() {
+    let dir = test_root("stop-server");
+    let client = start_engine(&dir, "Synthetic Client").await;
+    let password = "synthetic-server-password";
+    let code = "123456";
+    let (addr, server) = start_mock_autoyou_server(code, password).await;
+    let join = json!({"link":format!("http://{addr}"), "password":password, "code":code});
+    let id = dispatch(&client, "join", &join).await.unwrap()["conversation"].clone();
+    let request = json!({"id":id, "password":password, "code":code});
+    let device = json!({"id":id});
+
+    for action in ["disconnect", "leave"] {
+        dispatch(&client, "disconnect", &device).await.unwrap();
+        let retry = dispatch(&client, "reconnect", &request);
+        tokio::pin!(retry);
+        tokio::select! {
+            biased;
+            _ = &mut retry => panic!("the server has not answered yet"),
+            _ = std::future::ready(()) => {}
+        }
+        assert_eq!(client.state()["spaces"][0]["status"], "connecting");
+        dispatch(&client, action, &device).await.unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(1), &mut retry).await.unwrap().unwrap_err();
+        assert_eq!(error.code, "cancelled");
+        if action == "disconnect" {
+            assert_eq!(client.state()["spaces"][0]["status"], "paused");
+            let resumed = dispatch(&client, "reconnect", &request).await.unwrap();
+            assert_eq!(resumed["conversation"], id);
+            assert_eq!(client.state()["spaces"][0]["status"], "online");
+        }
+    }
+    assert!(client.state()["spaces"].as_array().unwrap().is_empty());
+    client.node.shutdown().await;
+    for peer in std::mem::take(&mut *server.peers.lock().unwrap()) {
+        peer.close();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn autoyou_server_encrypted_otp_sctp_chat_proxy_and_bidirectional_files() {
     let (client_dir, files_dir) = (test_root("srv-client"), test_root("srv-files"));

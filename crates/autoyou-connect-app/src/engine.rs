@@ -8,6 +8,7 @@
 
 mod agents;
 mod preview;
+mod recovery;
 use crate::files::{
     OutgoingSpec, TransferItem, TransferStore, infer_mime_and_kind, is_file_stream, new_transfer_id, receive_stream,
     sanitize_filename, send_stream, sha256_file,
@@ -246,7 +247,7 @@ pub struct Engine {
     pending_calls: Mutex<crate::call_cache::Cache>,
     presence: Mutex<HashMap<String, Vec<Value>>>,
     statuses: Mutex<HashMap<String, HostStatus>>,
-    joining: Mutex<HashSet<String>>,
+    joining: Mutex<recovery::Pending>,
     message_id: AtomicU64,
     /// Listening ports the engine owns (excluded from app detection).
     pub own_ports: Mutex<Vec<u16>>,
@@ -306,7 +307,7 @@ impl Engine {
             pending_calls: Mutex::new(crate::call_cache::Cache::default()),
             presence: Mutex::new(HashMap::new()),
             statuses: Mutex::new(HashMap::new()),
-            joining: Mutex::new(HashSet::new()),
+            joining: Mutex::new(HashMap::new()),
             message_id: AtomicU64::new(1),
             own_ports: Mutex::new(Vec::new()),
             dashboard_url: Mutex::new(None),
@@ -411,6 +412,9 @@ impl Engine {
             });
         }
         if !updated.joins_outgoing() {
+            for (_, stop) in lock(&self.joining).drain() {
+                stop.notify_one();
+            }
             let client_ids: Vec<u64> =
                 lock(&self.sessions).iter().filter(|(_, live)| live.role == SessionRole::Client).map(|(id, _)| *id).collect();
             for id in client_ids {
@@ -795,24 +799,28 @@ impl Engine {
                     if let Some(receiver) = self.desktop.get() {
                         receiver.closed(id);
                     }
-                    lock(&self.sessions).remove(&id);
+                    let removed = lock(&self.sessions).remove(&id).is_some();
                     lock(&self.pending_calls).remove(&id);
                     if self.session_for(&remote).is_none() {
                         self.pap_connection_closed(&remote);
                     }
                     if role == SessionRole::Client {
-                        lock(&self.presence).remove(&remote);
-                        let revoked = reason.contains("revoked");
-                        let mut statuses = lock(&self.statuses);
-                        statuses.insert(
-                            remote.clone(),
-                            HostStatus {
-                                status: if revoked { "needs_invite" } else { "offline" },
-                                attempt: 0,
-                                next_at: Instant::now() + Duration::from_secs(2),
-                                error: revoked.then(|| "The other device removed this one. Ask for a new invite.".to_string()),
-                            },
-                        );
+                        // A late close must not undo a pause, forget or replacement.
+                        let _pending = lock(&self.joining);
+                        if removed && !self.joined(&remote) && !self.settings().paused_hosts.contains(&remote) {
+                            lock(&self.presence).remove(&remote);
+                            let revoked = reason.contains("revoked");
+                            lock(&self.statuses).insert(
+                                remote.clone(),
+                                HostStatus {
+                                    status: if revoked { "needs_invite" } else { "offline" },
+                                    attempt: 0,
+                                    next_at: Instant::now() + Duration::from_secs(2),
+                                    error: revoked
+                                        .then(|| "The other device removed this one. Ask for a new invite.".to_string()),
+                                },
+                            );
+                        }
                     } else {
                         self.broadcast_presence();
                     }
@@ -1832,27 +1840,34 @@ impl Engine {
             let code = credentials.totp.as_deref().unwrap_or_default();
             return self.join_autoyou_server(link, pw, code).await;
         }
-        let host = ConnectTicket::decode(link).ok().and_then(|t| t.endpoint_id().ok());
-        if let Some(host) = &host {
-            if self.session_for(host).is_some_and(|(_, p)| p.role() == SessionRole::Client) {
+        let host = if link.trim().starts_with('{') {
+            autoyou_connect::wire::grant::PairingAnswer::from_json(link.trim(), &self.node.endpoint_id(), now_ms())
+                .map_err(ConnectError::from)?
+                .endpoint_id
+        } else {
+            ConnectTicket::decode(link.trim()).and_then(|t| t.endpoint_id()).map_err(ConnectError::from)?
+        };
+        let attempt = {
+            let mut pending = lock(&self.joining);
+            if self.joined(&host) {
                 return Ok(json!({"conversation": host, "already": true}));
             }
-            lock(&self.joining).insert(host.clone());
-        }
-        let result = self.node.join_quic(link, credentials).await;
-        if let Some(host) = &host {
-            lock(&self.joining).remove(host);
-        }
-        let peer = result?;
-        let remote = peer.remote_id().to_string();
-        let _ = self.update_settings(|s| {
-            s.paused_hosts.remove(&remote);
-        });
-        let session = self.add(peer);
-        Ok(json!({"conversation": remote, "session": session}))
+            self.reserve(&mut pending, &host)?
+        };
+        attempt.run(self.node.join_quic(link, credentials), false).await
     }
 
     pub async fn join_autoyou_server(self: &Arc<Self>, raw: &str, password: &str, code: &str) -> Result<Value, ApiError> {
+        self.connect_server(raw, password, code, None).await
+    }
+
+    async fn connect_server(
+        self: &Arc<Self>,
+        raw: &str,
+        password: &str,
+        code: &str,
+        attempt: Option<&recovery::Attempt>,
+    ) -> Result<Value, ApiError> {
         let (server_url, otp) = resolve_server_credentials(raw, password, code)?;
         let session_num = self.next_id.fetch_add(1, Ordering::Relaxed);
         let ice = self.settings().ice_servers;
@@ -1945,7 +1960,7 @@ impl Engine {
             on_peer_control: None,
         });
 
-        let pending = PendingServerSession::connect(
+        let connect = PendingServerSession::connect(
             &server_url,
             &otp,
             password,
@@ -1955,24 +1970,40 @@ impl Engine {
             &self.state_dir,
             self.transfers.clone(),
             callbacks,
-        )
-        .await?;
+        );
+        let pending = match attempt {
+            Some(attempt) => tokio::select! {
+                biased;
+                _ = attempt.stop.notified() => return Err(recovery::cancelled()),
+                result = connect => result?,
+            },
+            None => connect.await?,
+        };
         let srv = &pending.session;
-
         let conv_id = srv.id.clone();
-        *lock(&server_id_cell) = conv_id.clone();
-        if let Some(prev) = lock(&self.live_servers).remove(&conv_id) {
-            prev.server.close("replaced by new session");
+        if attempt.is_some_and(|attempt| attempt.host != conv_id) {
+            srv.close("different computer");
+            return Err(ApiError::new("needs_invite", "A different computer answered. Check its address before pairing again."));
         }
-        // Automatically spin up the HTTP-via-SCTP web proxy so it's ready with 1 click!
-        let (proxy_url, proxy_tok) =
+        let (proxy_url, proxy_token) =
             srv.ensure_web_proxy(&self.own_ports).await.map(|(u, t)| (Some(u), Some(t))).unwrap_or((None, None));
-        lock(&self.live_servers)
-            .insert(conv_id.clone(), LiveServer { session_num, server: srv.clone(), proxy_url, proxy_token: proxy_tok });
-        lock(&self.statuses).remove(&conv_id);
-        let srv = pending.start();
-        self.bind_pap_to_server(&srv).await;
         {
+            let joining = lock(&self.joining);
+            if !self.settings().joins_outgoing() || attempt.is_some_and(|attempt| !attempt.current(&joining)) {
+                srv.close("connection cancelled");
+                return Err(recovery::cancelled());
+            }
+            if let Err(error) = self.resume_host(&conv_id) {
+                srv.close("could not resume");
+                return Err(error);
+            }
+            *lock(&server_id_cell) = conv_id.clone();
+            let live = LiveServer { session_num, server: srv.clone(), proxy_url, proxy_token };
+            let previous = lock(&self.live_servers).insert(conv_id.clone(), live);
+            if let Some(prev) = previous {
+                prev.server.close("replaced by new session");
+            }
+            lock(&self.statuses).remove(&conv_id);
             let mut map = lock(&self.servers);
             let now = now_ms();
             let paired_at = map.get(&conv_id).map(|s| s.paired_at_ms).unwrap_or(now);
@@ -1989,9 +2020,8 @@ impl Engine {
             );
             save_servers(&self.state_dir.join("servers.json"), &map);
         }
-        let _ = self.update_settings(|s| {
-            s.paused_hosts.remove(&conv_id);
-        });
+        let srv = pending.start();
+        self.bind_pap_to_server(&srv).await;
         self.emit(json!({"type": "session", "session": session_num, "role": "client", "remote": conv_id}));
         self.emit(json!({"type": "state"}));
         Ok(json!({
@@ -2319,6 +2349,7 @@ impl Engine {
             return Err(ApiError::invalid(NEEDS_JOIN_ROLE));
         }
         if host.starts_with("server:") {
+            let attempt = self.reserve(&mut lock(&self.joining), host)?;
             let saved = lock(&self.servers).get(host).cloned().ok_or_else(|| {
                 ApiError::invalid("That device is no longer on your list. Connect to it again with a new invite.")
             })?;
@@ -2334,38 +2365,24 @@ impl Engine {
                 };
                 return Err(ApiError::new("code_required", message));
             }
-            return self.join_autoyou_server(&saved.url, pw, code).await;
+            return self.connect_server(&saved.url, pw, code, Some(&attempt)).await;
         }
-        lock(&self.joining).insert(host.to_string());
-        lock(&self.statuses).entry(host.to_string()).and_modify(|s| s.status = "connecting").or_insert(HostStatus {
-            status: "connecting",
-            attempt: 0,
-            next_at: Instant::now(),
-            error: None,
-        });
-        let result = self.node.reconnect(host, credentials).await;
-        lock(&self.joining).remove(host);
-        match result {
-            Ok(peer) => {
-                let _ = self.update_settings(|s| {
-                    s.paused_hosts.remove(host);
-                });
-                let session = self.add(peer);
-                Ok(json!({"conversation": host, "session": session}))
+        let attempt = {
+            let mut pending = lock(&self.joining);
+            if self.joined(host) {
+                return Ok(json!({"conversation": host, "already": true}));
             }
-            Err(error) => {
-                let error: ApiError = error.into();
-                self.mark_failure(host, &error);
-                Err(error)
-            }
-        }
+            self.reserve(&mut pending, host)?
+        };
+        attempt.run(self.node.reconnect(host, credentials), true).await
     }
 
     fn mark_failure(&self, host: &str, error: &ApiError) {
         let mut statuses = lock(&self.statuses);
-        let attempt = statuses.get(host).map(|s| s.attempt + 1).unwrap_or(1);
+        let attempt = statuses.get(host).map(|s| s.attempt.saturating_add(1)).unwrap_or(1);
         let status = match error.code {
-            "needs_invite" => "needs_invite",
+            "rate_limited" if statuses.get(host).is_some_and(|s| s.status == "needs_password") => "needs_password",
+            "needs_invite" | "expired" | "denied" | "invalid" => "needs_invite",
             "password_required" | "code_required" => "needs_password",
             _ => "offline",
         };
@@ -2376,35 +2393,6 @@ impl Engine {
         );
         drop(statuses);
         self.emit(json!({"type": "state"}));
-    }
-
-    /// Reconnect joined hosts that are offline, with backoff.
-    fn reconnect_due(self: &Arc<Self>) {
-        let settings = self.settings();
-        if !settings.joins_outgoing() {
-            return;
-        }
-        let paused = settings.paused_hosts;
-        let now = Instant::now();
-        for (host, _) in self.node.client().hosts() {
-            if paused.contains(&host)
-                || lock(&self.joining).contains(&host)
-                || self.session_for(&host).is_some_and(|(_, p)| p.role() == SessionRole::Client)
-            {
-                continue;
-            }
-            let due = match lock(&self.statuses).get(&host) {
-                Some(status) => matches!(status.status, "offline") && status.next_at <= now,
-                None => true,
-            };
-            if !due {
-                continue;
-            }
-            let engine = self.clone();
-            tokio::spawn(async move {
-                let _ = engine.reconnect(&host, &Credentials::none()).await;
-            });
-        }
     }
 
     /// Old readers can finish after a replacement session has been installed.
@@ -2419,6 +2407,13 @@ impl Engine {
 
     /// Disconnect from a joined host and stop reconnecting until asked.
     pub fn pause(&self, host: &str) -> Result<(), ApiError> {
+        self.pause_locked(host, &mut lock(&self.joining))
+    }
+
+    fn pause_locked(&self, host: &str, pending: &mut recovery::Pending) -> Result<(), ApiError> {
+        if let Some(stop) = pending.remove(host) {
+            stop.notify_one();
+        }
         self.update_settings(|s| {
             s.paused_hosts.insert(host.to_string());
         })?;
@@ -2442,6 +2437,7 @@ impl Engine {
                 live.peer.close("disconnected by the user");
             }
         }
+        lock(&self.presence).remove(host);
         lock(&self.statuses)
             .insert(host.to_string(), HostStatus { status: "paused", attempt: 0, next_at: Instant::now(), error: None });
         self.emit(json!({"type": "state"}));
@@ -2450,8 +2446,9 @@ impl Engine {
 
     /// Leave a host entirely: disconnect and forget the pairing.
     pub fn leave(&self, host: &str) -> Result<(), ApiError> {
+        let mut pending = lock(&self.joining);
         self.library.remove_access(Some(host))?;
-        self.pause(host)?;
+        self.pause_locked(host, &mut pending)?;
         if host.starts_with("server:") {
             let mut map = lock(&self.servers);
             map.remove(host);
@@ -2501,6 +2498,9 @@ impl Engine {
         let node = &self.node;
         let host = node.host().snapshot();
         let members = if host.space { self.my_members() } else { Vec::new() };
+        // Take this snapshot first. Installing a connection takes the pending
+        // lock before the session and status locks.
+        let joining: HashSet<_> = lock(&self.joining).keys().cloned().collect();
         let sessions = lock(&self.sessions);
         let live_for = |remote: &str, role: SessionRole| {
             sessions.iter().rev().find(|(_, live)| live.remote == remote && live.role == role).map(|(id, live)| (*id, live))
@@ -2544,12 +2544,16 @@ impl Engine {
                 }
                 let status = if live.is_some() {
                     "online"
-                } else if paused.contains(&id) || !settings.joins_outgoing() {
-                    "paused"
-                } else if lock(&self.joining).contains(&id) {
+                } else if joining.contains(&id) {
                     "connecting"
+                } else if !settings.joins_outgoing() {
+                    "paused"
                 } else {
-                    statuses.get(&id).map(|s| s.status).unwrap_or("connecting")
+                    match statuses.get(&id).map(|s| s.status) {
+                        Some(reason @ ("needs_password" | "needs_invite")) => reason,
+                        _ if paused.contains(&id) => "paused",
+                        status => status.unwrap_or("connecting"),
+                    }
                 };
                 json!({
                     "id": id, "short_id": short_id(&id), "name": known.name,
@@ -2589,6 +2593,8 @@ impl Engine {
             }
             let status = if live.is_some() {
                 "online"
+            } else if joining.contains(id) {
+                "connecting"
             } else if paused.contains(id) {
                 "paused"
             } else {

@@ -135,6 +135,13 @@ fn native_generation_floor(known: Option<&KnownHost>, grant: &ClientGrant, admit
     }
 }
 
+/// The exact saved association at the start of an exchange. A late reply
+/// must not recreate a forgotten host or replace a newer approval.
+struct HostSnapshot<'a> {
+    id: &'a str,
+    known: Option<KnownHost>,
+}
+
 /// The client's memory of paired hosts.
 pub struct ClientRegistry {
     dir: StateDir,
@@ -169,6 +176,10 @@ impl ClientRegistry {
         })
     }
 
+    fn snapshot<'a>(&self, id: &'a str) -> HostSnapshot<'a> {
+        HostSnapshot { id, known: lock(&self.state).hosts.get(id).cloned() }
+    }
+
     pub fn hosts(&self) -> Vec<(String, KnownHost)> {
         lock(&self.state).hosts.iter().map(|(id, host)| (id.clone(), host.clone())).collect()
     }
@@ -194,16 +205,18 @@ impl ClientRegistry {
             return Err(ConnectError::Denied("this ticket has expired".into()));
         }
         let host_id = ticket.endpoint_id()?;
+        let target = self.snapshot(&host_id);
         let link = connector.connect(&ticket.endpoint, PAIR_ALPN).await?;
         self.check_remote(&*link, &host_id)?;
         let secret = ticket.secret_bytes()?;
-        self.pair_on(link, &host_id, &ticket.endpoint, &secret, credentials, None).await
+        self.pair_on(link, &target, &ticket.endpoint, &secret, credentials, None).await
     }
 
     /// Redeem an AutoYou-Server pairing answer (issued after the server's
     /// own password + authenticator verification).
     pub async fn join_answer(&self, connector: &dyn LinkConnector, answer_json: &str) -> Result<JoinOutcome, ConnectError> {
         let answer = PairingAnswer::from_json(answer_json, &self.local_text, now_ms())?;
+        let target = self.snapshot(&answer.endpoint_id);
         let approval = ServerApproval { grant: &answer.grant, capabilities: Some(&answer.capabilities) };
         let lifetime = (answer.redemption_expires_in_seconds * 1000).min(answer.grant.expires_at_ms.saturating_sub(now_ms()));
         let deadline = tokio::time::Instant::now() + Duration::from_millis(lifetime);
@@ -215,7 +228,7 @@ impl ClientRegistry {
         let secret = Zeroizing::new(answer.secret()?);
         match tokio::time::timeout_at(
             deadline,
-            self.pair_on(link.clone(), &answer.endpoint_id, &answer.ticket, &secret, &Credentials::none(), Some(&answer)),
+            self.pair_on(link.clone(), &target, &answer.ticket, &secret, &Credentials::none(), Some(&answer)),
         )
         .await
         {
@@ -230,7 +243,7 @@ impl ClientRegistry {
     async fn pair_on(
         &self,
         link: SharedLink,
-        host_id: &str,
+        target: &HostSnapshot<'_>,
         route: &str,
         secret: &[u8; 32],
         credentials: &Credentials,
@@ -242,11 +255,11 @@ impl ClientRegistry {
             enroll::send(&*link, &Record::Enrollment(Message::redeem(secret)), &mut exchange).await?;
             match self.handshake(&*link, credentials, 0, true, approval, &mut exchange).await? {
                 Step::Session(admitted) => {
-                    let summary = self.remember(host_id, route, &admitted.challenge, Some(admitted.generation), approval)?;
+                    let summary = self.remember(target, route, &admitted.challenge, Some(admitted.generation), approval)?;
                     Ok(JoinOutcome::Session(self.start(link.clone(), admitted, &summary)?, summary))
                 }
                 Step::PairedOnly(challenge) => {
-                    let summary = self.remember(host_id, route, &challenge, None, approval)?;
+                    let summary = self.remember(target, route, &challenge, None, approval)?;
                     link.close(0, "paired");
                     Ok(JoinOutcome::Paired(summary))
                 }
@@ -266,8 +279,9 @@ impl ClientRegistry {
         host_id: &str,
         credentials: &Credentials,
     ) -> Result<(Session, HostSummary), ConnectError> {
-        let known = lock(&self.state).hosts.get(host_id).cloned().ok_or(ConnectError::NeedsPairing)?;
-        let approval = server_approval(&known);
+        let target = self.snapshot(host_id);
+        let known = target.known.as_ref().ok_or(ConnectError::NeedsPairing)?;
+        let approval = server_approval(known);
         if let Some(approval) = approval {
             approval.grant.validate(now_ms())?;
             if approval.grant.endpoint_id != host_id {
@@ -281,7 +295,7 @@ impl ClientRegistry {
             match self.handshake(&*link, credentials, known.generation_floor, false, approval, &mut exchange).await? {
                 Step::Session(admitted) => {
                     let summary =
-                        self.remember(host_id, &known.endpoint_ticket, &admitted.challenge, Some(admitted.generation), approval)?;
+                        self.remember(&target, &known.endpoint_ticket, &admitted.challenge, Some(admitted.generation), approval)?;
                     Ok((self.start(link.clone(), admitted, &summary)?, summary))
                 }
                 Step::PairedOnly(_) => Err(ConnectError::Denied("unexpected pairing on a session link".into())),
@@ -305,14 +319,15 @@ impl ClientRegistry {
     ) -> Result<(Session, HostSummary), ConnectError> {
         let host_id = endpoint_string(&link.info().remote_id)?;
         self.check_remote(&*link, &host_id)?;
+        let target = self.snapshot(&host_id);
         if let Some(secret) = secret {
-            match self.pair_on(link, &host_id, route, &secret, credentials, None).await? {
+            match self.pair_on(link, &target, route, &secret, credentials, None).await? {
                 JoinOutcome::Session(session, summary) => Ok((session, summary)),
                 JoinOutcome::Paired(_) => Err(ConnectError::Denied("host closed the pairing link".into())),
             }
         } else {
-            let known = lock(&self.state).hosts.get(&host_id).cloned().ok_or(ConnectError::NeedsPairing)?;
-            let approval = server_approval(&known);
+            let known = target.known.as_ref().ok_or(ConnectError::NeedsPairing)?;
+            let approval = server_approval(known);
             if let Some(approval) = approval {
                 approval.grant.validate(now_ms())?;
                 if approval.grant.endpoint_id != host_id {
@@ -323,7 +338,7 @@ impl ClientRegistry {
                 let mut exchange = enroll::Exchange::new();
                 match self.handshake(&*link, credentials, known.generation_floor, false, approval, &mut exchange).await? {
                     Step::Session(admitted) => {
-                        let summary = self.remember(&host_id, route, &admitted.challenge, Some(admitted.generation), approval)?;
+                        let summary = self.remember(&target, route, &admitted.challenge, Some(admitted.generation), approval)?;
                         Ok((self.start(link.clone(), admitted, &summary)?, summary))
                     }
                     Step::PairedOnly(_) => Err(ConnectError::Denied("unexpected pairing".into())),
@@ -404,6 +419,10 @@ impl ClientRegistry {
                 Record::Auth(AuthMessage::AuthResult { ok: false, retry_after_ms, .. }) => {
                     return Err(match retry_after_ms {
                         Some(ms) => ConnectError::RateLimited(ms),
+                        // A saved device may be asked to verify each connection.
+                        // Rejection after that prompt ends this attempt, but does
+                        // not by itself mean the device has been forgotten.
+                        None if !pairing && expected_server_proof.is_some() => ConnectError::PasswordRequired,
                         None if !pairing => ConnectError::NeedsPairing,
                         None => ConnectError::Denied("the host rejected the ticket or credentials".into()),
                     });
@@ -502,12 +521,13 @@ impl ClientRegistry {
 
     fn remember(
         &self,
-        host_id: &str,
+        target: &HostSnapshot<'_>,
         route: &str,
         challenge: &Challenge,
         admitted: Option<u64>,
         approval: Option<ServerApproval<'_>>,
     ) -> Result<HostSummary, ConnectError> {
+        let host_id = target.id;
         let text = |key: &str| challenge.capabilities.get(key).and_then(Value::as_str).map(str::to_string);
         let services: Vec<String> = challenge
             .capabilities
@@ -537,6 +557,14 @@ impl ClientRegistry {
             .filter(|fresh| autoyou_connect_wire::identity::ticket_endpoint(fresh).ok() == endpoint_bytes(host_id).ok())
             .unwrap_or_else(|| route.to_string());
         let mut state = lock(&self.state);
+        let current = state.hosts.get(host_id);
+        if current != target.known.as_ref() {
+            return Err(if current.is_some() {
+                ConnectError::Denied("a newer connection superseded this admission".into())
+            } else {
+                ConnectError::NeedsPairing
+            });
+        }
         let generation = if approval.is_some() {
             let generation = native_generation_floor(state.hosts.get(host_id), &grant, admitted)?;
             if admitted.is_some() {

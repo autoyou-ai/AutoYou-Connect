@@ -135,6 +135,55 @@ async fn a_hosted_space_chats_together_and_stays_connected() {
     }
 }
 
+#[tokio::test]
+async fn stopping_an_in_flight_reconnect_keeps_other_choices_intact() {
+    let (host_dir, guest_dir) = (root("stop-host"), root("stop-guest"));
+    let host = engine(&host_dir, "Synthetic Host").await;
+    let guest = engine(&guest_dir, "Synthetic Guest").await;
+    let id = host.node.endpoint_id();
+    let credentials = Credentials::none();
+    guest.join(&host.node.ticket(None).unwrap(), &credentials).await.unwrap();
+
+    for action in ["pause", "role", "leave"] {
+        guest.pause(&id).unwrap();
+        let retry = guest.reconnect(&id, &credentials);
+        tokio::pin!(retry);
+        tokio::select! {
+            biased;
+            _ = &mut retry => panic!("the host has not answered yet"),
+            _ = std::future::ready(()) => {}
+        }
+        assert_eq!(guest.reconnect(&id, &credentials).await.unwrap_err().code, "connecting");
+        match action {
+            "pause" => guest.pause(&id).unwrap(),
+            "role" => {
+                guest.set_role("host").unwrap();
+            }
+            _ => guest.leave(&id).unwrap(),
+        }
+        let error = tokio::time::timeout(Duration::from_secs(1), &mut retry).await.unwrap().unwrap_err();
+        assert_eq!(error.code, "cancelled");
+        assert!(guest.session_for(&id).is_none());
+        if action == "leave" {
+            assert_eq!(space_status(&guest, &id), "missing");
+            assert!(guest.node.client().hosts().is_empty());
+        } else {
+            assert_eq!(space_status(&guest, &id), "paused");
+            if action == "role" {
+                guest.set_role("both").unwrap();
+            }
+            guest.reconnect(&id, &credentials).await.unwrap();
+            assert_eq!(space_status(&guest, &id), "online");
+        }
+    }
+    for engine in [host, guest] {
+        engine.node.shutdown().await;
+    }
+    for dir in [host_dir, guest_dir] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn password_errors_have_codes_the_ui_can_act_on() {
     let (host_dir, guest_dir) = (root("pw-host"), root("pw-guest"));
@@ -149,6 +198,21 @@ async fn password_errors_have_codes_the_ui_can_act_on() {
     let wrong = dispatch(&guest, "join", &json!({"link": link, "password": "synthetic wrong password"})).await.unwrap_err();
     assert_eq!(wrong.code, "denied");
     dispatch(&guest, "join", &json!({"link": link, "password": "synthetic space password"})).await.unwrap();
+    // A manual resume after Disconnect may need a password. Keep automatic
+    // attempts off during the prompt, including after an incorrect entry.
+    let id = host.node.endpoint_id();
+    dispatch(&host, "security", &json!({"mode":"password","password":"synthetic space password","every_session":true}))
+        .await
+        .unwrap();
+    guest.pause(&id).unwrap();
+    assert_eq!(guest.reconnect(&id, &Credentials::none()).await.unwrap_err().code, "password_required");
+    assert_eq!(space_status(&guest, &id), "needs_password");
+    let rejected = guest.reconnect(&id, &Credentials::password("synthetic incorrect")).await.unwrap_err();
+    assert_eq!(rejected.code, "password_required");
+    assert_eq!(space_status(&guest, &id), "needs_password");
+    assert!(guest.settings().paused_hosts.contains(&id));
+    guest.reconnect(&id, &Credentials::password("synthetic space password")).await.unwrap();
+    assert_eq!(space_status(&guest, &id), "online");
     let short = dispatch(&host, "security", &json!({"mode": "password", "password": "short"})).await.unwrap_err();
     assert_eq!(short.code, "invalid");
 
