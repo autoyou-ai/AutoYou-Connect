@@ -165,7 +165,8 @@ impl LinkConnector for HybridConnector {
         }
         if let Some(q) = &self.quic_hint {
             if self.prefer_quic {
-                if let Ok(link) = self.noq.connect(q, protocol).await {
+                // Leave the relay path time to connect when direct UDP is unavailable.
+                if let Ok(Ok(link)) = tokio::time::timeout(Duration::from_secs(4), self.noq.connect(q, protocol)).await {
                     return Ok(link);
                 }
                 return self.iroh.connect(trimmed, protocol).await;

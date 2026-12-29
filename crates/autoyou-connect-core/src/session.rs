@@ -239,6 +239,9 @@ impl Session {
     }
 
     pub async fn call(&self, event: &CallEvent) -> Result<(), ConnectError> {
+        if !event.is_valid() {
+            return Err(ConnectError::Invalid("Invalid call control message".into()));
+        }
         self.inner.send_envelope(&event.to_envelope()).await
     }
 

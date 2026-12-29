@@ -241,7 +241,7 @@ async fn signed_ticket_pairs_over_the_link_with_pin_limit_and_anti_replay() {
     let ticket = inv["ticket"].as_str().unwrap().to_string();
     let deep_link = inv["deep_link"].as_str().unwrap().to_string();
     assert!(ticket.starts_with("aypap1."));
-    assert!(deep_link.starts_with("autoyou-connect://pap#t=aypap1."));
+    assert!(deep_link.starts_with("ay://a#1.a."));
     assert!(inv["qr"].as_str().unwrap().contains("<svg"));
     assert_eq!(inv["allowed_agents"], json!(["page_agent"]));
 

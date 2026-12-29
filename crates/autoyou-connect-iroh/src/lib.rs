@@ -22,7 +22,8 @@
 use async_trait::async_trait;
 use autoyou_connect_core::{Delivery, Link, LinkAcceptor, LinkConnector, LinkError, LinkInfo, SharedLink};
 use autoyou_connect_wire::{
-    EXPORTER_CONTEXT, EXPORTER_LABEL, Frame, FrameHeader, HEADER_BYTES, Lane, MEDIA_EXPIRED_CODE, PAIR_ALPN, SESSION_ALPN,
+    EXPORTER_CONTEXT, EXPORTER_LABEL, Frame, FrameHeader, HEADER_BYTES, Lane, MEDIA_EXPIRED_CODE, PAIR_ALPN, ROOM_PAIR_ALPN,
+    ROOM_SESSION_ALPN, SESSION_ALPN,
 };
 use iroh::endpoint::{Connection, PortmapperConfig, QuicTransportConfig, ReadError, ReadExactError, RecvStream, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
@@ -31,6 +32,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, watch};
+
+#[cfg(test)]
+mod inbound_tests;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -357,7 +361,7 @@ pub struct IrohLink {
 impl IrohLink {
     fn new(connection: Connection, local_id: [u8; 32], initiator: bool) -> Result<Self, LinkError> {
         let protocol = connection.alpn().to_vec();
-        if protocol != PAIR_ALPN && protocol != SESSION_ALPN {
+        if ![PAIR_ALPN, SESSION_ALPN, ROOM_PAIR_ALPN, ROOM_SESSION_ALPN].contains(&protocol.as_slice()) {
             connection.close(VarInt::from_u32(1), b"unsupported protocol");
             return Err(LinkError::Connect("unsupported protocol".into()));
         }

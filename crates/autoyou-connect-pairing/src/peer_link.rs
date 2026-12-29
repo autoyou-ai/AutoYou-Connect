@@ -287,6 +287,8 @@ pub fn inspect_peer_link_input(raw: &str) -> Option<InspectedPeerLink> {
     if trimmed.is_empty() || trimmed.len() > PEER_MAX_SIGNALING_BYTES * 2 {
         return None;
     }
+    let ay = if trimmed.starts_with("ay://") { Some(autoyou_connect_wire::ay::parse(trimmed, "l").ok()?) } else { None };
+    let trimmed = ay.as_ref().map_or(trimmed, |t| t.payload.as_str());
     if let Some((prefix, fragment)) = trimmed.split_once('#')
         && is_transfer_url_prefix(prefix)
     {
@@ -307,16 +309,25 @@ pub fn inspect_peer_link_input(raw: &str) -> Option<InspectedPeerLink> {
     Some(InspectedPeerLink { command, invitation_id, raw_message: clean })
 }
 
-/// Wrap a valid `/peerpair` or `/peerpair_answer` v3 message as a clickable universal link
-/// (`https://www.autoyou.me/peer-link/#message=...`) matching iOS/Android `PeerTransferLink.shareURL(for:)`.
+/// Wrap a valid `/peerpair` or `/peerpair_answer` v3 message as an AY/1 invitation
+/// matching iOS/Android `PeerTransferLink.shareURL(for:)`.
 pub fn build_peer_transfer_share_url(message: &str) -> Option<String> {
     let trimmed = message.trim();
     if trimmed.len() > PEER_TRANSFER_LINK_MAX_BYTES {
         return None;
     }
     validate_wire_shape(trimmed)?;
-    let encoded = URL_SAFE_NO_PAD.encode(trimmed.as_bytes());
-    Some(format!("https://www.autoyou.me/peer-link/#message={encoded}"))
+    autoyou_connect_wire::ay::issue("l", "peer", trimmed, None, [None; 4], None).ok()
+}
+
+/// Opt-in browser fallback for recipients who have no app installed.
+pub fn build_clickable_peer_transfer_url(message: &str) -> Option<String> {
+    let trimmed = message.trim();
+    if trimmed.len() > PEER_TRANSFER_LINK_MAX_BYTES {
+        return None;
+    }
+    validate_wire_shape(trimmed)?;
+    Some(format!("https://www.autoyou.me/peer-link/#message={}", URL_SAFE_NO_PAD.encode(trimmed.as_bytes())))
 }
 
 // ===========================================================================
@@ -1205,7 +1216,8 @@ mod tests {
         let wire = PeerPairCodec::build_offer_text(&offer, &key).expect("build offer");
         assert!(wire.starts_with("/peerpair\nv3."));
         let share_url = build_peer_transfer_share_url(&wire).expect("share url");
-        assert!(share_url.starts_with("https://www.autoyou.me/peer-link/#message="));
+        assert!(share_url.starts_with("ay://l#1.l."));
+        assert_eq!(inspect_peer_link_input(&build_clickable_peer_transfer_url(&wire).unwrap()).unwrap().raw_message, wire);
 
         let inspected = inspect_peer_link_input(&share_url).expect("inspect url");
         assert_eq!(inspected.command, COMMAND_OFFER);

@@ -288,6 +288,22 @@ async fn bidirectional_file_and_media_transfers_space_fanout_range_and_roles() {
     );
     assert_eq!(&range_body[..], &video_bytes[1000..=2047]);
 
+    let saved_folder = ben_dir.join("Saved Media");
+    tokio::fs::create_dir_all(&saved_folder).await.unwrap();
+    #[cfg(unix)]
+    let requested_folder = {
+        let alias = ben_dir.join("Downloads");
+        std::os::unix::fs::symlink(&saved_folder, &alias).unwrap();
+        alias
+    };
+    #[cfg(not(unix))]
+    let requested_folder = saved_folder.clone();
+    let exported = dispatch(&ben, "export-file", &json!({"id":ben_fid,"directory":requested_folder})).await.unwrap();
+    let exported = PathBuf::from(exported["path"].as_str().unwrap());
+    assert_eq!(exported.parent(), Some(saved_folder.canonicalize().unwrap().as_path()));
+    assert_eq!(exported.file_name().unwrap(), "demo_clip.mp4");
+    assert_eq!(tokio::fs::read(&exported).await.unwrap(), video_bytes);
+
     // 4. Reverse direction: Host (`Studio`) sends a voice note to `MY_SPACE` -> delivered to both Ana and Ben!
     let mut voice_bytes = vec![0u8; 192 * 1024];
     for (idx, b) in voice_bytes.iter_mut().enumerate() {

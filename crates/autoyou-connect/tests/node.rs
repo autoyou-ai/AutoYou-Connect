@@ -76,7 +76,7 @@ async fn two_nodes_share_an_app_chat_and_move_to_webrtc() {
         )
         .unwrap();
     let link = host.ticket(None).unwrap();
-    assert!(link.starts_with("autoyou-connect://connect#t=ayc1."), "{link}");
+    assert!(link.starts_with("ay://c#1.c."), "{link}");
 
     let peer = ConnectNode::start(options("Laptop", &peer_dir)).await.unwrap();
     let session = peer.join(&link, &Credentials::password("synthetic node password")).await.unwrap();

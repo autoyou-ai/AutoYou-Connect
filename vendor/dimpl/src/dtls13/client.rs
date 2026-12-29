@@ -711,7 +711,13 @@ impl State {
         };
 
         if let Some(profile) = ee.srtp_profiles().and_then(|profiles| profiles.first()) {
-            client.negotiated_srtp_profile = Some((*profile).into());
+            let selected: SrtpProfile = (*profile).into();
+            if ee.srtp_profiles().is_none_or(|profiles| profiles.len() != 1)
+                || !client.engine.config().srtp_profiles().contains(&selected)
+            {
+                return Err(Error::SecurityError(crate::SecurityError::InvalidSrtpSelection).into());
+            }
+            client.negotiated_srtp_profile = Some(selected);
         }
 
         client.engine.advance_peer_handshake_seq();
@@ -1272,7 +1278,7 @@ fn handshake_create_client_hello(
 
     // 5. use_srtp extension
     let srtp_start = ext_buf.len();
-    let use_srtp = UseSrtpExtension::default();
+    let use_srtp = UseSrtpExtension::with_profiles(engine.config().srtp_profiles());
     use_srtp.serialize(&mut ext_buf);
     let srtp_end = ext_buf.len();
     extensions.push(Extension {

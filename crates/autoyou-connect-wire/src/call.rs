@@ -63,6 +63,24 @@ pub enum CallEvent {
 }
 
 impl CallEvent {
+    pub fn is_valid(&self) -> bool {
+        !self.call_id().trim().is_empty()
+            && self.call_id().len() <= 128
+            && match self {
+                Self::MediaSignal { signal, sdp, candidate, .. } => match signal {
+                    SignalKind::Candidate => {
+                        sdp.as_ref().is_none_or(String::is_empty) && candidate.as_ref().is_none_or(valid_candidate)
+                    }
+                    SignalKind::Offer | SignalKind::Answer => {
+                        sdp.as_ref().is_some_and(|s| s.len() <= 256 * 1024 && !s.trim().is_empty())
+                            && candidate.as_ref().is_none_or(Value::is_null)
+                    }
+                },
+                Self::CallState { reason, .. } => reason.as_ref().is_none_or(|r| r.len() <= 512),
+                _ => true,
+            }
+    }
+
     pub fn call_id(&self) -> &str {
         match self {
             Self::CallState { call_id, .. }
@@ -84,15 +102,38 @@ impl CallEvent {
             return None;
         }
         let event: Self = serde_json::from_value(Value::Object(envelope.payload.clone())).ok()?;
-        let valid = !event.call_id().is_empty()
-            && event.call_id().len() <= 128
-            && match &event {
-                Self::MediaSignal { sdp, .. } => sdp.as_ref().is_none_or(|s| s.len() <= 256 * 1024),
-                Self::CallState { reason, .. } => reason.as_ref().is_none_or(|r| r.len() <= 512),
-                _ => true,
-            };
-        valid.then_some(event)
+        event.is_valid().then_some(event)
     }
+}
+
+fn valid_candidate(value: &Value) -> bool {
+    let Some(fields) = value.as_object() else { return value.is_null() };
+    if fields.get("candidate").and_then(Value::as_str).is_none_or(|v| v.len() > 4096) {
+        return false;
+    }
+    for name in ["sdpMid", "usernameFragment"] {
+        if fields.get(name).is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| s.len() > 256)) {
+            return false;
+        }
+    }
+    if fields.get("sdpMLineIndex").is_some_and(|v| !v.is_null() && v.as_u64().is_none_or(|n| n > 65535)) {
+        return false;
+    }
+    // Bound extensions too, without allocating a second copy of an untrusted value.
+    struct Budget(usize);
+    impl std::io::Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > self.0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "ICE candidate exceeds its bound"));
+            }
+            self.0 -= bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Budget(8192), value).is_ok()
 }
 
 #[cfg(test)]
@@ -113,5 +154,84 @@ mod tests {
         assert_eq!(CallEvent::from_envelope(&offer.to_envelope()), Some(offer));
         let other = Envelope::new(MessageType::VoiceCallControl, serde_json::json!({"event": "stop_tts"}));
         assert_eq!(CallEvent::from_envelope(&other), None);
+    }
+
+    #[test]
+    fn candidate_fields_and_extensions_have_finite_bounds() {
+        let candidate = |value| CallEvent::MediaSignal {
+            call_id: "synthetic-call".into(),
+            signal: SignalKind::Candidate,
+            sdp: None,
+            candidate: Some(value),
+        };
+        for value in [
+            serde_json::json!({"candidate":"","sdpMid":null,"sdpMLineIndex":null}),
+            serde_json::json!({"candidate":"candidate:synthetic","sdpMid":"0","sdpMLineIndex":0,"usernameFragment":"synthetic"}),
+            serde_json::json!({"candidate":"x".repeat(4096),"sdpMid":"a".repeat(256),"sdpMLineIndex":65535}),
+        ] {
+            assert!(candidate(value).is_valid());
+        }
+        for value in [
+            serde_json::json!("flat-candidate"),
+            serde_json::json!({"sdpMid":"0"}),
+            serde_json::json!({"candidate":"x".repeat(4097)}),
+            serde_json::json!({"candidate":"synthetic","sdpMLineIndex":-1}),
+            serde_json::json!({"candidate":"synthetic","sdpMLineIndex":65536}),
+            serde_json::json!({"candidate":"synthetic","sdpMLineIndex":"0"}),
+            serde_json::json!({"candidate":"synthetic","sdpMid":true}),
+            serde_json::json!({"candidate":"synthetic","usernameFragment":"x".repeat(257)}),
+            serde_json::json!({"candidate":"synthetic","extension":"x".repeat(8192)}),
+        ] {
+            let event = candidate(value);
+            assert!(!event.is_valid());
+            assert!(CallEvent::from_envelope(&event.to_envelope()).is_none());
+        }
+    }
+
+    #[test]
+    fn media_signal_budgets_cannot_be_bypassed_using_other_signal_fields() {
+        let mut event = CallEvent::MediaSignal {
+            call_id: "synthetic-call".into(),
+            signal: SignalKind::Candidate,
+            sdp: Some("x".repeat(256 * 1024)),
+            candidate: Some(serde_json::json!({"candidate":"synthetic"})),
+        };
+        assert!(!event.is_valid());
+        if let CallEvent::MediaSignal { signal, sdp, .. } = &mut event {
+            *signal = SignalKind::Offer;
+            *sdp = Some("synthetic-sdp".into());
+        }
+        assert!(!event.is_valid());
+        assert!(CallEvent::from_envelope(&event.to_envelope()).is_none());
+    }
+
+    #[test]
+    fn candidate_budget_counts_utf8_and_json_escapes_including_extensions() {
+        let mut value = serde_json::json!({"candidate":"synthetic","extension":"\n\"é"});
+        let padding = 8192 - serde_json::to_vec(&value).unwrap().len();
+        for extra in [0, 1] {
+            value["extension"] = Value::String(format!("\n\"é{}", "x".repeat(padding + extra)));
+            assert_eq!(serde_json::to_vec(&value).unwrap().len(), 8192 + extra);
+            let event = CallEvent::MediaSignal {
+                call_id: "synthetic-call".into(),
+                signal: SignalKind::Candidate,
+                sdp: None,
+                candidate: Some(value.clone()),
+            };
+            assert_eq!(event.is_valid(), extra == 0);
+            assert_eq!(CallEvent::from_envelope(&event.to_envelope()).is_some(), extra == 0);
+        }
+    }
+
+    #[test]
+    fn descriptions_require_bounded_nonempty_sdp_and_no_candidate() {
+        for signal in [SignalKind::Offer, SignalKind::Answer] {
+            let event = |sdp, candidate| CallEvent::MediaSignal { call_id: "synthetic-call".into(), signal, sdp, candidate };
+            for sdp in [None, Some(String::new()), Some(" \r\n".into()), Some("x".repeat(256 * 1024 + 1))] {
+                assert!(!event(sdp, None).is_valid());
+            }
+            assert!(event(Some("x".repeat(256 * 1024)), None).is_valid());
+            assert!(!event(Some("v=0".into()), Some(serde_json::json!({"candidate":"synthetic"}))).is_valid());
+        }
     }
 }

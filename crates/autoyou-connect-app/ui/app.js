@@ -7,7 +7,7 @@
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const hashParams = new URLSearchParams(location.hash.includes('token=') ? location.hash.slice(1) : '');
   let token = hashParams.get('token') || safeSession('get', 'ayc-token') || '';
-  const launch = { call: hashParams.get('call'), video: hashParams.get('video') === '1', answer: hashParams.get('answer') };
+  const launch = { call: hashParams.get('call'), video: hashParams.get('video') === '1', answer: hashParams.get('answer'), answerId: hashParams.get('call_id') };
   if (hashParams.get('token')) {
     safeSession('set', 'ayc-token', token);
     history.replaceState(null, '', location.pathname + '#/home');
@@ -327,7 +327,11 @@
   const loading = new Set();
   const MY_SPACE = 'space';
 
-  function signature(state) { return JSON.stringify(state, (key, value) => (['rtt_ms', 'transferred', 'speed_bps'].includes(key) ? undefined : value)); }
+  // A time that only moved is not a change. Opening Personal Agents contacts each server, which
+  // updates last_seen_ms; redrawing for that would contact the servers again, without end.
+  function signature(state) {
+    return JSON.stringify(state, (key, value) => (['rtt_ms', 'transferred', 'speed_bps'].includes(key) ? undefined : key === 'last_seen_ms' ? Boolean(value) : value));
+  }
 
   function userBusy() {
     const active = document.activeElement;
@@ -3837,7 +3841,7 @@
             avatar(info.organization_name || info.name || 'Device', info.host || info.host_fingerprint || info.invitation_id || 'server', { server: isSrv }),
             h('div', { class: 'body' },
               h('div', { class: 'title', style: 'font-weight:650', text: info.organization_name || info.name || 'Device ' + (info.short_id || '') }),
-              h('div', { class: 'meta subtle', text: [modeText, papNote, !isSrv && info.apps && info.apps.length ? 'Shares ' + info.apps.map((app) => (isInternet(app) ? 'internet access' : app)).join(', ') : null].filter(Boolean).join(' · ') }),
+              h('div', { class: 'meta subtle', text: [modeText, (info.host_fingerprint || info.host) ? "Host · " + (info.host_fingerprint || info.host).slice(0, 22) : null, papNote, !isSrv && info.apps && info.apps.length ? 'Shares ' + info.apps.map((app) => (isInternet(app) ? 'internet access' : app)).join(', ') : null].filter(Boolean).join(' · ') }),
               info.expired ? h('div', { class: 'error', text: 'This link has expired. Ask for a new one.' }) : null)));
           pwField.classList.toggle('hidden', !info.needs_password);
           codeField.classList.toggle('hidden', !info.needs_code);
@@ -3860,7 +3864,7 @@
         if (!link.value.trim()) { error.textContent = 'Paste an invite or a server address first.'; link.focus(); return; }
         try {
           const val = link.value.trim();
-          if (val.startsWith('aypap1.') || val.toLowerCase().startsWith('autoyou-connect://pap#t=') || val.toLowerCase().startsWith('autoyou://pap#t=')) {
+          if (val.startsWith('ay://a#') || val.startsWith('aypap1.') || val.toLowerCase().startsWith('autoyou-connect://pap#t=') || val.toLowerCase().startsWith('autoyou://pap#t=')) {
             const redeemed = await api('pap-redeem-ticket', { ticket: val, pin: pin.value, password: password.value, code: code.value });
             api2.close();
             await refresh(true);
@@ -3918,6 +3922,36 @@
 
   // ---------- Voice & Video Calls (with Live Voice Aura, Timer & Screen Share) ----------
   const calls = new Map();
+  const MAX_CALL_CANDIDATES = 64;
+  const MAX_BROWSER_CALLS = 64;
+  const finishedCalls = new Map();
+  function ownsCall(state, pc) {
+    return calls.get(state.session) === state && !state.ended && (pc === undefined || state.pc === pc);
+  }
+  function stopCallStream(stream) { stream?.getTracks().forEach((track) => track.stop()); }
+  function callKey(session, id) { return JSON.stringify([session, id]); }
+  function rememberFinishedCall(session, id) {
+    finishedCalls.set(callKey(session, id), Date.now() + 300000);
+    while (finishedCalls.size > 256) finishedCalls.delete(finishedCalls.keys().next().value);
+  }
+  function pruneCallInbox() {
+    const now = Date.now();
+    for (const [key, expiry] of finishedCalls) if (expiry <= now) finishedCalls.delete(key);
+    for (const [session, state] of calls) {
+      if (state.pendingOnly && state.expiresAt <= now) {
+        state.pendingCandidates.length = 0;
+        calls.delete(session);
+      }
+    }
+  }
+  function callCandidate(value) {
+    if (!value || typeof value !== 'object' || typeof value.candidate !== 'string' || value.candidate.length > 4096) return null;
+    if (value.sdpMid != null && (typeof value.sdpMid !== 'string' || value.sdpMid.length > 256)) return null;
+    if (value.sdpMLineIndex != null && (!Number.isInteger(value.sdpMLineIndex) || value.sdpMLineIndex < 0 || value.sdpMLineIndex > 65535)) return null;
+    if (value.usernameFragment != null && (typeof value.usernameFragment !== 'string' || value.usernameFragment.length > 256)) return null;
+    return { candidate: value.candidate, sdpMid: value.sdpMid ?? null, sdpMLineIndex: value.sdpMLineIndex ?? null,
+      ...(value.usernameFragment == null ? {} : { usernameFragment: value.usernameFragment }) };
+  }
   function iceServers() {
     if (S?.settings?.local_calls || S?.settings?.managed_calls || S?.settings?.custom_calls) return [];
     const urls = (S && S.settings.ice_servers) || [];
@@ -3933,25 +3967,42 @@
   }
   function sendCall(session, event) { return api('call', { session, event }); }
 
+  function newCallId() {
+    if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID().toLowerCase();
+    if (typeof globalThis.crypto?.getRandomValues !== 'function') throw new Error('Secure randomness is unavailable for this call.');
+    // LAN HTTP pages do not expose randomUUID, but still expose getRandomValues.
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+
   function attachRemotePlayback(el, state) {
     if (!state.remoteStream) return;
-    if (el.srcObject !== state.remoteStream) el.srcObject = state.remoteStream;
+    const stream = state.remoteStream;
+    if (el.srcObject !== stream) el.srcObject = stream;
     const p = el.play && el.play();
     if (p && typeof p.catch === 'function') {
       p.then(() => {
+        if (!ownsCall(state) || el.srcObject !== stream) return;
         if (state.audioBlocked) { state.audioBlocked = false; callPanel(state); }
       }).catch(() => {
+        if (!ownsCall(state) || el.srcObject !== stream) return;
         if (!state.audioBlocked) { state.audioBlocked = true; callPanel(state); }
       });
     }
   }
 
   function callPanel(state) {
+    if (!ownsCall(state)) return;
     let panel = document.getElementById('call');
     if (!panel) {
       panel = h('div', { class: 'call', id: 'call', role: 'dialog', 'aria-label': 'Call' });
       document.body.append(panel);
     }
+    panel.dataset.callSession = String(state.session);
+    panel.dataset.callId = state.id;
     const wantTag = state.video ? 'VIDEO' : 'AUDIO';
     if (!state.remoteEl || state.remoteEl.tagName !== wantTag) {
       state.remoteEl = state.video
@@ -3998,37 +4049,48 @@
       h('div', { class: 'call-stage' }, state.video ? [remote, local] : h('div', { class: 'voice' },
         h('div', { class: 'voice-halo', id: 'call-halo' }, avatar(state.name, state.key, { size: 'lg' })),
         h('p', { text: voiceDetail }), enableSound, remote)),
-      h('div', { class: 'call-controls' }, mute, camera, screenBtn, button('', { kind: 'danger solid', iconName: 'hangup', title: 'Hang up', onclick: () => hangup(state.session, true) })));
+      h('div', { class: 'call-controls' }, mute, camera, screenBtn, button('', { kind: 'danger solid', iconName: 'hangup', title: 'Hang up', onclick: () => hangup(state.session, true, state) })));
     if (state.remoteStream) attachRemotePlayback(remote, state);
   }
-  function closeCallPanel() { const panel = document.getElementById('call'); if (panel) panel.remove(); }
+  function closeCallPanel(state) {
+    const panel = document.getElementById('call');
+    if (!panel || (state && (panel.dataset.callSession !== String(state.session) || panel.dataset.callId !== state.id))) return;
+    panel.remove();
+  }
 
   async function toggleScreenShare(state) {
-    if (!state.pc) return;
+    const pc = state.pc;
+    if (!pc || !ownsCall(state, pc) || state.screenSharePending) return;
     if (state.displayStream) {
-      state.displayStream.getTracks().forEach((t) => t.stop());
+      stopCallStream(state.displayStream);
       state.displayStream = null;
       const camTrack = state.stream?.getVideoTracks()[0];
-      const sender = state.pc.getSenders().find((s2) => s2.track && s2.track.kind === 'video');
-      if (sender && camTrack) await sender.replaceTrack(camTrack);
-      callPanel(state);
+      const sender = pc.getSenders().find((s2) => s2.track && s2.track.kind === 'video');
+      try { if (sender) await sender.replaceTrack(camTrack || null); } catch { /* retired sender */ }
+      if (ownsCall(state, pc)) callPanel(state);
       return;
     }
+    state.screenSharePending = true;
+    let display = null;
     try {
-      const display = await navigator.mediaDevices.getDisplayMedia({ video: true });
-      if (calls.get(state.session) !== state || !state.pc) {
-        display.getTracks().forEach(track => track.stop());
-        return;
-      }
+      display = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      if (!ownsCall(state, pc)) return;
       const screenTrack = display.getVideoTracks()[0];
-      const sender = state.pc.getSenders().find((s2) => s2.track && s2.track.kind === 'video');
+      const sender = pc.getSenders().find((s2) => s2.track && s2.track.kind === 'video');
       if (sender && screenTrack) {
         await sender.replaceTrack(screenTrack);
+        if (!ownsCall(state, pc) || screenTrack.readyState === 'ended') return;
         state.displayStream = display;
-        screenTrack.onended = () => { if (state.displayStream) toggleScreenShare(state); };
+        screenTrack.onended = () => {
+          if (ownsCall(state, pc) && state.displayStream === display) toggleScreenShare(state);
+        };
         callPanel(state);
       }
     } catch { /* cancelled */ }
+    finally {
+      state.screenSharePending = false;
+      if (display && state.displayStream !== display) stopCallStream(display);
+    }
   }
 
   function startCallMeter(state) {
@@ -4042,6 +4104,7 @@
       src.connect(analyser);
       const bins = new Uint8Array(analyser.frequencyBinCount);
       state.meterTimer = setInterval(() => {
+        if (!ownsCall(state)) return;
         if (state.connectedAt) {
           const el = document.getElementById('call-timer');
           if (el) el.textContent = 'Connected · ' + formatDuration((Date.now() - state.connectedAt) / 1000);
@@ -4057,7 +4120,7 @@
     } catch { /* ignore */ }
   }
 
-  async function acquireCallMedia(wantVideo) {
+  async function acquireCallMedia(wantVideo, active = () => true) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       return { stream: null, video: false, receiveOnly: true, why: 'This browser can\'t use the microphone.' };
     }
@@ -4075,14 +4138,17 @@
     let lastError = null;
     let micError = null; // from the tries that ask for the microphone alone
     for (const constraints of attempts) {
+      if (!active()) throw new Error('Call ended.');
       try {
         const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        if (!active()) { stopCallStream(stream); throw new Error('Call ended.'); }
         return {
           stream,
           video: Boolean(wantVideo && stream.getVideoTracks().length),
           receiveOnly: stream.getAudioTracks().length === 0 && stream.getVideoTracks().length === 0,
         };
       } catch (err) {
+        if (!active()) throw err;
         lastError = err;
         if (!constraints.video) micError = err;
         if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) {
@@ -4104,10 +4170,17 @@
   }
 
   async function flushPendingCandidates(state) {
-    if (!state.pc || !state.remoteDescSet || !state.pendingCandidates?.length) return;
-    const queued = state.pendingCandidates.splice(0);
-    for (const candidate of queued) {
-      try { await state.pc.addIceCandidate(candidate); } catch { /* ignore late/invalid candidate */ }
+    const pc = state.pc;
+    if (!pc || !ownsCall(state, pc) || !state.remoteDescSet || state.flushingCandidates) return;
+    state.flushingCandidates = true;
+    try {
+      while (state.pendingCandidates?.length) {
+        if (!ownsCall(state, pc)) return;
+        const candidate = state.pendingCandidates.shift();
+        try { await pc.addIceCandidate(candidate); } catch { /* ignore late/invalid candidate */ }
+      }
+    } finally {
+      state.flushingCandidates = false;
     }
   }
 
@@ -4120,9 +4193,10 @@
     const configured = !S?.settings?.local_calls && (S?.settings?.managed_calls || S?.settings?.custom_calls)
       ? await api('call-servers') : null;
     if (calls.get(state.session) !== state) throw new ApiError('ended', 'This call has ended.');
-    state.pc = new RTCPeerConnection({ iceServers: configured ?? iceServers() });
-    state.pc.onicecandidate = (event) => {
-      if (!event.candidate || !state.id) return;
+    const pc = new RTCPeerConnection({ iceServers: configured ?? iceServers() });
+    state.pc = pc;
+    pc.onicecandidate = (event) => {
+      if (!ownsCall(state, pc) || !event.candidate || !state.id) return;
       const cand = typeof event.candidate.toJSON === 'function'
         ? event.candidate.toJSON()
         : {
@@ -4130,18 +4204,16 @@
           sdpMid: event.candidate.sdpMid,
           sdpMLineIndex: event.candidate.sdpMLineIndex,
         };
-      sendCall(state.session, { event: 'media_signal', call_id: state.id, signal: 'candidate', candidate: cand }).catch(() => {});
+      const candidate = callCandidate(cand);
+      if (candidate) sendCall(state.session, { event: 'media_signal', call_id: state.id, signal: 'candidate', candidate }).catch(() => {});
     };
-    const media = await acquireCallMedia(state.video);
-    if (calls.get(state.session) !== state || !state.pc || state.pc.signalingState === 'closed') {
-      media.stream?.getTracks().forEach(track => track.stop());
-      throw new ApiError('ended', 'This call has ended.');
-    }
+    const media = await acquireCallMedia(state.video, () => ownsCall(state, pc));
+    if (!ownsCall(state, pc)) { stopCallStream(media.stream); pc.close(); return; }
     state.stream = media.stream;
     state.receiveOnly = Boolean(media.receiveOnly);
     if (state.video && !media.video) state.video = false;
     if (state.stream) {
-      for (const track of state.stream.getTracks()) state.pc.addTrack(track, state.stream);
+      for (const track of state.stream.getTracks()) pc.addTrack(track, state.stream);
     } else if (!incoming) {
       if (typeof state.pc.addTransceiver === 'function') {
         state.pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -4151,7 +4223,8 @@
     if (state.receiveOnly) {
       toast((media.why || 'No microphone was found on this device.') + ' You can still listen to the call.');
     }
-    state.pc.ontrack = (event) => {
+    pc.ontrack = (event) => {
+      if (!ownsCall(state, pc)) return;
       if (event.streams && event.streams[0]) {
         state.remoteStream = event.streams[0];
       } else if (event.track) {
@@ -4163,9 +4236,9 @@
       callPanel(state);
     };
     const onPeerState = () => {
-      if (!state.pc) return;
-      const cs = state.pc.connectionState;
-      const ics = state.pc.iceConnectionState;
+      if (!ownsCall(state, pc)) return;
+      const cs = pc.connectionState;
+      const ics = pc.iceConnectionState;
       if (cs === 'connected' || ics === 'connected' || ics === 'completed') {
         if (!state.connectedAt) {
           state.status = 'Connected';
@@ -4174,7 +4247,7 @@
         }
       } else if (cs === 'failed' || ics === 'failed') {
         toast(iceServers().length ? 'The call could not connect.' : 'The call could not connect. If you are on different networks, add a call helper server in Settings.', { error: true });
-        hangup(state.session, true);
+        hangup(state.session, true, state);
       }
     };
     state.pc.onconnectionstatechange = onPeerState;
@@ -4182,28 +4255,13 @@
     if (state.stream) startCallMeter(state);
     else {
       state.meterTimer = setInterval(() => {
+        if (!ownsCall(state, pc)) return;
         if (state.connectedAt) {
           const el = document.getElementById('call-timer');
           if (el) el.textContent = 'Connected · ' + formatDuration((Date.now() - state.connectedAt) / 1000);
         }
       }, 500);
     }
-  }
-
-  function newCallId() {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      return crypto.randomUUID().toLowerCase();
-    }
-    const bytes = new Uint8Array(16);
-    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-      crypto.getRandomValues(bytes);
-    } else {
-      for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
-    }
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
 
   async function startCall(c, video) {
@@ -4213,19 +4271,29 @@
       catch (error) { toast(String(error), { error: true }); }
       return;
     }
-    if (calls.has(c.session)) return;
-    const state = { session: c.session, name: c.name, key: c.key, video, status: 'Calling…', id: newCallId(), pendingCandidates: [] };
+    pruneCallInbox();
+    if (calls.has(c.session) || calls.size >= MAX_BROWSER_CALLS) return;
+    const state = { session: c.session, name: c.name, key: c.key, video, status: 'Calling…', pendingCandidates: [] };
     calls.set(c.session, state);
     try {
+      state.id = newCallId();
       await makePeer(state, { incoming: false });
+      if (!ownsCall(state)) return;
+      const pc = state.pc;
       callPanel(state);
-      await state.pc.setLocalDescription(await state.pc.createOffer());
-      await gathered(state.pc);
-      await sendCall(c.session, { event: 'media_signal', call_id: state.id, signal: 'offer', sdp: state.pc.localDescription.sdp });
+      const offer = await pc.createOffer();
+      if (!ownsCall(state, pc)) return;
+      await pc.setLocalDescription(offer);
+      if (!ownsCall(state, pc)) return;
+      await gathered(pc);
+      if (!ownsCall(state, pc)) return;
+      await sendCall(c.session, { event: 'media_signal', call_id: state.id, signal: 'offer', sdp: pc.localDescription.sdp });
+      if (!ownsCall(state, pc)) return;
       await sendCall(c.session, { event: 'call_state', call_id: state.id, state: 'invite', audio: true, video: state.video });
     } catch (error) {
+      if (!ownsCall(state)) return;
       toast(mediaError(error), { error: true });
-      hangup(c.session, true);
+      hangup(c.session, true, state);
     }
   }
 
@@ -4245,30 +4313,40 @@
     closeIncoming();
     try {
       await makePeer(state, { incoming: true });
+      if (!ownsCall(state)) return;
+      const pc = state.pc;
       state.status = 'Connecting…';
       callPanel(state);
-      await state.pc.setRemoteDescription({ type: 'offer', sdp: state.offer });
+      await pc.setRemoteDescription({ type: 'offer', sdp: state.offer });
+      if (!ownsCall(state, pc)) return;
       state.remoteDescSet = true;
       await flushPendingCandidates(state);
+      if (!ownsCall(state, pc)) return;
       if (state.receiveOnly && typeof state.pc.getTransceivers === 'function') {
         for (const t of state.pc.getTransceivers()) {
           if (t.receiver?.track?.kind === 'audio' && !t.sender?.track) t.direction = 'recvonly';
         }
       }
-      await state.pc.setLocalDescription(await state.pc.createAnswer());
-      await gathered(state.pc);
-      await sendCall(session, { event: 'media_signal', call_id: state.id, signal: 'answer', sdp: state.pc.localDescription.sdp });
+      const answer = await pc.createAnswer();
+      if (!ownsCall(state, pc)) return;
+      await pc.setLocalDescription(answer);
+      if (!ownsCall(state, pc)) return;
+      await gathered(pc);
+      if (!ownsCall(state, pc)) return;
+      await sendCall(session, { event: 'media_signal', call_id: state.id, signal: 'answer', sdp: pc.localDescription.sdp });
+      if (!ownsCall(state, pc)) return;
       await sendCall(session, { event: 'call_state', call_id: state.id, state: 'accepted', audio: true, video: state.video });
       state.accepting = false;
     } catch (error) {
       state.accepting = false;
+      if (!ownsCall(state)) return;
       if (fromLaunch && error && (error.name === 'NotAllowedError' || error.name === 'SecurityError')) {
         if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
         if (state.pc) state.pc.close();
         state.stream = null;
         state.pc = null;
         state.remoteDescSet = false;
-        closeCallPanel();
+        closeCallPanel(state);
         toast('Click Accept to allow your microphone and join the call.');
         showIncoming(state);
         return;
@@ -4278,28 +4356,43 @@
     }
   }
 
-  function declineCall(session) {
+  function declineCall(session, expected) {
     const state = calls.get(session);
+    if (expected && state !== expected) return;
     closeIncoming();
     if (state && state.id) sendCall(session, { event: 'call_state', call_id: state.id, state: 'declined' }).catch(() => {});
-    hangup(session, false);
+    hangup(session, false, state);
   }
 
-  function hangup(session, notify) {
+  function hangup(session, notify, expected) {
     const state = calls.get(session);
-    if (!state) { closeCallPanel(); return; }
+    if (expected && state !== expected) return;
+    if (!state) { if (!calls.size) closeCallPanel(); return; }
+    state.ended = true;
+    calls.delete(session);
+    if (state.id) rememberFinishedCall(session, state.id);
     if (notify && state.id && state.pc) sendCall(session, { event: 'call_state', call_id: state.id, state: 'ended' }).catch(() => {});
     clearInterval(state.meterTimer);
     if (state.audioCtx) state.audioCtx.close().catch(() => {});
     if (state.displayStream) state.displayStream.getTracks().forEach((t) => t.stop());
     if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
-    if (state.pc) state.pc.close();
-    calls.delete(session);
-    closeCallPanel();
+    if (state.pc) {
+      state.pc.onicecandidate = null;
+      state.pc.ontrack = null;
+      state.pc.onconnectionstatechange = null;
+      state.pc.oniceconnectionstatechange = null;
+      state.pc.close();
+      state.pc = null;
+    }
+    state.pendingCandidates = [];
+    state.remoteStream = null;
+    if (state.localEl) state.localEl.srcObject = null;
+    if (state.remoteEl) state.remoteEl.srcObject = null;
+    closeCallPanel(state);
   }
 
   function toggleTrack(state, kind) {
-    if (!state.stream) return;
+    if (!ownsCall(state) || !state.stream) return;
     const tracks = kind === 'audio' ? state.stream.getAudioTracks() : state.stream.getVideoTracks();
     for (const t of tracks) t.enabled = !t.enabled;
     callPanel(state);
@@ -4310,57 +4403,99 @@
   let incoming = null;
   function closeIncoming() { if (incoming) { const d = incoming; incoming = null; d.close(); } }
   function showIncoming(state) {
+    if (!ownsCall(state)) return;
     closeIncoming();
     incoming = dialog((box, api2) => {
       const answer = callsInBrowser()
         ? button('Answer in browser', { kind: 'primary', iconName: state.video ? 'video' : 'phone', onclick: async () => {
+          if (!ownsCall(state) || state.openingBrowser) return;
+          state.openingBrowser = true;
           try {
-            await native('open_call_in_browser', { session: state.session, video: state.video, answer: true });
-            api2.close();
+            await native('open_call_in_browser', { session: state.session, video: state.video, answer: true, callId: state.id });
+            if (ownsCall(state)) api2.close();
           } catch (error) {
-            toast(String(error), { error: true });
+            if (ownsCall(state)) toast(String(error), { error: true });
+          } finally {
+            state.openingBrowser = false;
           }
         } })
-        : button('Accept', { kind: 'primary', iconName: state.video ? 'video' : 'phone', onclick: () => acceptCall(state.session) });
+        : button('Accept', { kind: 'primary', iconName: state.video ? 'video' : 'phone', onclick: () => { if (ownsCall(state)) acceptCall(state.session); } });
       append(box, [h('div', { style: 'display:grid;justify-items:center;gap:12px;text-align:center' },
         h('span', { class: 'ring-in', style: 'border-radius:50%' }, avatar(state.name, state.key, { size: 'lg' })),
         h('h2', { text: state.name + ' is calling' }), h('p', { class: 'muted', text: state.video ? 'Video call' : 'Voice call' })),
-      h('div', { class: 'dialog-foot', style: 'justify-content:center' }, button('Decline', { kind: 'danger', iconName: 'hangup', onclick: () => declineCall(state.session) }), answer)]);
+      h('div', { class: 'dialog-foot', style: 'justify-content:center' }, button('Decline', { kind: 'danger', iconName: 'hangup', onclick: () => declineCall(state.session, state) }), answer)]);
     }, { dismissible: false, label: 'Incoming call' });
   }
 
   function onCallEvent(event) {
     const session = event.session; const ev = event.event || {};
+    if (!session || typeof ev.call_id !== 'string' || !ev.call_id.length || ev.call_id.length > 128) return;
+    pruneCallInbox();
+    if (finishedCalls.has(callKey(session, ev.call_id))) return;
     const c = connections().find((x) => x.session === session) || { name: event.name || 'Someone', key: event.remote };
     let state = calls.get(session);
+    if (state && state.id !== ev.call_id) {
+      if (state.pendingOnly && (ev.signal === 'offer' || ev.state === 'invite')) {
+        state.pendingCandidates.length = 0;
+        calls.delete(session);
+        state = null;
+      } else {
+        if (ev.signal === 'offer' || ev.state === 'invite') {
+          sendCall(session, { event: 'call_state', call_id: ev.call_id, state: 'busy' }).catch(() => {});
+        }
+        return;
+      }
+    }
+    const incomingState = (pendingOnly) => {
+      if (calls.size >= MAX_BROWSER_CALLS) return null;
+      const value = { session, name: c.name, key: c.key, video: false, status: 'Ringing', id: ev.call_id,
+        pendingCandidates: [], pendingOnly, expiresAt: Date.now() + 30000 };
+      calls.set(session, value);
+      return value;
+    };
     if (ev.event === 'media_signal' && ev.signal === 'offer') {
-      if (!state) { state = { session, name: c.name, key: c.key, video: false, status: 'Ringing', id: ev.call_id, pendingCandidates: [] }; calls.set(session, state); }
-      state.offer = ev.sdp; state.id = ev.call_id;
+      if (typeof ev.sdp !== 'string' || !ev.sdp.length || ev.sdp.length > 256 * 1024) return;
+      if (!state) state = incomingState(false);
+      if (!state || state.pc || state.accepting) return;
+      state.pendingOnly = false;
+      state.offer = ev.sdp;
       if (state.autoAccept && !state.pc && !state.accepting) {
         acceptCall(session, { fromLaunch: true });
       }
     } else if (ev.event === 'media_signal' && ev.signal === 'answer' && state && state.pc) {
-      state.pc.setRemoteDescription({ type: 'answer', sdp: ev.sdp })
-        .then(() => { state.remoteDescSet = true; return flushPendingCandidates(state); })
-        .catch((error) => toast(mediaError(error), { error: true }));
-    } else if (ev.event === 'media_signal' && ev.signal === 'candidate' && ev.candidate) {
-      if (!state) { state = { session, name: c.name, key: c.key, video: false, status: 'Ringing', id: ev.call_id, pendingCandidates: [] }; calls.set(session, state); }
+      if (state.remoteDescSet || state.answerPending || typeof ev.sdp !== 'string' || !ev.sdp.length || ev.sdp.length > 256 * 1024) return;
+      const pc = state.pc;
+      state.answerPending = true;
+      return pc.setRemoteDescription({ type: 'answer', sdp: ev.sdp })
+        .then(() => {
+          if (!ownsCall(state, pc)) return;
+          state.remoteDescSet = true;
+          return flushPendingCandidates(state);
+        })
+        .catch((error) => { if (ownsCall(state, pc)) toast(mediaError(error), { error: true }); })
+        .finally(() => { state.answerPending = false; });
+    } else if (ev.event === 'media_signal' && ev.signal === 'candidate') {
+      const candidate = callCandidate(ev.candidate);
+      if (!candidate) return;
+      if (!state) state = incomingState(true);
+      if (!state) return;
       state.pendingCandidates = state.pendingCandidates || [];
-      if (state.pc && state.remoteDescSet) {
-        state.pc.addIceCandidate(ev.candidate).catch(() => {});
-      } else {
-        state.pendingCandidates.push(ev.candidate);
-      }
+      if (state.pendingCandidates.length < MAX_CALL_CANDIDATES) state.pendingCandidates.push(candidate);
+      if (state.pc && state.remoteDescSet) return flushPendingCandidates(state);
     } else if (ev.event === 'call_state') {
       if (ev.state === 'invite') {
-        if (!state) { state = { session, name: c.name, key: c.key, status: 'Ringing', id: ev.call_id, pendingCandidates: [] }; calls.set(session, state); }
-        state.video = Boolean(ev.video); state.id = ev.call_id;
+        if (!state) state = incomingState(false);
+        if (!state) return;
+        state.pendingOnly = false;
+        state.video = Boolean(ev.video);
         if (!state.pc && !state.autoAccept) showIncoming(state);
       } else if (ev.state === 'accepted' && state) {
         state.status = 'Connecting…'; callPanel(state);
       } else if (['declined', 'ended', 'busy'].includes(ev.state)) {
+        rememberFinishedCall(session, ev.call_id);
+        if (!state) return;
         if (state) toast(state.name + (ev.state === 'declined' ? ' declined the call.' : ev.state === 'busy' ? ' is busy.' : ' ended the call.'));
-        closeIncoming(); hangup(session, false);
+        closeIncoming(); hangup(session, false, state);
       }
     }
   }
@@ -4373,14 +4508,17 @@
       if (c) { go('/c/' + encodeURIComponent(c.id)); startCall(c, launch.video); }
     } else if (launch.answer) {
       const session = Number(launch.answer);
+      const answerId = launch.answerId;
       launch.answer = null;
-      const c = connections().find((x) => x.session === session);
-      if (c) go('/c/' + encodeURIComponent(c.id));
+      launch.answerId = null;
+      if (!answerId) { toast('That call has ended.', { error: true }); return; }
       const pending = (S.pending_calls || {})[String(session)] || [];
-      for (const ev of pending) onCallEvent({ session, event: ev });
-      closeIncoming();
+      for (const ev of pending) if (ev.call_id === answerId) onCallEvent({ session, event: ev });
       const state = calls.get(session);
-      if (state) {
+      if (state && state.id === answerId) {
+        const c = connections().find((x) => x.session === session);
+        if (c) go('/c/' + encodeURIComponent(c.id));
+        closeIncoming();
         if (state.offer) {
           acceptCall(session, { fromLaunch: true });
         } else {
@@ -4573,6 +4711,13 @@
     }
     await refresh(true);
     if (S) handleLaunch();
+    // Native shells pass an invitation with the short-lived UI fragment.
+    // Only populate the normal review dialog. Never invoke join on launch.
+    const invitation = hashParams.get('join');
+    hashParams.delete('join');
+    if (S && invitation && invitation.length <= 131072 && /^(ay:\/\/[pcal]#|autoyou-connect:\/\/(connect|pap)#t=)/.test(invitation)) {
+      openJoin(invitation);
+    }
     if (TAURI) { try { const pending = await native('take_pending_link'); if (pending) openJoin(pending); } catch { /* none */ } }
     setInterval(() => { if (document.visibilityState === 'visible' && !dialogStack.length) refreshSoon(); }, 5000);
   }

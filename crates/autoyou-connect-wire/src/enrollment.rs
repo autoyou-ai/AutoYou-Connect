@@ -66,6 +66,10 @@ impl Challenge {
         let mut scopes = self.scopes.clone();
         scopes.sort();
         capabilities.insert("_grant".into(), serde_json::json!({"scopes": scopes, "expires_at_ms": self.expires_at_ms}));
+        // Desktop dependencies enable insertion-ordered JSON maps. Proof bytes
+        // must keep the native server's recursively sorted object contract.
+        let mut capabilities = Value::Object(capabilities);
+        capabilities.sort_all_objects();
         let capabilities = serde_json::to_vec(&capabilities).map_err(|_| ProtocolError::InvalidEnvelope)?;
         let mut protocol = alpn.to_vec();
         protocol.extend_from_slice(&self.generation.to_be_bytes());
@@ -187,6 +191,22 @@ mod tests {
             expires_at_ms: 1000,
             scopes: vec!["chat".into()],
             capabilities: Map::new(),
+        }
+    }
+
+    #[test]
+    fn fixed_native_server_bindings_survive_desktop_json_features() {
+        let reference: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/enrollment_binding_server_v82.json")).unwrap();
+        let challenge: Challenge = serde_json::from_value(reference["challenge"].clone()).unwrap();
+        let exporter: [u8; 32] = serde_json::from_value(reference["exporter"].clone()).unwrap();
+        let initiator = crate::endpoint_bytes(&challenge.initiator_endpoint).unwrap();
+        let acceptor = crate::endpoint_bytes(&challenge.acceptor_endpoint).unwrap();
+        for case in reference["cases"].as_array().unwrap() {
+            let expected: [u8; 32] = serde_json::from_value(case["binding"].clone()).unwrap();
+            let actual =
+                challenge.binding_for_alpn(&exporter, &initiator, &acceptor, case["alpn"].as_str().unwrap().as_bytes()).unwrap();
+            assert_eq!(actual, expected, "{}", case["alpn"]);
         }
     }
 

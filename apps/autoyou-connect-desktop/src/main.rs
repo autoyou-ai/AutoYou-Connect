@@ -251,11 +251,25 @@ async fn open_call_in_browser(
     session: u64,
     video: bool,
     answer: bool,
+    call_id: Option<String>,
 ) -> Result<String, String> {
+    let answer_id = if answer {
+        let id = call_id
+            .filter(|id| state.engine.can_answer_call(session, id))
+            .ok_or_else(|| "That call has ended. Answer the current call instead.".to_string())?;
+        Some(id)
+    } else {
+        None
+    };
     let served = ensure_dashboard(&state).await?;
     let base = served.url.replacen("http://127.0.0.1:", "http://localhost:", 1);
-    let url = if answer {
-        format!("{base}&answer={session}")
+    let url = if let Some(id) = answer_id {
+        if !state.engine.can_answer_call(session, &id) {
+            return Err("That call has ended. Answer the current call instead.".into());
+        }
+        let mut parameters = tauri::Url::parse("http://localhost/").map_err(|_| BROWSER_FAILED.to_string())?;
+        parameters.query_pairs_mut().append_pair("answer", &session.to_string()).append_pair("call_id", &id);
+        format!("{base}&{}", parameters.query().unwrap_or_default())
     } else {
         format!("{base}&call={session}{}", if video { "&video=1" } else { "" })
     };
@@ -289,11 +303,12 @@ fn emit(app: &AppHandle, value: Value) {
 /// An `autoyou-connect://` link was opened: offer to join (never join silently).
 fn handle_url(app: &AppHandle, url: &str) {
     let lower = url.trim().to_ascii_lowercase();
-    if !lower.starts_with("autoyou-connect://") {
+    let ay = ["ay://p#", "ay://a#", "ay://l#", "ay://c#"].iter().any(|prefix| lower.starts_with(*prefix));
+    if !ay && !lower.starts_with("autoyou-connect://") {
         return;
     }
     show_window(app);
-    if lower.starts_with("autoyou-connect://connect") {
+    if ay || lower.starts_with("autoyou-connect://connect") || lower.starts_with("autoyou-connect://pap") {
         let state = app.state::<Shared>();
         if state.ui_ready.load(Ordering::Acquire) {
             emit(app, json!({"type": "link", "link": url.trim()}));

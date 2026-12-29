@@ -59,7 +59,7 @@ async fn a_hosted_space_chats_together_and_stays_connected() {
     // Each joins with its own single-use invite link, through the UI API.
     let invite: Value = dispatch(&host, "invite", &json!({})).await.unwrap();
     let link = invite["link"].as_str().unwrap().to_string();
-    assert!(link.starts_with("autoyou-connect://connect#t="));
+    assert!(link.starts_with("ay://c#1.c."));
     let preview = dispatch(&ana, "preview", &json!({"link": link})).await.unwrap();
     assert_eq!(preview["name"], "Studio");
     let joined = dispatch(&ana, "join", &json!({"link": link})).await.unwrap();

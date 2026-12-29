@@ -123,7 +123,7 @@ if $has_desktop_deps && [[ -x "$desktop_bin" ]]; then
     chmod 0755 "$deb_root/usr/bin/autoyou-connect-desktop"
     exec_bin="/usr/bin/autoyou-connect-desktop %u"
     terminal=false
-    mime="MimeType=x-scheme-handler/autoyou-connect;"
+    mime="MimeType=x-scheme-handler/autoyou-connect;x-scheme-handler/ay;"
 fi
 
 # Match the desktop entry on low and high DPI panels, including Cinnamon.
@@ -190,7 +190,7 @@ Icon=autoyou-connect
 Terminal=true
 Type=Application
 NoDisplay=true
-MimeType=x-scheme-handler/autoyou-connect;
+MimeType=x-scheme-handler/autoyou-connect;x-scheme-handler/ay;
 EOF
 fi
 

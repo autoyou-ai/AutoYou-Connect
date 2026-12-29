@@ -15,6 +15,7 @@ import tempfile
 import tomllib
 from urllib.parse import unquote, urlsplit
 
+from export_source import check_cargo_dependencies
 import collect_licenses
 
 
@@ -22,6 +23,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def check_source(root: Path = ROOT) -> str:
+    manifests = {path.relative_to(root).as_posix(): tomllib.loads(path.read_text(encoding="utf-8"))
+                 for path in root.rglob("Cargo.toml")
+                 if not {"target", "dist", ".git"}.intersection(path.relative_to(root).parts)}
+    check_cargo_dependencies(manifests)
     collect_licenses.verify(root)
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
     version = workspace["package"]["version"]

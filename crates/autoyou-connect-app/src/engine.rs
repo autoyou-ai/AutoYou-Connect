@@ -23,7 +23,7 @@ use autoyou_connect::{
     ConnectError, ConnectNode, ConnectTicket, Credentials, NodeError, PeerSession, SessionEvent,
     core::SessionRole,
     http::{LocalForward, ServiceKind, ServiceSpec},
-    wire::{MessageType, call::CallEvent, call::CallState, envelope::Envelope, now_ms},
+    wire::{MessageType, call::CallEvent, envelope::Envelope, now_ms},
 };
 use autoyou_connect_pairing::autopair::{AutoPairClientResult, IncomingPairedSession};
 use bytes::Bytes;
@@ -243,7 +243,7 @@ pub struct Engine {
     live_host_sctp: Mutex<BTreeMap<String, LiveHostSctp>>,
     next_id: AtomicU64,
     conversations: Mutex<HashMap<String, VecDeque<Value>>>,
-    pending_calls: Mutex<HashMap<u64, Vec<Value>>>,
+    pending_calls: Mutex<crate::call_cache::Cache>,
     presence: Mutex<HashMap<String, Vec<Value>>>,
     statuses: Mutex<HashMap<String, HostStatus>>,
     joining: Mutex<HashSet<String>>,
@@ -303,7 +303,7 @@ impl Engine {
             live_host_sctp: Mutex::new(BTreeMap::new()),
             next_id: AtomicU64::new(1),
             conversations: Mutex::new(HashMap::new()),
-            pending_calls: Mutex::new(HashMap::new()),
+            pending_calls: Mutex::new(crate::call_cache::Cache::default()),
             presence: Mutex::new(HashMap::new()),
             statuses: Mutex::new(HashMap::new()),
             joining: Mutex::new(HashSet::new()),
@@ -1510,27 +1510,26 @@ impl Engine {
     }
 
     fn on_call(&self, id: u64, role: SessionRole, remote: &str, call: CallEvent) {
-        let value = serde_json::to_value(&call).unwrap_or(Value::Null);
-        {
-            let mut pending = lock(&self.pending_calls);
-            match &call {
-                CallEvent::CallState { state: CallState::Invite, .. } | CallEvent::MediaSignal { .. } => {
-                    let list = pending.entry(id).or_default();
-                    if list.len() < 64 {
-                        list.push(value.clone());
-                    }
-                }
-                CallEvent::CallState { .. } => {
-                    pending.remove(&id);
-                }
-                _ => {}
-            }
+        if !call.is_valid() {
+            return;
         }
         let name = if role == SessionRole::Client { self.host_name(remote) } else { self.peer_name(remote) };
-        self.emit(json!({
+        let event = json!({
             "type": "call", "session": id, "remote": remote, "name": name,
-            "conversation": remote, "event": value,
-        }));
+            "conversation": remote, "event": call,
+        });
+        // Serialize the synchronous broadcast with local retirement and the dashboard snapshot.
+        let mut pending = lock(&self.pending_calls);
+        if pending.update(id, &call, &event["event"]) {
+            self.emit(event);
+        }
+    }
+
+    /// A browser answer launch must still refer to the invitation the user selected.
+    pub fn can_answer_call(&self, session: u64, call_id: &str) -> bool {
+        let live = self.session(session).is_some_and(|peer| !peer.is_closed())
+            || self.server_by_session_num(session).is_some_and(|server| !server.is_closed());
+        live && lock(&self.pending_calls).can_answer(session, call_id)
     }
 
     pub fn clear_pending_call(&self, session: u64) {
@@ -1767,15 +1766,22 @@ impl Engine {
     }
 
     pub async fn call(&self, session: u64, event: CallEvent) -> Result<(), ApiError> {
-        if matches!(event, CallEvent::CallState { state: CallState::Accepted | CallState::Declined | CallState::Ended, .. }) {
-            self.clear_pending_call(session);
+        if !event.is_valid() {
+            return Err(ApiError::invalid("Invalid call control message"));
         }
-        if let Some(srv) = self.server_by_session_num(session) {
+        let server = self.server_by_session_num(session).filter(|srv| !srv.is_closed());
+        let peer = self.session(session).filter(|peer| !peer.is_closed());
+        if server.is_none() && peer.is_none() {
+            return Err(ApiError::new("offline", NOT_CONNECTED));
+        }
+        if !lock(&self.pending_calls).local(session, &event) {
+            return Err(ApiError::invalid("This call has already ended."));
+        }
+        if let Some(srv) = server {
             srv.send_call(&event).await?;
-            return Ok(());
+        } else if let Some(peer) = peer {
+            peer.call(&event).await?;
         }
-        let peer = self.session(session).ok_or_else(|| ApiError::new("offline", NOT_CONNECTED))?;
-        peer.call(&event).await?;
         Ok(())
     }
 
@@ -1833,7 +1839,7 @@ impl Engine {
             }
             lock(&self.joining).insert(host.clone());
         }
-        let result = self.node.join(link, credentials).await;
+        let result = self.node.join_quic(link, credentials).await;
         if let Some(host) = &host {
             lock(&self.joining).remove(host);
         }

@@ -28,6 +28,53 @@ sbom = load("generate_sbom")
 
 
 class ReleaseTools(unittest.TestCase):
+    def test_local_dependencies_allow_internal_siblings_and_vendor_patches(self):
+        exporter.check_cargo_dependencies({
+            "Cargo.toml": {"workspace": {"dependencies": {"wire": {"path": "crates/wire"}}},
+                           "patch": {"crates-io": {"codec": {"path": "vendor/codec"}}}},
+            "crates/wire/Cargo.toml": {},
+            "vendor/codec/Cargo.toml": {},
+            "crates/client/Cargo.toml": {
+                "dependencies": {"wire": {"path": "../wire"}, "remote": "1"},
+                "target": {"cfg(windows)": {"build-dependencies": {"codec": {"path": "../../vendor/codec"}}}},
+            },
+        })
+
+    def test_local_dependencies_reject_escapes_and_missing_exported_sources(self):
+        for table in ("dependencies", "dev-dependencies", "build-dependencies", "target", "patch", "replace", "workspace"):
+            for path in ("../../../../private", "/private", "C:/private", "..\\private", "missing"):
+                with self.subTest(table=table, path=path):
+                    dependencies = {"synthetic": {"path": path}}
+                    value = {table: dependencies}
+                    if table == "target":
+                        value = {table: {"cfg(windows)": {"dependencies": dependencies}}}
+                    elif table == "patch":
+                        value = {table: {"crates-io": dependencies}}
+                    elif table == "workspace":
+                        value = {table: {"dependencies": dependencies}}
+                    with self.assertRaises(ValueError):
+                        exporter.check_cargo_dependencies({"crates/client/Cargo.toml": value})
+
+    def test_committed_dependency_escape_cannot_be_hidden_by_worktree_edits(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            repo = base / "repo"
+            connect = repo / "AutoYou-Connect"
+            connect.mkdir(parents=True)
+            manifest = connect / "Cargo.toml"
+            manifest.write_text('[workspace.package]\nversion = "1.2.3"\n'
+                                '[workspace.dependencies]\nprivate = {path = "../private"}\n')
+            git_env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            for args in (("init", "-q"), ("add", "."),
+                         ("-c", "user.name=Synthetic Contributor", "-c", "user.email=contributor@example.invalid",
+                          "-c", "commit.gpgsign=false", "commit", "-qm", "Synthetic dependency boundary")):
+                subprocess.run(["git", "-C", str(repo), *args], env=git_env, check=True)
+            manifest.write_text('[workspace.package]\nversion = "1.2.3"\n')
+            output = base / "refused-export"
+            with self.assertRaisesRegex(ValueError, "escapes Connect"):
+                exporter.export_source(connect, output)
+            self.assertFalse(output.exists(), "validate committed dependencies before extracting any files")
+
     def test_maintainer_markers_are_rejected_in_paths_and_contents(self):
         name = "app-store-" + "metadata.md"
         with self.assertRaisesRegex(ValueError, "Private maintainer"):

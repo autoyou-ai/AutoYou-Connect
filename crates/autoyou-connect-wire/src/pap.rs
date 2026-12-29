@@ -314,13 +314,16 @@ impl PapOfflineTicket {
     }
 
     pub fn deep_link(&self) -> Result<String, ProtocolError> {
-        Ok(format!("{PAP_DEEP_LINK_PREFIX}{}", self.encode()?))
+        let key = ed25519_from_jwk(&self.host_ed25519_jwk).ok_or(ProtocolError::InvalidEnvelope)?;
+        crate::ay::issue("a", "pap", &self.encode()?, Some(&key), [None; 4], Some(self.expires_at))
     }
 
     /// Read a ticket or its link and check that its host signed exactly this text.
     /// `verify` gets the public key, the signed bytes and the signature.
     pub fn decode(raw: &str, verify: impl FnOnce(&[u8], &[u8], &[u8]) -> bool) -> Result<Self, ProtocolError> {
         let trimmed = raw.trim();
+        let ay = trimmed.starts_with("ay://").then(|| crate::ay::parse(trimmed, "a")).transpose()?;
+        let trimmed = ay.as_ref().map_or(trimmed, |t| t.payload.as_str());
         let body = if let Some(idx) = trimmed.to_ascii_lowercase().find("#t=") {
             &trimmed[idx + 3..]
         } else if let Some(idx) = trimmed.to_ascii_lowercase().find("?t=") {
@@ -340,7 +343,9 @@ impl PapOfflineTicket {
         ticket.validate()?;
         let public_key = ed25519_from_jwk(&ticket.host_ed25519_jwk).ok_or(ProtocolError::InvalidEnvelope)?;
         let signature = URL_SAFE_NO_PAD.decode(&ticket.sig).map_err(|_| ProtocolError::InvalidEnvelope)?;
-        if ticket.host_fingerprint != fingerprint_public_key(&public_key)
+        if ay.is_some_and(|t| {
+            (t.key != "-" && t.key != URL_SAFE_NO_PAD.encode(&public_key)) || ticket.expires_at <= crate::now_ms() / 1000
+        }) || ticket.host_fingerprint != fingerprint_public_key(&public_key)
             || signature.len() != 64
             || !verify(&public_key, &signed, &signature)
         {
@@ -582,7 +587,17 @@ mod tests {
         assert_eq!(ticket.encode().unwrap(), SERVER_TICKET.trim());
         let signed_again = ticket.clone().sign(|_| URL_SAFE_NO_PAD.decode(&ticket.sig).unwrap()).unwrap();
         assert_eq!(signed_again, ticket);
-        assert_eq!(PapOfflineTicket::decode(&ticket.deep_link().unwrap(), |_, _, _| true).unwrap(), ticket);
+        let legacy = format!("{PAP_DEEP_LINK_PREFIX}{}", ticket.encode().unwrap());
+        assert_eq!(PapOfflineTicket::decode(&legacy, |_, _, _| true).unwrap(), ticket);
+        // The historical fixture is deliberately expired. Its original signed bytes
+        // are still readable but it cannot create a new, apparently live invitation.
+        assert!(ticket.deep_link().is_err());
+        let mut fresh = ticket;
+        fresh.issued_at = crate::now_ms() / 1000;
+        fresh.expires_at = fresh.issued_at + 300;
+        let link = fresh.deep_link().unwrap();
+        assert!(link.starts_with("ay://a#1.a."));
+        assert_eq!(PapOfflineTicket::decode(&link, |_, _, _| true).unwrap(), fresh);
     }
 
     #[test]

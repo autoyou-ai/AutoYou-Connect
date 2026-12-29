@@ -94,12 +94,18 @@ class ConnectWebViewActivity : ComponentActivity() {
                 return@launch
             }
             engine = started
+            if (!isExportedShell()) started.setRole("client")
             val url = started.startLocalUi()
             dashboard = Uri.parse(url)
-            webView.loadUrl(url)
-            forwardDeepLink(intent)
+            val incoming = intent?.data?.toString()?.takeIf {
+                it.length <= 131072 && (it.startsWith("autoyou-connect://") || it.startsWith("ay://"))
+            }
+            webView.loadUrl(if (incoming == null) url else url + "&join=" + Uri.encode(incoming))
         }
     }
+
+    private fun isExportedShell(): Boolean =
+        packageManager.getActivityInfo(componentName, 0).exported
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -108,7 +114,7 @@ class ConnectWebViewActivity : ComponentActivity() {
 
     private fun forwardDeepLink(intent: Intent?) {
         val link = intent?.data?.toString() ?: return
-        if (!link.lowercase().startsWith("autoyou-connect://")) return
+        if (link.length > 131072 || !(link.startsWith("autoyou-connect://") || link.startsWith("ay://"))) return
         val safeArg = JSONArray().put(link).toString()
         webView.post {
             webView.evaluateJavascript("window.__aycOpenLink && window.__aycOpenLink($safeArg[0]);", null)

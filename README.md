@@ -259,3 +259,5 @@ Keep the dashboard URL private. Send only the invite. You can also run
 
 For a source build, start with [the contributor guide](CONTRIBUTING.md).
 Original Connect code is available under [Apache 2.0](LICENSE).
+
+See [AY/1 pairing links](docs/AY.md) for the shared invitation format and approval flow.

@@ -182,6 +182,14 @@ impl HostState {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostProtocol {
+    #[default]
+    Connect,
+    AutoYouServer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownHost {
     #[serde(default)]
@@ -189,6 +197,8 @@ pub struct KnownHost {
     /// Iroh `EndpointTicket` text used to dial the host again.
     pub endpoint_ticket: String,
     pub grant: ClientGrant,
+    #[serde(default)]
+    pub protocol: HostProtocol,
     pub generation_floor: u64,
     #[serde(default)]
     pub services: Vec<String>,

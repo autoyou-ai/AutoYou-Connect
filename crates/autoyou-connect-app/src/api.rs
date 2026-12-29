@@ -127,7 +127,7 @@ async fn dispatch_inner(engine: &Arc<Engine>, command: &str, body: &Value) -> Re
             let saved = engine.transfers.export_to(&id, &target).await?;
             // In the App Sandbox, ~/Downloads is a link out of the app's
             // container; show people the real folder.
-            let shown = std::fs::canonicalize(&saved).unwrap_or(saved);
+            let shown = tokio::fs::canonicalize(&saved).await.unwrap_or(saved);
             Ok(json!({"path": shown.display().to_string()}))
         }
         "role" => engine.set_role(&text(body, "role")),
@@ -784,6 +784,7 @@ fn default_downloads_dir() -> Option<PathBuf> {
 fn preview(engine: &Arc<Engine>, link: &str) -> Result<Value, ApiError> {
     let link = link.trim();
     if link.starts_with(autoyou_connect::wire::pap::PAP_TICKET_PREFIX)
+        || link.starts_with("ay://a#")
         || link.to_ascii_lowercase().starts_with("autoyou-connect://pap#t=")
         || link.to_ascii_lowercase().starts_with("autoyou://pap#t=")
     {

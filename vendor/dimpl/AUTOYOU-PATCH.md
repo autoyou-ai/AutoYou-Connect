@@ -15,6 +15,26 @@ diff against the crates.io source; re-apply it, or drop it, when upgrading.
 Upstream files that only matter for developing dimpl itself (CI, editor and
 agent settings, `Cargo.lock`) are left out.
 
+## Server integration profile controls (2026-12-15)
+
+The patch also exposes a bounded, duplicate-free SRTP profile list and recognizes
+the existing RFC 5764 SHA1-32 profile. The default list remains unchanged: AES-256
+GCM, AES-128 GCM and SHA1-80. SHA1-32 requires explicit selection. Both DTLS
+versions advertise the configured list, select only an allowed profile, and
+reject an unadvertised or multiple-profile server selection. This adds negotiation
+controls and key-length metadata; SRTP/SRTCP encryption, authentication and replay
+protection stay in the existing community media implementation.
+
+The registry archive SHA-256 is
+`b2c7b707106416bb46237cf25b702975015079fc5fa8791232b639bc4619c2de`.
+Its runtime source matches upstream commit
+`c17b3b8b971b6eb2ecf7284f5dc0ecb86680ac4d`, tree
+`013cb7247f2bd66ad284f1abda98ba088ee7012c`. The release archive contains an
+`AGENTS.md` difference outside the vendored/runtime input set; no instructions
+from that development file are adopted. The commit is unsigned. Recorded hashes
+and executable compatibility checks do not constitute an independent cryptographic
+audit.
+
 ## What changed
 
 - `types.rs`: `NamedGroup::X25519MLKEM768`, listed first in `supported()`;

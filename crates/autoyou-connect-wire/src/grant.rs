@@ -107,8 +107,37 @@ impl PairingAnswer {
             return Err(ProtocolError::FrameTooLarge);
         }
         let answer: Self = serde_json::from_str(json).map_err(|_| ProtocolError::InvalidEnvelope)?;
-        let max_lifetime =
-            if matches!(answer.grant.origin_transport.as_str(), "peer" | "room") { INVITATION_LIFETIME_SECONDS } else { 60 };
+        let max_lifetime = match answer.grant.origin_transport.as_str() {
+            "peer" => {
+                if !answer.grant.scopes.iter().any(|scope| scope == "peer")
+                    || answer
+                        .grant
+                        .scopes
+                        .iter()
+                        .any(|scope| !matches!(scope.as_str(), "peer" | "chat" | "browser" | "files" | "media"))
+                    || answer.grant.device_ownership != "shared"
+                {
+                    return Err(ProtocolError::InvalidEnvelope);
+                }
+                INVITATION_LIFETIME_SECONDS
+            }
+            "room" => {
+                if !["room", "chat"].iter().all(|required| answer.grant.scopes.iter().any(|scope| scope == *required))
+                    || answer
+                        .grant
+                        .scopes
+                        .iter()
+                        .any(|scope| !matches!(scope.as_str(), "room" | "chat" | "room_federation" | "files" | "media"))
+                    || answer.grant.pairing_mode != "room-v4"
+                    || answer.grant.device_ownership != "shared"
+                    || answer.capabilities.get("application").and_then(Value::as_str) != Some("room")
+                {
+                    return Err(ProtocolError::InvalidEnvelope);
+                }
+                INVITATION_LIFETIME_SECONDS
+            }
+            _ => 60,
+        };
         if answer.version != 1
             || answer.grant.endpoint_id != local_endpoint
             || answer.ticket.is_empty()
@@ -117,11 +146,13 @@ impl PairingAnswer {
             || !(1..=max_lifetime).contains(&answer.redemption_expires_in_seconds)
             || answer.capabilities.len() > 64
             || answer.capabilities.contains_key("_grant")
+            || serde_json::to_vec(&answer.capabilities).map_err(|_| ProtocolError::InvalidEnvelope)?.len() > 8192
         {
             return Err(ProtocolError::InvalidEnvelope);
         }
         answer.grant.validate(now_ms)?;
         endpoint_bytes(&answer.endpoint_id)?;
+        answer.secret()?;
         Ok(answer)
     }
 

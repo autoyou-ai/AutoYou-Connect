@@ -536,7 +536,13 @@ impl State {
             .srtp_profiles()
             .and_then(|profiles| profiles.first())
         {
-            client.negotiated_srtp_profile = Some((*profile).into());
+            let selected: SrtpProfile = (*profile).into();
+            if server_hello.srtp_profiles().is_none_or(|profiles| profiles.len() != 1)
+                || !client.engine.config().srtp_profiles().contains(&selected)
+            {
+                return Err(Error::SecurityError(crate::SecurityError::InvalidSrtpSelection).into());
+            }
+            client.negotiated_srtp_profile = Some(selected);
         }
 
         // Without extended master secret, in DTLS1.2 a security attack

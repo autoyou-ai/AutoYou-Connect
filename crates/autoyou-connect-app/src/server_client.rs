@@ -171,6 +171,8 @@ pub struct ParsedServerInput {
 /// (`/otp {...}`, `/otp <fernet>`, `{"otp":...,"url":...}`, or `https://...`).
 pub fn inspect_server_input(raw: &str) -> Option<ParsedServerInput> {
     let trimmed = raw.trim();
+    let ay = if trimmed.starts_with("ay://") { Some(autoyou_connect::wire::ay::parse(trimmed, "p").ok()?) } else { None };
+    let trimmed = ay.as_ref().map_or(trimmed, |t| t.payload.as_str());
     if trimmed.is_empty() {
         return None;
     }
@@ -300,6 +302,15 @@ fn invite_without_address() -> ApiError {
 /// Resolve `(server_url, otp)` from raw input + optional password + optional code/OTP.
 pub fn resolve_server_credentials(raw: &str, password: &str, code_or_otp: &str) -> Result<(String, String), ApiError> {
     let trimmed = raw.trim();
+    let ay = if trimmed.starts_with("ay://") {
+        Some(
+            autoyou_connect::wire::ay::parse(trimmed, "p")
+                .map_err(|_| unreadable_invite("invalid", "invalid or expired invitation"))?,
+        )
+    } else {
+        None
+    };
+    let trimmed = ay.as_ref().map_or(trimmed, |t| t.payload.as_str());
     let body = trimmed.strip_prefix("/otp").map(|s| s.trim().replace("\\n", "\n")).unwrap_or_else(|| trimmed.to_string());
     let body = body.trim();
 
@@ -1356,6 +1367,9 @@ impl ServerSession {
     }
 
     pub async fn send_call(&self, event: &CallEvent) -> Result<(), ApiError> {
+        if !event.is_valid() {
+            return Err(ApiError::invalid("Invalid call control message"));
+        }
         if !self.permits("media") {
             return Err(ApiError::invalid("Calls are disabled for this device."));
         }

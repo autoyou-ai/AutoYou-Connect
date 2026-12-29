@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use std::{ops::Deref, sync::Arc};
 
 pub mod auth;
+pub mod ay;
 pub mod call;
 pub mod desktop;
 pub mod enrollment;

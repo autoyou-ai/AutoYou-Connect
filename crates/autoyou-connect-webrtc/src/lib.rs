@@ -55,7 +55,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{Mutex, mpsc, watch};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use zeroize::Zeroizing;
 
 const RELIABLE_LABEL: &str = "autoyou";
@@ -63,6 +63,8 @@ const MEDIA_LABEL: &str = "autoyou-media";
 const FRAGMENT_BYTES: usize = 16 * 1024 - 16;
 const MAX_FRAME_BYTES: usize = HEADER_BYTES + MEDIA_HEADER_BYTES + MAX_VIDEO_FRAME_BYTES;
 const MAX_SDP_BYTES: usize = 256 * 1024;
+/// Bytes a peer may hold in this host, assembled or not, until the application reads them.
+const MAX_INBOUND_BYTES: usize = 32 * 1024 * 1024;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, thiserror::Error)]
@@ -354,7 +356,9 @@ pub struct WebRtcLink {
     reliable: RtcChannel,
     media: RtcChannel,
     info: LinkInfo,
-    inbound: Mutex<mpsc::Receiver<Frame>>,
+    inbound: Mutex<mpsc::Receiver<(Frame, OwnedSemaphorePermit)>>,
+    /// Closing stops admission. Queued frames keep their permits until received or dropped.
+    budget: Arc<Semaphore>,
     send_lock: Mutex<()>,
     media_counter: AtomicU32,
     closed: watch::Receiver<Option<String>>,
@@ -366,18 +370,20 @@ impl WebRtcLink {
         let (tx, rx) = mpsc::channel(1024);
         let closed_tx = Arc::new(watch::channel(None).0);
         let closed = closed_tx.subscribe();
-        tokio::spawn(reassemble_reliable(reliable.clone(), tx.clone(), closed_tx.clone()));
-        tokio::spawn(reassemble_media(media.clone(), tx));
+        let budget = Arc::new(Semaphore::new(MAX_INBOUND_BYTES));
+        tokio::spawn(reassemble_reliable(reliable.clone(), tx.clone(), closed_tx.clone(), budget.clone()));
+        tokio::spawn(reassemble_media(media.clone(), tx, budget.clone()));
         let mut state = peer.closed_watch();
         let watcher = closed_tx.clone();
+        let inbound_budget = budget.clone();
         tokio::spawn(async move {
             loop {
                 if let Some(reason) = state.borrow().clone() {
-                    let _ = watcher.send(Some(reason));
+                    close_inbound(&watcher, &inbound_budget, reason);
                     return;
                 }
                 if state.changed().await.is_err() {
-                    let _ = watcher.send(Some("webrtc peer stopped".into()));
+                    close_inbound(&watcher, &inbound_budget, "webrtc peer stopped".into());
                     return;
                 }
             }
@@ -388,6 +394,7 @@ impl WebRtcLink {
             media,
             info,
             inbound: Mutex::new(rx),
+            budget,
             send_lock: Mutex::new(()),
             media_counter: AtomicU32::new(0),
             closed,
@@ -405,24 +412,74 @@ impl WebRtcLink {
     }
 }
 
-async fn reassemble_reliable(channel: RtcChannel, tx: mpsc::Sender<Frame>, closed: Arc<watch::Sender<Option<String>>>) {
+/// The peer driver, reliable reader and local caller can all notice the same shutdown.
+/// Fence new fragment charges before publishing the first reason, without draining the queue.
+fn close_inbound(closed: &watch::Sender<Option<String>>, budget: &Semaphore, reason: String) {
+    closed.send_if_modified(|state| {
+        if state.is_some() {
+            return false;
+        }
+        budget.close();
+        *state = Some(reason);
+        true
+    });
+}
+
+/// Charge `bytes` to the link's inbound budget, adding to the permit a partial frame already holds.
+fn charge(budget: &Arc<Semaphore>, held: &mut Option<OwnedSemaphorePermit>, bytes: usize) -> bool {
+    let Ok(count) = u32::try_from(bytes) else { return false };
+    let Ok(permit) = budget.clone().try_acquire_many_owned(count) else { return false };
+    match held {
+        Some(existing) => existing.merge(permit),
+        None => *held = Some(permit),
+    }
+    true
+}
+
+async fn reassemble_reliable(
+    channel: RtcChannel,
+    tx: mpsc::Sender<(Frame, OwnedSemaphorePermit)>,
+    closed: Arc<watch::Sender<Option<String>>>,
+    budget: Arc<Semaphore>,
+) {
     let mut buffer: Vec<u8> = Vec::new();
+    // Dropping this (link closed, task ended) returns an unfinished frame's bytes to the budget.
+    let mut held: Option<OwnedSemaphorePermit> = None;
     let reason = loop {
         let Some(msg) = channel.recv().await else { break "data channel closed".to_string() };
         if msg.is_string || msg.data.is_empty() {
             break "unexpected text message".into();
         }
-        let more = msg.data[0] == 1;
-        buffer.extend_from_slice(&msg.data[1..]);
-        if buffer.len() > MAX_FRAME_BYTES {
+        // The sender tags each fragment 1 (more follow) or 0 (last) and never exceeds FRAGMENT_BYTES.
+        let more = match msg.data[0] {
+            0 => false,
+            1 => true,
+            _ => break "unknown fragment tag".into(),
+        };
+        let piece = &msg.data[1..];
+        if piece.len() > FRAGMENT_BYTES {
+            break "fragment too large".into();
+        }
+        if buffer.len() + piece.len() > MAX_FRAME_BYTES {
             break "frame too large".into();
         }
+        if !charge(&budget, &mut held, piece.len()) {
+            break "inbound budget exceeded".into();
+        }
+        buffer.extend_from_slice(piece);
         if more {
             continue;
         }
+        let permit = match held.take() {
+            Some(permit) => permit,
+            None => match budget.clone().try_acquire_many_owned(0) {
+                Ok(permit) => permit,
+                Err(_) => break "link dropped".into(),
+            },
+        };
         match Frame::decode(&buffer) {
             Ok(frame) => {
-                if tx.send(frame).await.is_err() {
+                if tx.send((frame, permit)).await.is_err() {
                     break "link dropped".into();
                 }
             }
@@ -430,16 +487,19 @@ async fn reassemble_reliable(channel: RtcChannel, tx: mpsc::Sender<Frame>, close
         }
         buffer.clear();
     };
-    let _ = closed.send(Some(reason));
+    close_inbound(&closed, &budget, reason);
 }
 
-/// Fragment count and the fragments received so far for one media frame.
-type Partial = (u16, Vec<Option<Vec<u8>>>);
+/// Fragment count, the fragments received so far, and their share of the inbound budget.
+type Partial = (u16, Vec<Option<Vec<u8>>>, Option<OwnedSemaphorePermit>);
 
-async fn reassemble_media(channel: RtcChannel, tx: mpsc::Sender<Frame>) {
+async fn reassemble_media(channel: RtcChannel, tx: mpsc::Sender<(Frame, OwnedSemaphorePermit)>, budget: Arc<Semaphore>) {
     // Fragment header: frame number (u32), index (u16), count (u16).
     let mut partial: HashMap<u32, Partial> = HashMap::new();
     while let Some(msg) = channel.recv().await {
+        if budget.is_closed() {
+            break;
+        }
         if msg.is_string || msg.data.len() < 8 {
             continue;
         }
@@ -454,16 +514,20 @@ async fn reassemble_media(channel: RtcChannel, tx: mpsc::Sender<Frame>) {
             let newest = partial.keys().max().copied().unwrap_or(number);
             partial.retain(|n, _| newest.wrapping_sub(*n) < 4);
         }
-        let entry = partial.entry(number).or_insert_with(|| (count, vec![None; usize::from(count)]));
-        if entry.0 != count {
+        let entry = partial.entry(number).or_insert_with(|| (count, vec![None; usize::from(count)], None));
+        if entry.0 != count || entry.1[usize::from(index)].is_some() || data.len() - 8 > FRAGMENT_BYTES {
+            continue;
+        }
+        // Media is lossy: a fragment past the budget is dropped, not the link.
+        if !charge(&budget, &mut entry.2, data.len() - 8) {
             continue;
         }
         entry.1[usize::from(index)] = Some(data[8..].to_vec());
         if entry.1.iter().all(Option::is_some) {
-            let (_, parts) = partial.remove(&number).unwrap_or_default();
+            let Some((_, parts, permit)) = partial.remove(&number) else { continue };
             let bytes: Vec<u8> = parts.into_iter().flatten().flatten().collect();
-            if let Ok(frame) = Frame::decode(&bytes) {
-                let _ = tx.try_send(frame);
+            if let (Ok(frame), Some(permit)) = (Frame::decode(&bytes), permit) {
+                let _ = tx.try_send((frame, permit));
             }
         }
     }
@@ -531,7 +595,8 @@ impl Link for WebRtcLink {
 
     async fn recv(&self) -> Result<Frame, LinkError> {
         let mut inbound = self.inbound.lock().await;
-        if let Ok(frame) = inbound.try_recv() {
+        // The frame's permit drops here: the application now holds the bytes, not this link.
+        if let Ok((frame, _permit)) = inbound.try_recv() {
             return Ok(frame);
         }
         let mut closed = self.closed.clone();
@@ -539,16 +604,18 @@ impl Link for WebRtcLink {
             return Err(LinkError::Closed(reason));
         }
         tokio::select! {
-            frame = inbound.recv() => frame.ok_or_else(|| LinkError::Closed("webrtc link closed".into())),
+            frame = inbound.recv() => frame.map(|(frame, _permit)| frame).ok_or_else(|| {
+                LinkError::Closed(closed.borrow().clone().unwrap_or_else(|| "webrtc link closed".into()))
+            }),
             _ = closed.changed() => match inbound.try_recv() {
-                Ok(frame) => Ok(frame),
+                Ok((frame, _permit)) => Ok(frame),
                 Err(_) => Err(LinkError::Closed(closed.borrow().clone().unwrap_or_default())),
             },
         }
     }
 
     fn close(&self, _code: u32, reason: &str) {
-        let _ = self.closed_tx.send(Some(reason.to_string()));
+        close_inbound(&self.closed_tx, &self.budget, reason.to_string());
         self.peer.close();
     }
 
@@ -619,6 +686,10 @@ pub async fn upgrade_answer(incoming: IncomingStream, config: &WebRtcConfig, see
     }
     Ok(link)
 }
+
+#[cfg(test)]
+#[path = "bounds_tests.rs"]
+mod bounds_tests;
 
 #[cfg(test)]
 mod tests {

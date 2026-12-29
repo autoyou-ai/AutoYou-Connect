@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::crypto::{CryptoProvider, SupportedDtls12CipherSuite};
+use crate::SrtpProfile;
 use crate::crypto::{SupportedDtls13CipherSuite, SupportedKxGroup};
 use crate::dtls12::message::Dtls12CipherSuite;
 use crate::types::{Dtls13CipherSuite, NamedGroup};
@@ -77,6 +78,7 @@ pub struct Config {
     dtls12_cipher_suites: Option<Vec<Dtls12CipherSuite>>,
     dtls13_cipher_suites: Option<Vec<Dtls13CipherSuite>>,
     kx_groups: Option<Vec<NamedGroup>>,
+    srtp_profiles: Vec<SrtpProfile>,
     psk: Option<Psk>,
 }
 
@@ -98,8 +100,14 @@ impl Config {
             dtls12_cipher_suites: None,
             dtls13_cipher_suites: None,
             kx_groups: None,
+            srtp_profiles: SrtpProfile::ALL.to_vec(),
             psk: None,
         }
+    }
+
+    /// Enabled DTLS-SRTP profiles, in caller preference order.
+    pub fn srtp_profiles(&self) -> &[SrtpProfile] {
+        &self.srtp_profiles
     }
 
     /// Max transmission unit.
@@ -305,6 +313,7 @@ pub struct ConfigBuilder {
     dtls12_cipher_suites: Option<Vec<Dtls12CipherSuite>>,
     dtls13_cipher_suites: Option<Vec<Dtls13CipherSuite>>,
     kx_groups: Option<Vec<NamedGroup>>,
+    srtp_profiles: Vec<SrtpProfile>,
     psk: Option<Psk>,
 }
 
@@ -500,6 +509,13 @@ impl ConfigBuilder {
         self
     }
 
+    /// Configure the allowed SRTP profiles. Empty, duplicate, or oversized lists fail build().
+    /// Defaults retain the three existing profiles; SHA1-32 requires explicit selection.
+    pub fn srtp_profiles(mut self, profiles: &[SrtpProfile]) -> Self {
+        self.srtp_profiles = profiles.to_vec();
+        self
+    }
+
     /// Build the configuration.
     ///
     /// Validates timing settings and the crypto provider before returning the
@@ -512,6 +528,11 @@ impl ConfigBuilder {
     /// 4. RustCrypto provider (if `rust-crypto` feature is enabled)
     /// 5. Panic if no provider is available
     pub fn build(self) -> Result<Config, Error> {
+        if self.srtp_profiles.is_empty() || self.srtp_profiles.len() > 4
+            || self.srtp_profiles.iter().enumerate().any(|(index, profile)| self.srtp_profiles[..index].contains(profile))
+        {
+            return Err(ConfigError::InvalidSrtpProfiles.into());
+        }
         if self.handshake_timeout.is_zero() || self.handshake_timeout > MAX_TIMING_DURATION {
             return Err(ConfigError::InvalidHandshakeTimeout.into());
         }
@@ -643,6 +664,7 @@ impl ConfigBuilder {
             dtls12_cipher_suites: self.dtls12_cipher_suites,
             dtls13_cipher_suites: self.dtls13_cipher_suites,
             kx_groups: self.kx_groups,
+            srtp_profiles: self.srtp_profiles,
             psk: self.psk,
         })
     }

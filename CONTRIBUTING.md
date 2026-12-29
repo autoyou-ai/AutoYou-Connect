@@ -15,6 +15,10 @@ the desktop requirements.
 python scripts/validate.py
 ```
 
+Keep local Cargo dependencies inside this tree. Source validation and the
+committed-source exporter reject missing or out-of-tree dependencies before
+creating an export. A standalone build must not require the parent monorepo.
+
 On systems where Python is named `python3`, use that command. A full run
 builds everything and needs about 10 GB of free disk. It first lists any
 missing tool or library. The script

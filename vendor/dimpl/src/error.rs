@@ -416,6 +416,8 @@ pub enum CertificateError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SecurityError {
+    /// A server selected multiple SRTP profiles or a profile the client did not offer.
+    InvalidSrtpSelection,
     /// `HelloVerifyRequest` used an unsupported protocol version.
     UnsupportedHelloVerifyRequestVersion(ProtocolVersion),
     /// A server selected an unsupported protocol version.
@@ -538,6 +540,8 @@ pub enum TimeoutError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ConfigError {
+    /// SRTP profiles must contain one to four distinct supported profiles.
+    InvalidSrtpProfiles,
     /// The configured MTU is smaller than dimpl permits.
     MtuTooSmall {
         /// The configured MTU.
@@ -1092,6 +1096,7 @@ impl fmt::Display for CertificateError {
 impl fmt::Display for SecurityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidSrtpSelection => write!(f, "server selected an unadvertised or invalid SRTP profile"),
             Self::UnsupportedHelloVerifyRequestVersion(version) => {
                 write!(
                     f,
@@ -1232,6 +1237,7 @@ impl fmt::Display for TimeoutError {
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidSrtpProfiles => write!(f, "SRTP profiles must contain one to four distinct supported profiles"),
             Self::MtuTooSmall { mtu, minimum } => {
                 write!(f, "MTU {mtu} is too small (minimum {minimum})")
             }

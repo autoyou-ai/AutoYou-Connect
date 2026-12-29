@@ -311,6 +311,87 @@ pub async fn start_node(config: NodeConfig) -> Result<Arc<ConnectNodeHandle>, Co
     Ok(Arc::new(ConnectNodeHandle { node }))
 }
 
+/// Use only a one-shot route from an approved device's active Auto Pair
+/// exchange. None means the request was never sent. After dispatch even a
+/// timeout is terminal, so callers cannot submit the same offer twice.
+#[uniffi::export]
+pub async fn exchange_auto_pair(link: String, request: String, cache_dir: String) -> Result<Option<String>, ConnectFfiError> {
+    use autoyou_connect::{
+        ConnectTicket,
+        wire::{ay, now_ms},
+    };
+    fn invalid() -> ConnectFfiError {
+        ConnectFfiError::Failed { message: "Invalid or expired Auto Pair message".into() }
+    }
+    let invite = ay::parse(&link, "c").map_err(|_| invalid())?;
+    let inner = ConnectTicket::decode(&link).map_err(|_| invalid())?;
+    let command = ay::parse(&request, "p").map_err(|_| invalid())?;
+    if invite.key == "-"
+        || inner.security != SecurityMode::Invite
+        || inner.name.as_deref() != Some("AutoYou Pairing")
+        || inner.expires_at_ms.is_none()
+        || inner.expired(now_ms())
+        || !inner.services.is_empty()
+        || inner.pap.is_some()
+        || command.mode != "request"
+        || !command.payload.starts_with("/autopair\n")
+        || request.len() > 28000
+        || !std::path::Path::new(&cache_dir).is_absolute()
+    {
+        return Err(invalid());
+    }
+    run(async move {
+        let cache = std::env::var_os("AUTOYOU_TEST_ROOT").map(std::path::PathBuf::from).unwrap_or_else(|| cache_dir.into());
+        let Ok(dir) = tempfile::Builder::new().prefix("ay-pair-").tempdir_in(cache) else {
+            return Ok(None);
+        };
+        let mut options = NodeOptions::named("AutoYou Pairing Client");
+        options.state_dir = Some(dir.path().to_path_buf());
+        options.accept = false;
+        let mode = if cfg!(test) { NetworkMode::Loopback } else { NetworkMode::Public };
+        options.network = IrohConfig { mode, port: 0, advertise: Vec::new() };
+        let Ok(node) = ConnectNode::start(options).await else {
+            return Ok(None);
+        };
+        let result = async {
+            let credentials = Credentials::none();
+            let connect = node.join_quic(&link, &credentials);
+            let peer = match tokio::time::timeout(Duration::from_secs(15), connect).await {
+                Ok(Ok(session)) => session,
+                Err(_) | Ok(Err(NodeError::Transport(_) | NodeError::Connect(ConnectError::Link(_)))) => return Ok(None),
+                Ok(Err(e)) => return Err(e.into()),
+            };
+            let exchange = async {
+                if command.expires <= now_ms() / 1000 || invite.expires <= now_ms() / 1000 {
+                    return Err(invalid());
+                }
+                peer.chat(&request).await.map_err(|_| invalid())?;
+                while let Some(event) = peer.next_event().await {
+                    match event {
+                        SessionEvent::Chat { text, .. } => {
+                            let answer = ay::parse(&text, "p").map_err(|_| invalid())?;
+                            if answer.mode == "reply" && answer.payload.starts_with("/autopair_answer\n") {
+                                return Ok(Some(answer.payload));
+                            }
+                            break;
+                        }
+                        SessionEvent::Closed(_) => break,
+                        _ => {}
+                    }
+                }
+                Err(invalid())
+            };
+            let answer = tokio::time::timeout(Duration::from_secs(45), exchange).await;
+            peer.close("Auto Pair complete");
+            answer.unwrap_or_else(|_| Err(ConnectFfiError::Failed { message: "Auto Pair reply timed out".into() }))
+        }
+        .await;
+        node.shutdown().await;
+        result
+    })
+    .await?
+}
+
 /// Parse an `autoyou-connect://connect` link without connecting (for confirmation UI).
 #[uniffi::export]
 pub fn describe_link(link: String) -> Result<String, ConnectFfiError> {
@@ -403,7 +484,7 @@ impl ConnectNodeHandle {
         totp: Option<String>,
     ) -> Result<Arc<ConnectSession>, ConnectFfiError> {
         let node = self.node.clone();
-        let peer = run(async move { node.join(&link, &credentials(password, totp)).await }).await??;
+        let peer = run(async move { node.join_quic(&link, &credentials(password, totp)).await }).await??;
         Ok(ConnectSession::new(peer))
     }
 
@@ -489,6 +570,9 @@ impl ConnectSession {
     /// `{"event":"media_signal","call_id":"c1","signal":"offer","sdp":"..."}`.
     pub async fn send_call_event(&self, json: String) -> Result<(), ConnectFfiError> {
         let event: CallEvent = serde_json::from_str(&json).map_err(|e| ConnectFfiError::Failed { message: e.to_string() })?;
+        if !event.is_valid() {
+            return Err(ConnectError::Invalid("Invalid call control message".into()).into());
+        }
         let peer = self.peer.clone();
         Ok(run(async move { peer.call(&event).await }).await??)
     }
@@ -575,4 +659,47 @@ async fn cancelled_mobile_wait_preserves_next_event_and_shutdown_ends_reads() {
     app.shutdown().await;
     assert!(tokio::time::timeout(Duration::from_secs(2), app.next_event()).await.unwrap().is_none());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use autoyou_connect::wire::ay;
+
+    #[tokio::test]
+    async fn one_time_signaling_prefers_direct_and_supports_iroh_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut options = NodeOptions::named("AutoYou Pairing");
+        options.network.mode = NetworkMode::Loopback;
+        options.state_dir = Some(dir.path().join("host"));
+        let host = ConnectNode::start(options).await.unwrap();
+        host.host().set_security(SecurityMode::Invite, None, true, KdfParams::default()).unwrap();
+        for direct in [true, false] {
+            let mut ticket = host.ticket_struct(Some(Duration::from_secs(120))).unwrap();
+            if !direct {
+                ticket.quic = None;
+            }
+            let link = ticket.link().unwrap();
+            let request = ay::issue("p", "request", "/autopair\nsynthetic-offer", None, [None; 4], None).unwrap();
+            let answer = "/autopair_answer\nsynthetic-answer";
+            let cache = dir.path().to_string_lossy().into_owned();
+            let receive = async {
+                let session = host.next_session().await.unwrap();
+                assert_eq!(session.transport() == "noq", direct);
+                while let Some(event) = session.next_event().await {
+                    if let SessionEvent::Chat { text, .. } = event {
+                        assert_eq!(text, request);
+                        session.chat(&ay::issue("p", "reply", answer, None, [None; 4], None).unwrap()).await.unwrap();
+                        return session;
+                    }
+                }
+                panic!("No request received")
+            };
+            let exchange = exchange_auto_pair(link, request.clone(), cache);
+            let (_, result) =
+                tokio::time::timeout(Duration::from_secs(25), async { tokio::join!(receive, exchange) }).await.unwrap();
+            assert_eq!(result.unwrap().as_deref(), Some(answer));
+        }
+        host.shutdown().await;
+    }
 }

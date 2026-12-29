@@ -205,6 +205,60 @@ fn service_targets_parse_like_people_type_them() {
     assert!(ServiceSpec::parse("lan-proxy", "proxy://lan").unwrap().allow_private);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_service_waits_for_a_request_before_responding() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (host_session, peer, roots) = sessions().await;
+    tokio::spawn(serve_streams(host_session, ServiceTable::new()));
+    let local = forward(peer.clone(), "not-shared", "127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let mut socket = tokio::net::TcpStream::connect(local.local_addr).await.unwrap();
+    let mut byte = [0u8; 1];
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), socket.read(&mut byte)).await.is_err(),
+        "a TCP connection alone must not trigger an unsolicited HTTP response"
+    );
+
+    socket.write_all(b"GET / HTTP/1.1\r\nHost: app\r\nConnection: close\r\n\r\n").await.unwrap();
+    socket.shutdown().await.unwrap();
+    let mut reply = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut reply)).await.unwrap().unwrap();
+    let reply = String::from_utf8(reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 502"), "{reply}");
+    let (_, body) = reply.split_once("\r\n\r\n").unwrap();
+    assert_eq!(
+        body,
+        "AutoYou Connect: The other device isn't sharing this right now. Ask its owner to share it again, then reload this page.\n"
+    );
+
+    peer.close("done");
+    for root in roots {
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upstream_failure_hides_the_remote_address_and_os_error() {
+    let (host_session, peer, roots) = sessions().await;
+    tokio::spawn(async move {
+        let incoming = host_session.accept_stream().await.unwrap();
+        incoming.reject("upstream unreachable: 192.0.2.1:8080: Connection refused (os error 111)").await;
+    });
+    let local = forward(peer.clone(), "web", "127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let (status, body) =
+        tokio::time::timeout(Duration::from_secs(5), get(local.local_addr, "GET", "/", Vec::new())).await.unwrap();
+    assert_eq!(status, 502);
+    assert_eq!(
+        &body[..],
+        b"AutoYou Connect: The other device is connected, but this app isn't answering there. Check that it is running, then reload this page.\n"
+    );
+
+    peer.close("done");
+    for root in roots {
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
 async fn proxied(local: SocketAddr, request: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut socket = tokio::net::TcpStream::connect(local).await.unwrap();

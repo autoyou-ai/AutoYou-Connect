@@ -417,7 +417,8 @@ impl HostAuthority {
 
     /// Run the host side of enrollment on a freshly accepted link.
     pub async fn admit(&self, link: &dyn Link) -> Result<AdmitOutcome, ConnectError> {
-        let result = self.admit_inner(link).await;
+        let mut exchange = enroll::Exchange::new();
+        let result = self.admit_inner(link, &mut exchange).await;
         if let Err(error) = &result {
             let retry_after_ms = match error {
                 ConnectError::RateLimited(ms) => Some(*ms),
@@ -426,6 +427,7 @@ impl HostAuthority {
             let _ = enroll::send(
                 link,
                 &Record::Auth(AuthMessage::AuthResult { version: 1, ok: false, server_proof: None, retry_after_ms }),
+                &mut exchange,
             )
             .await;
             link.close(1, &error.to_string());
@@ -439,7 +441,7 @@ impl HostAuthority {
         if known { limiter.check_known(remote) } else { limiter.check(remote) }
     }
 
-    async fn admit_inner(&self, link: &dyn Link) -> Result<AdmitOutcome, ConnectError> {
+    async fn admit_inner(&self, link: &dyn Link, budget: &mut enroll::Exchange) -> Result<AdmitOutcome, ConnectError> {
         let info = link.info().clone();
         if info.initiator || info.remote_id == self.local_id {
             return Err(ConnectError::Denied("invalid link role".into()));
@@ -448,15 +450,14 @@ impl HostAuthority {
         if let Err(ms) = self.check_limit(&remote) {
             return Err(ConnectError::RateLimited(ms));
         }
-        let mut budget = enroll::MAX_PREAUTH_FRAMES;
         if info.protocol == PAIR_ALPN {
-            let grant = self.pair(link, &remote, &mut budget).await?;
-            match enroll::recv(link, &mut budget).await {
+            let grant = self.pair(link, &remote, budget).await?;
+            match enroll::recv(link, budget).await {
                 Ok(Record::Auth(AuthMessage::SessionContinue { .. })) => {}
                 Ok(_) => return Err(ConnectError::Denied("unexpected record after pairing".into())),
                 Err(_) => return Ok(AdmitOutcome::PairedOnly(remote)),
             }
-            let mut admitted = self.session(link, &remote, grant, None, &mut budget).await?;
+            let mut admitted = self.session(link, &remote, grant, None, budget).await?;
             admitted.paired_now = true;
             Ok(AdmitOutcome::Session(admitted))
         } else if info.protocol == SESSION_ALPN {
@@ -467,14 +468,14 @@ impl HostAuthority {
                 (state.password_every_session, state.security.needs_password())
             };
             let server_proof =
-                if every && needs_password { Some(self.password_exchange(link, &remote, &mut budget).await?) } else { None };
-            Ok(AdmitOutcome::Session(self.session(link, &remote, record.grant, server_proof, &mut budget).await?))
+                if every && needs_password { Some(self.password_exchange(link, &remote, budget).await?) } else { None };
+            Ok(AdmitOutcome::Session(self.session(link, &remote, record.grant, server_proof, budget).await?))
         } else {
             Err(ConnectError::Denied("unsupported protocol".into()))
         }
     }
 
-    async fn pair(&self, link: &dyn Link, remote: &str, budget: &mut usize) -> Result<ClientGrant, ConnectError> {
+    async fn pair(&self, link: &dyn Link, remote: &str, budget: &mut enroll::Exchange) -> Result<ClientGrant, ConnectError> {
         let secret = match enroll::recv(link, budget).await? {
             Record::Enrollment(Message { kind: Kind::Redeem, binding: Some(binding), .. }) => {
                 <[u8; 32]>::try_from(binding.as_slice()).map_err(|_| ConnectError::Denied("bad redemption".into()))?
@@ -537,7 +538,8 @@ impl HostAuthority {
         let mut grant = ClientGrant::connect_peer(remote, &device_id, &state.owner_key, &scopes, now + state.grant_lifetime_ms());
         grant.authorization_epoch = next_epoch;
         grant.validate(now)?;
-        let digest = self.send_challenge(link, remote, &grant, pair_generation, PAIR_ALPN, server_proof).await?;
+        let challenge = self.challenge(remote, &grant, pair_generation, server_proof)?;
+        let digest = self.send_challenge(link, challenge, PAIR_ALPN, budget).await?;
         self.await_confirm(link, &digest, budget).await?;
         self.update(|state| {
             if state.peers.get(remote) != existing.as_ref() || state.security != original_security || state.link != original_link
@@ -560,11 +562,16 @@ impl HostAuthority {
             Ok(())
         })?;
         lock(&self.limiter).succeeded(remote);
-        enroll::send(link, &Record::Enrollment(Message::ready(&digest))).await?;
+        enroll::send(link, &Record::Enrollment(Message::ready(&digest)), budget).await?;
         Ok(grant)
     }
 
-    async fn password_exchange(&self, link: &dyn Link, remote: &str, budget: &mut usize) -> Result<[u8; 32], ConnectError> {
+    async fn password_exchange(
+        &self,
+        link: &dyn Link,
+        remote: &str,
+        budget: &mut enroll::Exchange,
+    ) -> Result<[u8; 32], ConnectError> {
         let state = self.snapshot();
         let verifier = state.password.clone().ok_or(ConnectError::PasswordRequired)?;
         let salt = verifier.salt_bytes()?;
@@ -575,7 +582,7 @@ impl HostAuthority {
         }
         let challenge =
             AuthMessage::AuthChallenge { version: 1, methods, salt: b64(&salt), kdf: verifier.kdf, nonce: b64(&nonce) };
-        enroll::send(link, &Record::Auth(challenge)).await?;
+        enroll::send(link, &Record::Auth(challenge), budget).await?;
         let (client_nonce, client_proof, totp) = match enroll::recv(link, budget).await? {
             Record::Auth(AuthMessage::AuthProof { client_nonce, client_proof, totp, .. }) => (client_nonce, client_proof, totp),
             _ => return Err(ConnectError::Denied("expected password proof".into())),
@@ -610,15 +617,13 @@ impl HostAuthority {
         Ok(server_proof)
     }
 
-    async fn send_challenge(
+    fn challenge(
         &self,
-        link: &dyn Link,
         remote: &str,
         grant: &ClientGrant,
         generation: u64,
-        alpn: &[u8],
         server_proof: Option<[u8; 32]>,
-    ) -> Result<[u8; 32], ConnectError> {
+    ) -> Result<Challenge, ConnectError> {
         let state = self.snapshot();
         let mut capabilities = Map::new();
         capabilities.insert("application".into(), json!("peer"));
@@ -635,7 +640,7 @@ impl HostAuthority {
         if let Some(proof) = server_proof {
             capabilities.insert("server_proof".into(), json!(b64(&proof)));
         }
-        let challenge = Challenge {
+        Ok(Challenge {
             initiator_endpoint: remote.to_string(),
             acceptor_endpoint: self.local_text.clone(),
             nonce: random_bytes::<32>()?.to_vec(),
@@ -644,14 +649,23 @@ impl HostAuthority {
             expires_at_ms: grant.expires_at_ms,
             scopes: grant.scopes.clone(),
             capabilities,
-        };
+        })
+    }
+
+    async fn send_challenge(
+        &self,
+        link: &dyn Link,
+        challenge: Challenge,
+        alpn: &[u8],
+        budget: &mut enroll::Exchange,
+    ) -> Result<[u8; 32], ConnectError> {
         let info = link.info();
         let digest = challenge.binding_for_alpn(&info.exporter, &info.remote_id, &self.local_id, alpn)?;
-        enroll::send(link, &Record::Enrollment(Message::challenge(challenge))).await?;
+        enroll::send(link, &Record::Enrollment(Message::challenge(challenge)), budget).await?;
         Ok(digest)
     }
 
-    async fn await_confirm(&self, link: &dyn Link, digest: &[u8; 32], budget: &mut usize) -> Result<(), ConnectError> {
+    async fn await_confirm(&self, link: &dyn Link, digest: &[u8; 32], budget: &mut enroll::Exchange) -> Result<(), ConnectError> {
         match enroll::recv(link, budget).await? {
             Record::Enrollment(Message { kind: Kind::Confirm, binding: Some(binding), .. }) if proof_eq(&binding, digest) => {
                 Ok(())
@@ -666,7 +680,7 @@ impl HostAuthority {
         remote: &str,
         grant: ClientGrant,
         server_proof: Option<[u8; 32]>,
-        budget: &mut usize,
+        budget: &mut enroll::Exchange,
     ) -> Result<Admitted, ConnectError> {
         // Persist the new generation before offering it, so a crash can never
         // let an old generation be reused.
@@ -675,9 +689,10 @@ impl HostAuthority {
             peer.generation_floor = peer.generation_floor.checked_add(1).ok_or(ConnectError::NeedsPairing)?;
             Ok(peer.generation_floor)
         })?;
-        let digest = self.send_challenge(link, remote, &grant, generation, SESSION_ALPN, server_proof).await?;
+        let challenge = self.challenge(remote, &grant, generation, server_proof)?;
+        let digest = self.send_challenge(link, challenge, SESSION_ALPN, budget).await?;
         self.await_confirm(link, &digest, budget).await?;
-        enroll::send(link, &Record::Enrollment(Message::ready(&digest))).await?;
+        enroll::send(link, &Record::Enrollment(Message::ready(&digest)), budget).await?;
         let now = now_ms();
         let name = self.update(|state| {
             let peer = state.peers.get_mut(remote).ok_or(ConnectError::NeedsPairing)?;

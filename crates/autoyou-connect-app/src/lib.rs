@@ -7,6 +7,7 @@
 
 pub mod api;
 mod authenticator;
+mod call_cache;
 mod call_settings;
 pub mod dashboard;
 pub mod desktop;

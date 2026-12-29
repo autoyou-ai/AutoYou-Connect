@@ -4,7 +4,7 @@
 //! The shareable Connect ticket: everything a peer needs to reach and enroll
 //! with a host, without any rendezvous, signaling or account server.
 //!
-//! Connect owns a separate scheme so it can coexist with the AutoYou app:
+//! AutoYou and Connect share AY/1. The original Connect scheme remains readable:
 //!
 //! ```text
 //! autoyou-connect://connect#t=ayc1.<unpadded base64url(JSON)>
@@ -175,15 +175,28 @@ impl ConnectTicket {
         Ok(format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(json)))
     }
 
-    /// The canonical `autoyou-connect://connect#t=...` link.
+    /// The canonical AY/1 Connect link.
     pub fn link(&self) -> Result<String, ProtocolError> {
-        Ok(format!("{LINK}{}", self.encode()?))
+        let direct = self.endpoint.starts_with("quic://");
+        let quic = if direct { Some(self.endpoint.as_str()) } else { self.quic.as_deref() };
+        let iroh = self.endpoint.starts_with("endpoint").then_some(self.endpoint.as_str());
+        let rtc = self.webrtc.as_deref().filter(|v| v.starts_with("https://") || v.starts_with("wss://"));
+        crate::ay::issue(
+            "c",
+            self.security.as_str(),
+            &self.encode()?,
+            Some(&crate::identity::ticket_endpoint(&self.endpoint)?),
+            [quic, iroh, None, rtc],
+            self.expires_at_ms.map(|ms| ms / 1000),
+        )
     }
 
     /// Accepts Connect links, pasted legacy `autoyou://connect` links,
     /// `?t=`, the bare `ayc1.` payload, and surrounding whitespace.
     pub fn decode(text: &str) -> Result<Self, ProtocolError> {
         let text = text.trim();
+        let ay = text.starts_with("ay://").then(|| crate::ay::parse(text, "c")).transpose()?;
+        let text = ay.as_ref().map_or(text, |t| t.payload.as_str());
         let scheme = [SCHEME, "autoyou://"]
             .into_iter()
             .find(|scheme| text.get(..scheme.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme)));
@@ -203,6 +216,14 @@ impl ConnectTicket {
         let json = URL_SAFE_NO_PAD.decode(body).map_err(|_| ProtocolError::InvalidEnvelope)?;
         let ticket: Self = serde_json::from_slice(&json).map_err(|_| ProtocolError::InvalidEnvelope)?;
         ticket.validate()?;
+        if let Some(t) = ay {
+            if t.mode != ticket.security.as_str()
+                || (t.key != "-" && t.key != b64(&crate::identity::ticket_endpoint(&ticket.endpoint)?))
+                || ticket.expires_at_ms.is_some_and(|exp| exp <= crate::now_ms())
+            {
+                return Err(ProtocolError::InvalidEnvelope);
+            }
+        }
         Ok(ticket)
     }
 }
@@ -225,12 +246,12 @@ mod tests {
         assert!(text.starts_with(PREFIX));
         assert_eq!(ConnectTicket::decode(&text).unwrap(), ticket);
         let link = ticket.link().unwrap();
-        assert!(link.starts_with("autoyou-connect://connect#t=ayc1."));
+        assert!(link.starts_with("ay://c#1.c."));
         assert_eq!(ConnectTicket::decode(&format!("  {link}\n")).unwrap(), ticket);
         for prefix in ["AutoYou-Connect://connect?t=", "autoyou://connect#t=", "AutoYou://connect?t="] {
-            assert_eq!(ConnectTicket::decode(&link.replace(LINK, prefix)).unwrap(), ticket);
+            assert_eq!(ConnectTicket::decode(&format!("{prefix}{text}")).unwrap(), ticket);
         }
-        assert!(ConnectTicket::decode(&link.replace("connect#", "peer/add#")).is_err());
+        assert!(ConnectTicket::decode(&link.replace("ay://c#", "ay://l#")).is_err());
         assert_eq!(ticket.secret_bytes().unwrap(), [9; 32]);
         assert_eq!(ticket.endpoint_id().unwrap(), iroh_base::SecretKey::from_bytes(&[5; 32]).public().to_string());
     }

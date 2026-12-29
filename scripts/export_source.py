@@ -13,6 +13,37 @@ import tempfile
 import tomllib
 
 
+def check_cargo_dependencies(manifests: dict[str, dict]) -> None:
+    """Require every local Cargo dependency to exist inside the Connect export."""
+    def check(manifest: str, dependency: dict) -> None:
+        if "path" not in dependency:
+            return
+        path = dependency["path"]
+        if not isinstance(path, str) or not path or "\\" in path or ":" in path or path.startswith("/"):
+            raise ValueError(f"Nonportable local Cargo dependency in {manifest}")
+        parts = list(PurePosixPath(manifest).parent.parts)
+        for part in PurePosixPath(path).parts:
+            if part == "..":
+                if not parts:
+                    raise ValueError(f"Local Cargo dependency escapes Connect: {manifest}")
+                parts.pop()
+            elif part != ".":
+                parts.append(part)
+        target = PurePosixPath(*parts, "Cargo.toml").as_posix()
+        if target not in manifests:
+            raise ValueError(f"Local Cargo dependency is absent from Connect: {manifest}: {path}")
+
+    for manifest, value in manifests.items():
+        scopes = [value, value.get("workspace", {}), *value.get("target", {}).values()]
+        tables = [scope.get(kind, {}) for scope in scopes
+                  for kind in ("dependencies", "dev-dependencies", "build-dependencies")]
+        tables += list(value.get("patch", {}).values())
+        tables.append(value.get("replace", {}))
+        for table in tables:
+            for dependency in table.values():
+                if isinstance(dependency, dict):
+                    check(manifest, dependency)
+
 # Match families of internal URLs and paths without embedding real examples.
 PRIVATE_MARKERS = re.compile(
     rb"\b(?:partner[.][a-z0-9-]+[.]com/|staging[-.][a-z0-9.-]+[.][a-z]{2,}\b)"
@@ -71,6 +102,12 @@ def export_source(root: Path, destination: Path, revision: str = "HEAD") -> dict
                 if member.isfile():
                     with source.extractfile(member) as data:
                         check_public_content(member.name, data.read())
+            manifests = {}
+            for member in members:
+                if member.isfile() and PurePosixPath(member.name).name == "Cargo.toml":
+                    with source.extractfile(member) as stream:
+                        manifests[member.name] = tomllib.loads(stream.read().decode("utf-8"))
+            check_cargo_dependencies(manifests)
             destination.mkdir(parents=True)
             source.extractall(destination, members=members, filter="data")
     version = tomllib.loads((destination / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
