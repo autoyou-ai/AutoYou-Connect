@@ -105,6 +105,27 @@ pub fn issue(
 mod tests {
     use super::*;
     #[test]
+    fn published_conformance_vectors() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!("../../../protocol/ay-v1/vectors.json")).unwrap();
+        let now = now_ms() / 1000;
+        let rebase = |uri: &str| {
+            uri.replace(".1893456090.", &format!(".{}.", now + 90))
+                .replace(".1893456601.", &format!(".{}.", now + 601))
+                .replace(".1893456000.", &format!(".{now}."))
+        };
+        for case in vectors["valid"].as_array().unwrap() {
+            let uri = rebase(case["uri"].as_str().unwrap());
+            let action = case["action"].as_str().unwrap();
+            let ticket = parse(&uri, action).unwrap();
+            assert_eq!(ticket.mode, case["mode"].as_str().unwrap());
+            assert_eq!(ticket.payload, case["payload"].as_str().unwrap());
+        }
+        for case in vectors["invalid"].as_array().unwrap() {
+            assert!(parse(&rebase(case.as_str().unwrap()), "p").is_err());
+        }
+    }
+
+    #[test]
     fn strict_fragment_and_route_binding() {
         let link = issue("p", "reply", "/otp\nexample", None, [None; 4], None).unwrap();
         assert_eq!(parse(&link, "p").unwrap().payload, "/otp\nexample");

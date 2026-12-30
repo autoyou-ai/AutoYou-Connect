@@ -372,7 +372,7 @@ impl WebRtcLink {
         let closed = closed_tx.subscribe();
         let budget = Arc::new(Semaphore::new(MAX_INBOUND_BYTES));
         tokio::spawn(reassemble_reliable(reliable.clone(), tx.clone(), closed_tx.clone(), budget.clone()));
-        tokio::spawn(reassemble_media(media.clone(), tx, budget.clone()));
+        tokio::spawn(reassemble_media(media.clone(), tx, budget.clone(), closed_tx.subscribe()));
         let mut state = peer.closed_watch();
         let watcher = closed_tx.clone();
         let inbound_budget = budget.clone();
@@ -445,8 +445,17 @@ async fn reassemble_reliable(
     let mut buffer: Vec<u8> = Vec::new();
     // Dropping this (link closed, task ended) returns an unfinished frame's bytes to the budget.
     let mut held: Option<OwnedSemaphorePermit> = None;
+    let mut stopping = closed.subscribe();
     let reason = loop {
-        let Some(msg) = channel.recv().await else { break "data channel closed".to_string() };
+        if stopping.borrow().is_some() {
+            break "link closed".to_string();
+        }
+        let msg = tokio::select! {
+            biased;
+            _ = stopping.changed() => break "link closed".to_string(),
+            msg = channel.recv() => msg,
+        };
+        let Some(msg) = msg else { break "data channel closed".to_string() };
         if msg.is_string || msg.data.is_empty() {
             break "unexpected text message".into();
         }
@@ -479,7 +488,12 @@ async fn reassemble_reliable(
         };
         match Frame::decode(&buffer) {
             Ok(frame) => {
-                if tx.send((frame, permit)).await.is_err() {
+                let sent = tokio::select! {
+                    biased;
+                    _ = stopping.changed() => break "link closed".into(),
+                    result = tx.send((frame, permit)) => result,
+                };
+                if sent.is_err() {
                     break "link dropped".into();
                 }
             }
@@ -493,13 +507,24 @@ async fn reassemble_reliable(
 /// Fragment count, the fragments received so far, and their share of the inbound budget.
 type Partial = (u16, Vec<Option<Vec<u8>>>, Option<OwnedSemaphorePermit>);
 
-async fn reassemble_media(channel: RtcChannel, tx: mpsc::Sender<(Frame, OwnedSemaphorePermit)>, budget: Arc<Semaphore>) {
+async fn reassemble_media(
+    channel: RtcChannel,
+    tx: mpsc::Sender<(Frame, OwnedSemaphorePermit)>,
+    budget: Arc<Semaphore>,
+    mut stopping: watch::Receiver<Option<String>>,
+) {
     // Fragment header: frame number (u32), index (u16), count (u16).
     let mut partial: HashMap<u32, Partial> = HashMap::new();
-    while let Some(msg) = channel.recv().await {
-        if budget.is_closed() {
+    loop {
+        if stopping.borrow().is_some() || budget.is_closed() {
             break;
         }
+        let msg = tokio::select! {
+            biased;
+            _ = stopping.changed() => break,
+            msg = channel.recv() => msg,
+        };
+        let Some(msg) = msg else { break };
         if msg.is_string || msg.data.len() < 8 {
             continue;
         }

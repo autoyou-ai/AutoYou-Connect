@@ -156,3 +156,17 @@ The client can use the original Telegram route if no native channel opens.
 It must never resend an offer after an uncertain delivery. Native signaling
 delivers the WebRTC answer to the existing media session. Browser clients use
 the Telegram path. Never launch an operating system handler for an in-band frame.
+
+## Reference codec and conformance
+
+The [Python reference codec](../protocol/ay-v1/ay.py) uses only the standard library.
+It encodes and decodes envelopes and performs no network operations. It does
+not implement authentication, invitation redemption, a transport, or a user
+approval interface. Implementations must supply those separately.
+
+The [conformance vectors](../protocol/ay-v1/vectors.json) use a fixed Unix time and
+synthetic payloads. They exercise every action and mode, including route fields
+and malformed envelopes. The payloads are parser examples and cannot establish
+a connection. Run the reference tests with
+`python3 -m unittest discover -s scripts/tests -p test_ay_reference.py` from
+the repository root. The Rust wire tests also read the same vectors.
