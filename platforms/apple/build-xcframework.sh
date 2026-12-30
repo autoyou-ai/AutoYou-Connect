@@ -34,6 +34,11 @@ headers="$generated/headers"
 mkdir "$headers"
 cp "$generated/autoyou_connect_ffiFFI.h" "$headers/"
 cp "$generated/autoyou_connect_ffiFFI.modulemap" "$headers/module.modulemap"
+# Xcode merges static iOS libraries into one include directory. Give the
+# Connect module its own subdirectory so other C modules can coexist.
+ios_headers="$generated/ios-headers"
+mkdir -p "$ios_headers/autoyou_connect_ffiFFI"
+cp "$headers/autoyou_connect_ffiFFI.h" "$headers/module.modulemap" "$ios_headers/autoyou_connect_ffiFFI/"
 lib=libautoyou_connect_ffi.a
 mkdir -p "$target_dir/ios-sim" "$target_dir/macos"
 lipo -create "$target_dir/aarch64-apple-ios-sim/release/$lib" "$target_dir/x86_64-apple-ios/release/$lib" -output "$target_dir/ios-sim/$lib"
@@ -41,8 +46,8 @@ lipo -create "$target_dir/aarch64-apple-darwin/release/$lib" "$target_dir/x86_64
 rm -rf "$out/AutoYouConnectFFI.xcframework"
 mkdir -p "$out/Sources/AutoYouConnect"
 xcodebuild -create-xcframework \
-    -library "$target_dir/aarch64-apple-ios/release/$lib" -headers "$headers" \
-    -library "$target_dir/ios-sim/$lib" -headers "$headers" \
+    -library "$target_dir/aarch64-apple-ios/release/$lib" -headers "$ios_headers" \
+    -library "$target_dir/ios-sim/$lib" -headers "$ios_headers" \
     -library "$target_dir/macos/$lib" -headers "$headers" \
     -output "$out/AutoYouConnectFFI.xcframework"
 cp "$generated/autoyou_connect_ffi.swift" "$out/Sources/AutoYouConnect/"
