@@ -9,6 +9,7 @@
 package me.autoyou.connect
 
 import android.annotation.SuppressLint
+import android.app.Dialog
 import android.content.Intent
 import android.Manifest
 import android.net.Uri
@@ -23,10 +24,17 @@ import android.os.Bundle
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
+import org.json.JSONObject
 import uniffi.autoyou_connect_ffi.AppEngine
 import uniffi.autoyou_connect_ffi.startApp
 import uniffi.autoyou_connect_ffi.installAndroidCredentials
@@ -36,6 +44,7 @@ class ConnectWebViewActivity : ComponentActivity() {
     private var engine: AppEngine? = null
     private lateinit var webView: WebView
     private var dashboard: Uri? = null
+    private var sharedApp: Dialog? = null
     private var pending: PermissionRequest? = null
     private val permissions = mapOf(
         PermissionRequest.RESOURCE_AUDIO_CAPTURE to Manifest.permission.RECORD_AUDIO,
@@ -61,10 +70,19 @@ class ConnectWebViewActivity : ComponentActivity() {
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
-                    !isDashboard(request.url)
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    if (isDashboard(request.url)) return false
+                    if (request.isForMainFrame && view.url?.let { isDashboard(Uri.parse(it)) } == true) {
+                        reviewForward(request.url)
+                    }
+                    return true
+                }
             }
             settings.javaScriptEnabled = true
+            // Apps opens a window after the local forward has been established.
+            // Route it through the main-frame check without replacing the dashboard.
+            settings.javaScriptCanOpenWindowsAutomatically = true
+            settings.setSupportMultipleWindows(false)
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
             webChromeClient = object : WebChromeClient() {
@@ -94,7 +112,12 @@ class ConnectWebViewActivity : ComponentActivity() {
                 return@launch
             }
             engine = started
-            if (!isExportedShell()) started.setRole("client")
+            if (!isExportedShell()) {
+                // An embedded client has already completed the enclosing app's setup.
+                // Keep the invitation review in front and leave hosting disabled.
+                started.setRole("client")
+                started.call("onboard", "{}")
+            }
             val url = started.startLocalUi()
             dashboard = Uri.parse(url)
             val incoming = intent?.data?.toString()?.takeIf {
@@ -107,8 +130,72 @@ class ConnectWebViewActivity : ComponentActivity() {
     private fun isExportedShell(): Boolean =
         packageManager.getActivityInfo(componentName, 0).exported
 
+    private fun reviewForward(target: Uri) {
+        val current = engine ?: return
+        if (sharedApp != null || target.scheme != "http" || target.host != "127.0.0.1" ||
+            target.userInfo != null || target.port !in 1..65535 || target.port == dashboard?.port) return
+        lifecycleScope.launch {
+            val allowed = try {
+                val forwards = JSONObject(current.call("state", "{}")).getJSONArray("forwards")
+                (0 until forwards.length()).any { forwards.getJSONObject(it).optString("url") == target.toString() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (engine !== current || sharedApp != null || isFinishing || isDestroyed) return@launch
+            if (allowed) showForward(target)
+            else Toast.makeText(this@ConnectWebViewActivity, "This app is no longer shared.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showForward(target: Uri) {
+        val dialog = Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar)
+        val page = WebView(this).apply {
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val next = request.url
+                    return next.scheme != target.scheme || next.encodedAuthority != target.encodedAuthority
+                }
+            }
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
+                val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                insets
+            }
+            addView(Button(context).apply {
+                text = "Back to Connect"
+                setOnClickListener { dialog.dismiss() }
+            })
+            addView(page, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        dialog.setContentView(content)
+        dialog.setOnDismissListener {
+            content.removeView(page)
+            page.destroy()
+            sharedApp = null
+        }
+        sharedApp = dialog
+        dialog.show()
+        page.loadUrl(target.toString())
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (dashboard == null) {
+            // The initial page will receive this invitation when the engine is ready.
+            setIntent(intent)
+            return
+        }
         forwardDeepLink(intent)
     }
 
@@ -122,6 +209,7 @@ class ConnectWebViewActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        sharedApp?.dismiss()
         val current = engine
         engine = null
         pending?.deny()
