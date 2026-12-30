@@ -235,7 +235,10 @@ impl AppEngine {
 
     /// Set operating role dynamically (`both`, `host`, or `client`).
     pub async fn set_role(&self, role: String) -> Result<(), ConnectFfiError> {
-        self.engine.set_role(&role)?;
+        // Role changes start or stop pairing services. Swift and Kotlin poll
+        // this future on their own executors, outside Tokio.
+        let engine = self.engine.clone();
+        run(async move { engine.set_role(&role) }).await??;
         Ok(())
     }
 
@@ -665,6 +668,24 @@ async fn cancelled_mobile_wait_preserves_next_event_and_shutdown_ends_reads() {
 mod tests {
     use super::*;
     use autoyou_connect::wire::ay;
+
+    #[test]
+    fn mobile_role_change_can_be_polled_outside_tokio() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = runtime().block_on(start_app(dir.path().to_string_lossy().into_owned(), "loopback".into())).unwrap();
+        for role in ["client", "both"] {
+            assert!(tokio::runtime::Handle::try_current().is_err());
+            let mut change = Box::pin(app.set_role(role.into()));
+            match change.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(result) => result.unwrap(),
+                Poll::Pending => runtime().block_on(change).unwrap(),
+            }
+        }
+        runtime().block_on(app.shutdown());
+    }
 
     #[tokio::test]
     async fn one_time_signaling_prefers_direct_and_supports_iroh_only() {
