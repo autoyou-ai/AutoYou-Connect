@@ -24,6 +24,9 @@ edition = "2024"
 rust-version = "1.91"
 publish = false
 license = "Apache-2.0"
+repository = "https://github.com/autoyou-ai/AutoYou-Connect"
+homepage = "https://autoyou-ai.github.io/AutoYou-Connect/"
+readme = "README.md"
 
 [workspace.dependencies]
 # Pin transport dependencies and exercise wire compatibility with the server.

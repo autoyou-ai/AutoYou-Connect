@@ -121,19 +121,20 @@ fn len_prefixed(value: &[u8]) -> Result<Vec<u8>, CPaceError> {
 
 fn derive_generator(password: &str, purpose: &str, sid: &[u8; SID_LENGTH]) -> Result<RistrettoPoint, CPaceError> {
     let dsi_field = len_prefixed(DSI)?;
-    let pw_field = len_prefixed(password.as_bytes())?;
+    let pw_field = Zeroizing::new(len_prefixed(password.as_bytes())?);
     let prefix_len = dsi_field.len() + pw_field.len();
     let pad_len = (HASH_BLOCK_SIZE - (prefix_len % HASH_BLOCK_SIZE)) % HASH_BLOCK_SIZE;
 
-    let mut input = Vec::with_capacity(prefix_len + pad_len + 2 + purpose.len() + 2 + SID_LENGTH);
+    let mut input = Zeroizing::new(Vec::with_capacity(prefix_len + pad_len + 2 + purpose.len() + 2 + SID_LENGTH));
     input.extend_from_slice(&dsi_field);
     input.extend_from_slice(&pw_field);
-    input.resize(input.len() + pad_len, 0u8);
+    let padded_len = input.len() + pad_len;
+    input.resize(padded_len, 0u8);
     input.extend_from_slice(&len_prefixed(purpose.as_bytes())?);
     input.extend_from_slice(&len_prefixed(sid)?);
 
-    let wide = Blake2b512::digest(&input);
-    let mut wide_arr = [0u8; 64];
+    let wide = Blake2b512::digest(&*input);
+    let mut wide_arr = Zeroizing::new([0u8; 64]);
     wide_arr.copy_from_slice(&wide);
     Ok(RistrettoPoint::from_uniform_bytes(&wide_arr))
 }

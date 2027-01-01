@@ -127,6 +127,31 @@
     return { url: String(decrypted.url || '').replace(/\/+$/, ''), otp: String(decrypted.otp || code || '').trim() };
   }
 
+  const SAFE_BLOB_TYPES = new Set([
+    'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif',
+    'audio/webm', 'audio/ogg', 'audio/opus', 'audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/flac',
+    'video/webm', 'video/mp4', 'video/quicktime', 'text/plain',
+  ]);
+  function safeBlobType(mime) {
+    const clean = typeof mime === 'string' ? mime.trim().toLowerCase() : '';
+    return SAFE_BLOB_TYPES.has(clean) ? clean : 'application/octet-stream';
+  }
+  function filterIceServers(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const item of list.slice(0, 8)) {
+      if (!item || typeof item !== 'object') continue;
+      const rawUrls = typeof item.urls === 'string' ? [item.urls] : Array.isArray(item.urls) ? item.urls : [];
+      const urls = rawUrls.filter((u) => typeof u === 'string' && u.length <= 256 && /^stuns?:|^turns?:/i.test(u.trim())).slice(0, 4);
+      if (!urls.length) continue;
+      const entry = { urls };
+      if (typeof item.username === 'string' && item.username) entry.username = item.username;
+      if (typeof item.credential === 'string' && item.credential) entry.credential = item.credential;
+      out.push(entry);
+    }
+    return out;
+  }
+
   const replies = new Map();
   function addBubble(text, mine = false, downloadBlob = null, filename = '', meta = {}) {
     const id = meta.original_message_id;
@@ -295,7 +320,7 @@
               const raw = atob(att.data.replace(/^data:[^,]+,/, ''));
               if (att.size_bytes && Number(att.size_bytes) !== raw.length) throw Error();
               const bytes = Uint8Array.from(raw, ch => ch.charCodeAt(0));
-              const blob = new Blob([bytes], { type: att.mimetype || 'application/octet-stream' });
+              const blob = new Blob([bytes], { type: safeBlobType(att.mimetype) });
               addBubble(att.caption || att.filename || 'Attachment', false, blob, att.filename);
             } catch { addBubble('This attachment could not be opened. Ask for it again.'); }
           }
@@ -370,7 +395,7 @@
       if (parsed.end || !bytes.length) break;
     }
     if (offset !== size) throw plainError('Ask for it again.', `got ${offset} of ${att.size_bytes} bytes`);
-    const blob = new Blob(chunks, { type: att.mimetype || 'application/octet-stream' });
+    const blob = new Blob(chunks, { type: safeBlobType(att.mimetype) });
     addBubble(`Received ${att.filename} (${fileSize(offset)})`, false, blob, att.filename);
   }
 
@@ -414,7 +439,11 @@
         throw plainError('Your AutoYou server did not accept the code or password. The code may have expired, so get a new one and try again.', authJson.error || 'Authentication failed.');
       }
       resetChannel();
-      state.sessionId = authJson.session_id || authJson.sessionId;
+      const rawSessionId = String(authJson.session_id || authJson.sessionId || '');
+      if (!/^[A-Za-z0-9._-]{1,128}$/.test(rawSessionId)) {
+        throw plainError('Your AutoYou server sent an unexpected session identifier. Try connecting again.', 'Invalid session_id');
+      }
+      state.sessionId = rawSessionId;
       state.serverName = authJson.server_name || authJson.serverName || 'AutoYou server';
       if (state.url !== url) {
         for (const file of $('messages').querySelectorAll('a[download]')) URL.revokeObjectURL(file.href);
@@ -424,7 +453,7 @@
       }
       state.url = url;
 
-      const pc = new RTCPeerConnection({ iceServers: authJson.iceServers || [] });
+      const pc = new RTCPeerConnection({ iceServers: filterIceServers(authJson.iceServers) });
       state.pc = pc;
       const dc = pc.createDataChannel('chat');
       state.dc = dc;
@@ -442,7 +471,7 @@
         const t = setTimeout(r, 2500);
         pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); r(); } };
       });
-      const sigRes = await fetch(`${url}/signal/${state.sessionId}`, {
+      const sigRes = await fetch(`${url}/signal/${encodeURIComponent(state.sessionId)}`, {
         method: 'POST', redirect: 'error', credentials: 'omit',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type: 'offer', sdp: pc.localDescription.sdp, client_display_name: 'Chrome Connect', platform: 'chrome' }),
@@ -542,7 +571,7 @@
     chrome.runtime.sendMessage({ type: 'open-tab', url });
   };
   $('btn-enable-proxy').onclick = () => {
-    const [, host, port] = /^(?:http:\/\/)?([a-z0-9.-]+):(\d{1,5})\/?$/i.exec($('proxy-addr').value.trim()) || [];
+    const [, host, port] = /^(?:http:\/\/)?(\[::1\]|127\.0\.0\.1|localhost):(\d{1,5})\/?$/i.exec($('proxy-addr').value.trim()) || [];
     if (!host || Number(port) < 1 || Number(port) > 65535) { $('proxy-status').textContent = 'Copy the address from AutoYou Connect and paste it here. It looks like 127.0.0.1:54321.'; return; }
     chrome.storage?.local.set({ proxyAddr: `${host}:${port}` });
     chrome.runtime.sendMessage({ type: 'set-proxy', host, port: Number(port) }, (res) => {

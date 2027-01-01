@@ -42,3 +42,9 @@ pub fn random_bytes<const N: usize>() -> Result<[u8; N], AuthError> {
     SystemRandom::new().fill(&mut out).map_err(|_| AuthError::Random)?;
     Ok(out)
 }
+
+/// Constant-time equality comparison for secret byte slices.
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    use subtle::ConstantTimeEq;
+    a.len() == b.len() && bool::from(a.ct_eq(b))
+}

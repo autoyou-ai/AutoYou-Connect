@@ -36,7 +36,7 @@ param(
     [string]$PfxPassword = $env:AUTOYOU_WIN_PFX_PASSWORD,
     [string]$ArtifactSigningDlibPath = $env:AUTOYOU_WIN_ARTIFACT_SIGNING_DLIB,
     [string]$ArtifactSigningMetadataPath = $env:AUTOYOU_WIN_ARTIFACT_SIGNING_METADATA,
-    [string]$TimestampUrl = $(if ($env:AUTOYOU_WIN_TIMESTAMP_URL) { $env:AUTOYOU_WIN_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }),
+    [string]$TimestampUrl = $(if ($env:AUTOYOU_WIN_TIMESTAMP_URL) { $env:AUTOYOU_WIN_TIMESTAMP_URL } else { "https://timestamp.digicert.com" }),
     [string]$Description = "AutoYou Connect",
     [string]$DescriptionUrl = "https://www.autoyou.me/downloads/",
     [switch]$PreflightOnly,
@@ -84,8 +84,6 @@ if ([string]::IsNullOrWhiteSpace($OutputDir)) {
 }
 
 function Resolve-SignTool {
-    $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
     $roots = @(
         "${env:ProgramFiles(x86)}\Windows Kits\10\bin",
         "${env:ProgramFiles}\Windows Kits\10\bin"
@@ -96,6 +94,8 @@ function Resolve-SignTool {
                  Sort-Object FullName -Descending | Select-Object -First 1
         if ($found) { return $found.FullName }
     }
+    $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
     throw "signtool.exe not found. Install the Windows 10/11 SDK."
 }
 
@@ -132,22 +132,35 @@ function Invoke-AuthenticodeSign {
     if ($Mode -eq "unsigned-dev") { return }
     Write-Step "Signing $(Split-Path -Leaf $TargetPath) ($Mode)..."
     $args = @("sign", "/fd", "SHA256", "/tr", $TimestampUrl, "/td", "SHA256", "/d", $Description, "/du", $DescriptionUrl)
-    switch ($Mode) {
-        "thumbprint" {
-            $args += @("/sha1", ($CertThumbprint -replace "\s", "").ToUpperInvariant())
+    $importedThumbprint = $null
+    try {
+        switch ($Mode) {
+            "thumbprint" {
+                $args += @("/sha1", ($CertThumbprint -replace "\s", "").ToUpperInvariant())
+            }
+            "pfx" {
+                # Import transiently into CurrentUser\My so the PFX password never appears on signtool's command line.
+                $securePw = if ($PfxPassword) { ConvertTo-SecureString $PfxPassword -AsPlainText -Force } else { $null }
+                $importParams = @{ FilePath = $PfxPath; CertStoreLocation = "Cert:\CurrentUser\My" }
+                if ($securePw) { $importParams.Password = $securePw }
+                $cert = Import-PfxCertificate @importParams
+                if (-not $cert -or -not $cert.Thumbprint) { throw "Failed to import PFX certificate from $PfxPath" }
+                $importedThumbprint = $cert.Thumbprint.ToUpperInvariant()
+                $args += @("/sha1", $importedThumbprint)
+            }
+            "azure-artifact-signing" {
+                $args += @("/v", "/dlib", $ArtifactSigningDlibPath, "/dmdf", $ArtifactSigningMetadataPath)
+            }
         }
-        "pfx" {
-            $args += @("/f", $PfxPath)
-            if ($PfxPassword) { $args += @("/p", $PfxPassword) }
+        $args += $TargetPath
+        & $SignTool @args
+        if ($LASTEXITCODE -ne 0) {
+            throw "signtool sign failed for $TargetPath (exit $LASTEXITCODE)"
         }
-        "azure-artifact-signing" {
-            $args += @("/v", "/dlib", $ArtifactSigningDlibPath, "/dmdf", $ArtifactSigningMetadataPath)
+    } finally {
+        if ($importedThumbprint) {
+            Remove-Item -LiteralPath "Cert:\CurrentUser\My\$importedThumbprint" -Force -ErrorAction SilentlyContinue
         }
-    }
-    $args += $TargetPath
-    & $SignTool @args
-    if ($LASTEXITCODE -ne 0) {
-        throw "signtool sign failed for $TargetPath (exit $LASTEXITCODE)"
     }
     & $SignTool verify /pa /v $TargetPath | Out-Null
     if ($LASTEXITCODE -ne 0) {

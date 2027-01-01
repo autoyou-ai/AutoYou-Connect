@@ -4,7 +4,7 @@
 # Reproducible Ubuntu 24.04 x86_64 builder for AutoYou Connect (Desktop GUI + CLI).
 # Produces AutoYou-Connect-<version>-Ubuntu-x86_64.deb (+ .sha256) and .tar.gz (+ .sha256).
 
-FROM ubuntu:24.04
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 ENV DEBIAN_FRONTEND=noninteractive \
     CARGO_HOME=/usr/local/cargo \
@@ -28,7 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Keep in step with the toolchain in .github/workflows/release.yml.
 ARG RUST_VERSION=1.101.0
-RUN curl -fsSL --proto '=https' https://sh.rustup.rs -o /tmp/rustup.sh \
+RUN curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs -o /tmp/rustup.sh \
     && sh /tmp/rustup.sh -y --profile minimal --default-toolchain "$RUST_VERSION" \
     && rm /tmp/rustup.sh
 

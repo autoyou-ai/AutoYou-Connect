@@ -41,7 +41,7 @@ use subtle_eq::ct_eq32;
 mod subtle_eq {
     /// Constant-time comparison of two 32-byte secrets.
     pub fn ct_eq32(a: &[u8; 32], b: &[u8; 32]) -> bool {
-        a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+        autoyou_connect_auth::ct_eq(a, b)
     }
 }
 
@@ -531,10 +531,10 @@ impl HostAuthority {
         let original_link = state.link.clone();
         let pair_generation = existing.as_ref().and_then(|p| p.generation_floor.checked_add(1)).unwrap_or(1);
         let next_epoch = existing.as_ref().map(|p| p.grant.authorization_epoch.saturating_add(1)).unwrap_or(1);
-        let device_id = existing
-            .as_ref()
-            .map(|p| p.grant.device_id.clone())
-            .unwrap_or_else(|| format!("connect-device-{}", b64(&random_bytes::<12>().unwrap_or([0; 12]))));
+        let device_id = match existing.as_ref() {
+            Some(peer) => peer.grant.device_id.clone(),
+            None => format!("connect-device-{}", b64(&random_bytes::<12>()?)),
+        };
         let mut grant = ClientGrant::connect_peer(remote, &device_id, &state.owner_key, &scopes, now + state.grant_lifetime_ms());
         grant.authorization_epoch = next_epoch;
         grant.validate(now)?;

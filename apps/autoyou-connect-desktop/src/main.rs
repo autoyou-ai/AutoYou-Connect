@@ -135,17 +135,25 @@ fn open_browser_url(app: &AppHandle, url: &str) -> Result<(), String> {
 /// in the default browser. Other URLs are refused.
 #[tauri::command]
 fn open_url(app: AppHandle, url: String) -> Result<(), String> {
-    let local = tauri::Url::parse(&url).is_ok_and(|u| {
-        u.scheme() == "http"
+    let parsed = tauri::Url::parse(&url).ok();
+    let allowed = parsed.as_ref().is_some_and(|u| {
+        let local = u.scheme() == "http"
             && u.username().is_empty()
             && u.password().is_none()
             && u.port().is_some()
-            && u.host_str().is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]") || h.ends_with(".localhost"))
+            && u.host_str().is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]") || h.ends_with(".localhost"));
+        let cloud_auth = u.scheme() == "https"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.host_str() == Some("app.autoyou.me")
+            && u.port().is_none()
+            && u.path().starts_with("/v1/auth/");
+        local || cloud_auth
     });
-    if !local && !url.starts_with("https://app.autoyou.me/v1/auth/") {
+    if !allowed {
         return Err("AutoYou Connect can only open pages on this computer and the AutoYou Cloud sign-in page.".into());
     }
-    open_browser_url(&app, &url)
+    open_browser_url(&app, parsed.as_ref().map(tauri::Url::as_str).unwrap_or(&url))
 }
 
 /// Reveal a completed transfer file in Finder (macOS), Explorer (Windows), or the file manager (Linux).
@@ -156,20 +164,14 @@ fn reveal_file(app: AppHandle, state: State<'_, Shared>, id: String) -> Result<(
         .local_path
         .filter(|p| p.is_file())
         .ok_or_else(|| "This file is not on this computer. It may still be arriving, or it was moved or deleted.".to_string())?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
-        // NSWorkspace, so it also works inside the App Sandbox.
+        // Uses NSWorkspace on macOS (App Sandbox safe) and SHOpenFolderAndSelectItems on Windows
+        // (avoids `explorer /select,<path>` comma-splitting issues).
         app.opener().reveal_item_in_dir(&path).map_err(|e| plain_error(FOLDER_FAILED, e))?;
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = &app;
-    #[cfg(windows)]
-    {
-        std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
-            .spawn()
-            .map_err(|e| plain_error(FOLDER_FAILED, e))?;
-    }
     #[cfg(target_os = "linux")]
     autoyou_connect_app::linux::reveal_file(&path).map_err(|e| plain_error(FOLDER_FAILED, e))?;
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]

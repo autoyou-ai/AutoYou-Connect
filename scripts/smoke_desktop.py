@@ -17,20 +17,22 @@ import time
 
 @contextmanager
 def isolated_profile():
-    # A WebKit child can finish a cache write just after the app exits.
-    # Retry only that race, and let persistent cleanup failures fail the job.
+    # A WebKit or WebView2 child can finish a cache write or release EBWebView\lockfile
+    # just after the app exits. Retry only those transient races, and let persistent
+    # cleanup failures fail the job.
     profile = tempfile.TemporaryDirectory(prefix="ayc-desktop-smoke-")
     try:
         yield profile.name
     finally:
-        for attempt in range(6):
+        for attempt in range(20):
             try:
                 profile.cleanup()
                 break
             except OSError as error:
-                if error.errno != errno.ENOTEMPTY or attempt == 5:
+                transient = error.errno in (errno.ENOTEMPTY, errno.EACCES) or getattr(error, "winerror", None) == 32
+                if not transient or attempt == 19:
                     raise
-                time.sleep(0.1 * (attempt + 1))
+                time.sleep(0.15 * (attempt + 1))
 
 
 def smoke(binary: Path, timeout: int = 90) -> dict:

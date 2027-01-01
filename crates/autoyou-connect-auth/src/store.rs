@@ -58,12 +58,22 @@ fn platform_dir() -> PathBuf {
     PathBuf::from(".me.autoyou.connect")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkSecret {
     pub secret: String,
     #[serde(default)]
     pub expires_at_ms: Option<u64>,
     pub created_at_ms: u64,
+}
+
+impl std::fmt::Debug for LinkSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkSecret")
+            .field("secret", &"<redacted>")
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("created_at_ms", &self.created_at_ms)
+            .finish()
+    }
 }
 
 impl LinkSecret {
@@ -78,11 +88,17 @@ impl LinkSecret {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TotpRecord {
     pub secret_base32: String,
     #[serde(default)]
     pub last_step: Option<u64>,
+}
+
+impl std::fmt::Debug for TotpRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TotpRecord").field("secret_base32", &"<redacted>").field("last_step", &self.last_step).finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +239,11 @@ impl StateDir {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self, AuthError> {
         let root = root.into();
         std::fs::create_dir_all(&root).map_err(storage)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+        }
         Ok(Self { root })
     }
 

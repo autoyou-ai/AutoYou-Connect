@@ -87,7 +87,7 @@ impl std::str::FromStr for SecurityMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectTicket {
     pub v: u8,
@@ -112,6 +112,23 @@ pub struct ConnectTicket {
     /// Optional Personal Agent Protocol (Poppy v1.0) offline-pairing capability metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pap: Option<crate::pap::PapTicketMetadata>,
+}
+
+impl std::fmt::Debug for ConnectTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectTicket")
+            .field("v", &self.v)
+            .field("endpoint", &self.endpoint)
+            .field("security", &self.security)
+            .field("secret", &"<redacted>")
+            .field("name", &self.name)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("services", &self.services)
+            .field("quic", &self.quic.is_some())
+            .field("webrtc", &self.webrtc.is_some())
+            .field("pap", &self.pap.is_some())
+            .finish()
+    }
 }
 
 impl ConnectTicket {

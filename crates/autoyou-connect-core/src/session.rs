@@ -86,6 +86,7 @@ struct Inner {
     pings: Mutex<HashMap<u64, Instant>>,
     ping_nonce: AtomicU64,
     rtt_ms: Mutex<Option<f64>>,
+    handler_permits: Arc<tokio::sync::Semaphore>,
     closed: watch::Sender<Option<String>>,
 }
 
@@ -179,6 +180,7 @@ impl Session {
             pings: Mutex::new(HashMap::new()),
             ping_nonce: AtomicU64::new(1),
             rtt_ms: Mutex::new(None),
+            handler_permits: Arc::new(tokio::sync::Semaphore::new(64)),
             closed: watch::channel(None).0,
         });
         tokio::spawn(Inner::read_loop(inner.clone()));
@@ -486,8 +488,13 @@ impl Inner {
     fn handle_envelope(inner: &Arc<Self>, envelope: Envelope) {
         let handler = lock(&inner.handler).clone();
         if let Some(handler) = handler.filter(|h| h.wants(envelope.message_type())) {
+            let Ok(permit) = inner.handler_permits.clone().try_acquire_owned() else {
+                tracing::debug!("dropping envelope handler task: session concurrency limit reached");
+                return;
+            };
             let inner = inner.clone();
             tokio::spawn(async move {
+                let _permit = permit;
                 if let Some(reply) = handler.handle(envelope).await {
                     let _ = inner.send_envelope(&reply).await;
                 }
@@ -496,9 +503,13 @@ impl Inner {
         }
         match envelope.message_type() {
             MessageType::Ping => {
+                let Ok(permit) = inner.handler_permits.clone().try_acquire_owned() else {
+                    return;
+                };
                 let nonce = envelope.payload.get("nonce").and_then(Value::as_u64).unwrap_or(0);
                 let inner = inner.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let _ = inner.send_envelope(&Envelope::pong(nonce)).await;
                 });
             }

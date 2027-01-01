@@ -240,12 +240,12 @@ async fn handle_lan_http(
             _ => text_resp(StatusCode::BAD_REQUEST, "invalid form"),
         };
     }
-    let sess_hdr = req
+    let sess_hdr: String = req
         .headers()
         .get("x-autoyou-session-id")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic() && b != b'|'))
         .unwrap_or("lan")
         .to_string();
     let sender_key = format!("lan:{ip_key}|{sess_hdr}");

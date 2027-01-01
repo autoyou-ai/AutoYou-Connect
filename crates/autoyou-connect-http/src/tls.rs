@@ -64,7 +64,8 @@ pub async fn connect(tcp: TcpStream, name: &str) -> std::io::Result<TlsStream<Tc
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(std::io::Error::other)?;
-    let mut config = if is_loopback(name) {
+    let peer_loopback = tcp.peer_addr().is_ok_and(|addr| addr.ip().is_loopback());
+    let mut config = if is_loopback(name) && peer_loopback {
         builder.dangerous().with_custom_certificate_verifier(Arc::new(LoopbackOnly(provider))).with_no_client_auth()
     } else {
         let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };

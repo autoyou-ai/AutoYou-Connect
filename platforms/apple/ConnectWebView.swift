@@ -23,10 +23,20 @@ public final class ConnectHostModel: ObservableObject {
     public func start(network: String = "public") async {
         guard engine == nil else { return }
         do {
-            let support = try FileManager.default
+            var support = try FileManager.default
                 .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 .appendingPathComponent("me.autoyou.connect", isDirectory: true)
+            #if os(iOS)
+            let attrs: [FileAttributeKey: Any] = [
+                .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+            ]
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true, attributes: attrs)
+            #else
             try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+            #endif
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try support.setResourceValues(values)
             let started = try await startApp(stateDir: support.path, network: network)
             let localURL = try await started.startLocalUi()
             self.engine = started
@@ -37,8 +47,17 @@ public final class ConnectHostModel: ObservableObject {
         }
     }
 
+    public func shutdown() async {
+        let current = engine
+        engine = nil
+        uiURL = nil
+        await current?.shutdown()
+    }
+
     public func handleIncomingURL(_ url: URL) {
-        guard url.scheme?.lowercased() == "autoyou-connect" else { return }
+        let scheme = url.scheme?.lowercased()
+        guard (scheme == "autoyou-connect" || scheme == "ay"),
+              url.absoluteString.count <= 131_072 else { return }
         // Never join silently: emit a preview/join prompt in the UI.
         NotificationCenter.default.post(name: .autoYouConnectDeepLink, object: url.absoluteString)
     }
@@ -58,10 +77,12 @@ public struct ConnectMobileView: UIViewRepresentable {
 
     public func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.uiDelegate = context.coordinator
+        webView.navigationDelegate = context.coordinator
         context.coordinator.bind(webView: webView, dashboard: url)
         webView.load(URLRequest(url: url))
         return webView
@@ -69,10 +90,15 @@ public struct ConnectMobileView: UIViewRepresentable {
 
     public func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    public final class Coordinator: NSObject, WKUIDelegate {
+    public final class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate {
         private weak var webView: WKWebView?
         private var observer: NSObjectProtocol?
         private var dashboardPort: Int?
+
+        private func isDashboardOrigin(_ candidate: URL?) -> Bool {
+            guard let candidate, let port = dashboardPort else { return false }
+            return candidate.scheme == "http" && candidate.host == "127.0.0.1" && candidate.port == port
+        }
 
         func bind(webView: WKWebView, dashboard: URL) {
             self.webView = webView
@@ -96,6 +122,22 @@ public struct ConnectMobileView: UIViewRepresentable {
 
         deinit {
             if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
+
+        public func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+        ) {
+            guard webView === self.webView, let target = navigationAction.request.url else {
+                decisionHandler(.cancel)
+                return
+            }
+            if isDashboardOrigin(target) || target.absoluteString == "about:blank" {
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
+            }
         }
 
         public func webView(

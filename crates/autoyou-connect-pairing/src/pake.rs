@@ -250,6 +250,9 @@ pub fn encrypt_pake_response(plaintext: &str, ctx: &PakeServerReplyContext) -> R
     let srv_secret = StaticSecret::from(*srv_priv_bytes);
     let server_public_key = PublicKey::from(&srv_secret).to_bytes();
     let shared = srv_secret.diffie_hellman(&PublicKey::from(ctx.client_public_key));
+    if !shared.was_contributory() {
+        return Err(PakeError::Crypto);
+    }
     let session_key = derive_session_key(
         shared.as_bytes(),
         &ctx.purpose,
@@ -296,6 +299,9 @@ pub fn decrypt_pake_response(envelope: &str, session: &PakeClientSession) -> Res
 
     let cli_secret = StaticSecret::from(*session.private_key);
     let shared = cli_secret.diffie_hellman(&PublicKey::from(server_public_key));
+    if !shared.was_contributory() {
+        return Err(PakeError::Crypto);
+    }
     let session_key = derive_session_key(
         shared.as_bytes(),
         purpose,
@@ -335,5 +341,13 @@ mod tests {
         assert_eq!(decrypt_pake_response(&resp, &sess).unwrap(), "answer-payload");
 
         assert!(decrypt_pake_request(&req, "wrong-password").is_err());
+    }
+
+    #[test]
+    fn pake1_rejects_low_order_x25519_public_keys() {
+        let (req, _) = build_pake_request("offer-payload", "synthetic-pw-2026", "autopair", None).unwrap();
+        let (_, mut ctx) = decrypt_pake_request(&req, "synthetic-pw-2026").unwrap();
+        ctx.client_public_key = [0u8; 32];
+        assert!(encrypt_pake_response("answer-payload", &ctx).is_err());
     }
 }

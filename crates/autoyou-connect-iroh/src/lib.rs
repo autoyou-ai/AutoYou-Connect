@@ -268,10 +268,16 @@ impl IrohTransport {
         let (tx, rx) = mpsc::channel(64);
         let endpoint = self.endpoint.clone();
         let local_id = self.local_id;
+        let handshakes = Arc::new(tokio::sync::Semaphore::new(64));
         tokio::spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
+                let Ok(permit) = handshakes.clone().try_acquire_owned() else {
+                    tracing::debug!("dropping incoming QUIC handshake: concurrency limit reached");
+                    continue;
+                };
                 let tx = tx.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let connection = match tokio::time::timeout(CONNECT_TIMEOUT, incoming).await {
                         Ok(Ok(connection)) => connection,
                         Ok(Err(error)) => {

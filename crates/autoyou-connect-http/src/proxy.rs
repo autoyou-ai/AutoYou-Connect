@@ -64,10 +64,18 @@ fn internet_address(ip: IpAddr) -> bool {
                 let v4 = std::net::Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8);
                 return is_public(IpAddr::V4(v4));
             }
-            // NAT64 well-known (`64:ff9b::/96`) and local-use (`64:ff9b:1::/48`) prefixes
-            if seg[0] == 0x0064 && seg[1] == 0xff9b && (seg[2..6] == [0; 4] || seg[2] == 1) {
+            // IPv4-translated SIIT (`::ffff:0:0:0/96`, RFC 2765)
+            if seg[..6] == [0, 0, 0, 0, 0xffff, 0] {
                 let v4 = std::net::Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8);
                 return is_public(IpAddr::V4(v4));
+            }
+            // NAT64 well-known (`64:ff9b::/96`) checks embedded IPv4; local-use (`64:ff9b:1::/48`, RFC 8215) is never public.
+            if seg[0] == 0x0064 && seg[1] == 0xff9b {
+                if seg[2..6] == [0; 4] {
+                    let v4 = std::net::Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8);
+                    return is_public(IpAddr::V4(v4));
+                }
+                return false;
             }
             // 6to4 (`2002::/16`) embeds IPv4 in segments[1..=2]
             if seg[0] == 0x2002 {
@@ -80,6 +88,7 @@ fn internet_address(ip: IpAddr) -> bool {
                 || v6.is_multicast()
                 || (first & 0xfe00) == 0xfc00 // unique local
                 || (first & 0xffc0) == 0xfe80 // link local
+                || (first & 0xffc0) == 0xfec0 // deprecated site-local
                 || (first == 0x0100 && seg[1..4] == [0; 3]) // RFC 6666 discard-only
                 || (first == 0x2001 && seg[1] == 0x0000) // Teredo
                 || (first == 0x2001 && seg[1] == 0x0db8)) // documentation
@@ -312,6 +321,9 @@ mod tests {
             "64:ff9b::127.0.0.1",
             "64:ff9b::10.0.0.1",
             "64:ff9b:1::192.168.1.1",
+            "64:ff9b:1::1.1.1.1",
+            "::ffff:0:127.0.0.1",
+            "fec0::1",
             "2002:7f00:0001::1",
             "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
             "100::1",

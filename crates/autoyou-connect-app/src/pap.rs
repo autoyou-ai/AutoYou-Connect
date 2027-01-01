@@ -46,7 +46,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 fn random_hex(nbytes: usize) -> String {
     let mut buf = vec![0u8; nbytes];
     let rng = SystemRandom::new();
-    let _ = rng.fill(&mut buf);
+    rng.fill(&mut buf).expect("OS CSPRNG unavailable");
     let mut out = String::with_capacity(nbytes * 2);
     for b in buf {
         out.push_str(&format!("{b:02x}"));
@@ -89,17 +89,17 @@ fn verify_pin(pin: &str, salt: &str, expected_hex: &str) -> bool {
 /// The key that signs this device's tickets, made on first use.
 fn load_signing_key(state_dir: &Path) -> Result<Ed25519KeyPair, String> {
     let path = state_dir.join("pap-signing.key");
-    let seed = match std::fs::read_to_string(&path) {
+    let seed = zeroize::Zeroizing::new(match std::fs::read_to_string(&path) {
         Ok(text) => URL_SAFE_NO_PAD.decode(text.trim()).map_err(|e| e.to_string())?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let mut seed = vec![0u8; 32];
             SystemRandom::new().fill(&mut seed).map_err(|_| "no secure random numbers".to_string())?;
-            autoyou_connect::auth::store::write_atomic(&path, URL_SAFE_NO_PAD.encode(&seed).as_bytes())
-                .map_err(|e| e.to_string())?;
+            let encoded = zeroize::Zeroizing::new(URL_SAFE_NO_PAD.encode(&seed));
+            autoyou_connect::auth::store::write_atomic(&path, encoded.as_bytes()).map_err(|e| e.to_string())?;
             seed
         }
         Err(error) => return Err(error.to_string()),
-    };
+    });
     Ed25519KeyPair::from_seed_unchecked(&seed).map_err(|e| e.to_string())
 }
 

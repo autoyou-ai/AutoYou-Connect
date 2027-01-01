@@ -165,8 +165,9 @@ automatically execute commands or send credentials found in received content.
 The share tool accepts a numeric port or `http://` / `https://` origin with an
 explicit loopback address and port. It rejects paths, credentials, query strings,
 LAN/public addresses, TCP tunnels and internet proxies. `localhost` is pinned to
-`127.0.0.1`; HTTPS therefore needs a certificate valid for that IP and trusted by
-the normal upstream TLS verifier. The whole origin is shared, not just a page.
+`127.0.0.1`; when both the hostname and the connected TCP peer are loopback,
+the upstream TLS client accepts self-signed local development certificates
+(`autoyou-connect-http/src/tls.rs`). The whole origin is shared, not just a page.
 Share a dedicated app directory, not the repository root or a folder of secrets.
 
 Voice/video, screen sharing and file transfer remain in the normal Connect UI;

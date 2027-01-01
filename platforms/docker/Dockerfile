@@ -1,7 +1,7 @@
 # AutoYou Connect host in a container.
 # Build from the AutoYou-Connect directory:
 #   docker build -f platforms/docker/Dockerfile -t autoyou-connect .
-FROM rust:1.91-bookworm AS build
+FROM rust:1.91-bookworm@sha256:c1e5f19e773b7878c3f7a805dd00a495e747acbdc76fb2337a4ebf0418896b33 AS build
 ARG CARGO_BUILD_JOBS=4
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libdbus-1-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -12,7 +12,7 @@ COPY apps/ apps/
 COPY vendor/ vendor/
 RUN cargo build --release --locked -p autoyou-connect-cli
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libdbus-1-3 && rm -rf /var/lib/apt/lists/* \
     && useradd --system --home /data --create-home connect
 COPY --from=build /src/target/release/autoyou-connect /usr/local/bin/autoyou-connect

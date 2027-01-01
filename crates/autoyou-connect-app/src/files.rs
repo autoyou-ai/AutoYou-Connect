@@ -496,13 +496,14 @@ pub async fn send_stream(
     stream.shutdown().await.map_err(|e| ApiError::logged("network", SEND_INTERRUPTED, e))?;
 
     // Wait for receiver SHA-256 verification receipt (scaled for large multi-GB flushes).
-    let mut reader = BufReader::new(stream);
+    const MAX_RECEIPT_BYTES: u64 = 16 * 1024;
+    let mut reader = BufReader::new(stream.take(MAX_RECEIPT_BYTES + 1));
     let mut line = String::new();
     let receipt = tokio::time::timeout(receipt_timeout_for_size(spec.size), reader.read_line(&mut line))
         .await
         .map_err(|_| ApiError::new("timeout", NOT_CONFIRMED))?
         .map_err(|e| ApiError::logged("network", NOT_CONFIRMED, e))?;
-    if receipt == 0 {
+    if receipt == 0 || receipt as u64 > MAX_RECEIPT_BYTES {
         return Err(ApiError::new("network", NOT_CONFIRMED));
     }
     let parsed: Value = serde_json::from_str(line.trim()).unwrap_or_else(|_| json!({"ok": false}));
@@ -771,7 +772,8 @@ pub async fn receive_stream(
 }
 
 fn constant_time_hex_eq(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+    use subtle::ConstantTimeEq;
+    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
 fn create_private_dir(path: &Path) -> std::io::Result<()> {

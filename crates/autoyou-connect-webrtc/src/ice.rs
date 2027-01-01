@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 use tokio::net::{UdpSocket, lookup_host};
+use zeroize::Zeroizing;
 
 type HmacSha1 = Hmac<Sha1>;
 
@@ -298,7 +299,7 @@ fn is_usable_host_ip(ip: IpAddr) -> bool {
 
 fn random_tx_id() -> [u8; 12] {
     let mut tx = [0u8; 12];
-    let _ = SystemRandom::new().fill(&mut tx);
+    SystemRandom::new().fill(&mut tx).expect("OS CSPRNG unavailable");
     tx
 }
 
@@ -433,11 +434,21 @@ fn encode_xor_addr(addr: SocketAddr, tx_id: &[u8; 12]) -> Vec<u8> {
 
 /// Discover our public server-reflexive address from a STUN server over an existing UDP socket.
 pub async fn stun_discover_srflx(socket: &UdpSocket, stun_url: &str, timeout: Duration) -> Option<SocketAddr> {
+    stun_discover_srflx_with_policy(socket, stun_url, timeout, false).await
+}
+
+/// Like [`stun_discover_srflx`], optionally refusing non-public IP destinations (for peer-supplied URLs).
+pub async fn stun_discover_srflx_with_policy(
+    socket: &UdpSocket,
+    stun_url: &str,
+    timeout: Duration,
+    public_only: bool,
+) -> Option<SocketAddr> {
     let parsed = parse_ice_url(stun_url)?;
     if parsed.is_turn || !stun_url.trim().starts_with("stun:") {
         return None;
     }
-    let target = resolve_ipv4(&parsed.host, parsed.port, timeout).await?;
+    let target = resolve_ipv4(&parsed.host, parsed.port, timeout, public_only).await?;
     let tx_id = random_tx_id();
     let req = build_stun_message(STUN_BINDING_REQUEST, &tx_id, &[], None);
     socket.send_to(&req, target).await.ok()?;
@@ -484,7 +495,7 @@ pub struct TurnAllocation {
     username: String,
     realm: String,
     nonce: String,
-    key: [u8; 16],
+    key: Zeroizing<[u8; 16]>,
     permitted: HashSet<IpAddr>,
 }
 
@@ -497,12 +508,24 @@ impl TurnAllocation {
         credential: &str,
         timeout: Duration,
     ) -> Option<Self> {
+        Self::allocate_with_policy(socket, turn_url, username, credential, timeout, false).await
+    }
+
+    /// Like [`TurnAllocation::allocate`], optionally refusing non-public IP destinations.
+    pub async fn allocate_with_policy(
+        socket: &UdpSocket,
+        turn_url: &str,
+        username: &str,
+        credential: &str,
+        timeout: Duration,
+        public_only: bool,
+    ) -> Option<Self> {
         let parsed = parse_ice_url(turn_url)?;
         let secure = turn_url.trim().starts_with("turns:");
         if !parsed.is_turn || secure && turn_url.contains("transport=udp") || username.is_empty() || credential.is_empty() {
             return None;
         }
-        let server_addr = resolve_ipv4(&parsed.host, parsed.port, timeout).await?;
+        let server_addr = resolve_ipv4(&parsed.host, parsed.port, timeout, public_only).await?;
 
         let mut stream = if secure || !parsed.udp {
             Some(tokio::time::timeout(timeout, RelayStream::connect(server_addr, &parsed.host, secure)).await.ok()??)
@@ -590,7 +613,7 @@ impl TurnAllocation {
                 username: username.to_string(),
                 realm,
                 nonce,
-                key,
+                key: Zeroizing::new(key),
                 permitted: HashSet::new(),
             });
         }
@@ -638,7 +661,7 @@ impl TurnAllocation {
                 (ATTR_REALM, self.realm.as_bytes().to_vec()),
                 (ATTR_NONCE, self.nonce.as_bytes().to_vec()),
             ],
-            Some(&self.key),
+            Some(self.key.as_slice()),
         )
     }
 
@@ -660,7 +683,7 @@ impl TurnAllocation {
                 (ATTR_REALM, self.realm.as_bytes().to_vec()),
                 (ATTR_NONCE, self.nonce.as_bytes().to_vec()),
             ],
-            Some(&self.key),
+            Some(self.key.as_slice()),
         )
     }
 
@@ -683,13 +706,95 @@ impl TurnAllocation {
     }
 }
 
-async fn resolve_ipv4(host: &str, port: u16, timeout: Duration) -> Option<SocketAddr> {
+/// True when `ip` is globally routable (not loopback, LAN, link-local, CGNAT, or reserved).
+pub fn is_public_ice_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 198 && (b == 18 || b == 19))
+                || a >= 240)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ice_ip(IpAddr::V4(v4));
+            }
+            let seg = v6.segments();
+            if seg[..6] == [0; 6] && !v6.is_unspecified() && !v6.is_loopback() {
+                let v4 = Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8);
+                return is_public_ice_ip(IpAddr::V4(v4));
+            }
+            if seg[0] == 0x0064 && seg[1] == 0xff9b {
+                if seg[2..6] == [0; 4] {
+                    let v4 = Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8);
+                    return is_public_ice_ip(IpAddr::V4(v4));
+                }
+                return false;
+            }
+            if seg[0] == 0x2002 {
+                let v4 = Ipv4Addr::new((seg[1] >> 8) as u8, seg[1] as u8, (seg[2] >> 8) as u8, seg[2] as u8);
+                return is_public_ice_ip(IpAddr::V4(v4));
+            }
+            let first = seg[0];
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+                || (first & 0xffc0) == 0xfec0
+                || (first == 0x0100 && seg[1..4] == [0; 3])
+                || (first == 0x2001 && seg[1] == 0x0000)
+                || (first == 0x2001 && seg[1] == 0x0db8))
+        }
+    }
+}
+
+/// True when `url` is a syntactically valid STUN/TURN URL that does not name loopback or a private IP literal.
+pub fn is_public_ice_url(url: &str) -> bool {
+    if url.len() > 256 {
+        return false;
+    }
+    let Some(parsed) = parse_ice_url(url) else {
+        return false;
+    };
+    let host = parsed.host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return false;
+    }
     if let Ok(ip) = host.parse::<IpAddr>() {
+        return is_public_ice_ip(ip);
+    }
+    true
+}
+
+async fn resolve_ipv4(host: &str, port: u16, timeout: Duration, public_only: bool) -> Option<SocketAddr> {
+    let bare = host.trim_matches(|c| c == '[' || c == ']');
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        if public_only && !is_public_ice_ip(ip) {
+            return None;
+        }
         return Some(SocketAddr::new(ip, port));
     }
-    let resolved = tokio::time::timeout(timeout, lookup_host((host, port))).await.ok()?.ok()?;
+    if public_only {
+        let lower = bare.to_ascii_lowercase();
+        if lower == "localhost" || lower.ends_with(".localhost") || lower.ends_with(".local") {
+            return None;
+        }
+    }
+    let resolved = tokio::time::timeout(timeout, lookup_host((bare, port))).await.ok()?.ok()?;
     let mut fallback = None;
     for addr in resolved {
+        if public_only && !is_public_ice_ip(addr.ip()) {
+            continue;
+        }
         if addr.is_ipv4() {
             return Some(addr);
         }
@@ -800,5 +905,22 @@ mod tests {
         assert!(!s.is_turn && s.host == "stun.l.google.com" && s.port == 19302);
         let t = parse_ice_url("turn:relay.example.com:3478?transport=udp").unwrap();
         assert!(t.is_turn && t.udp && t.port == 3478);
+    }
+
+    #[test]
+    fn peer_ice_url_filter_blocks_loopback_and_private_destinations() {
+        for bad in [
+            "stun:127.0.0.1:3478",
+            "stun:localhost:3478",
+            "turn:10.0.0.1:3478",
+            "turn:192.168.1.5:3478",
+            "turns:[::1]:443",
+            "stun:[fc00::1]:3478",
+            "stun:[64:ff9b:1::1.1.1.1]:3478",
+        ] {
+            assert!(!is_public_ice_url(bad), "{bad}");
+        }
+        assert!(is_public_ice_url("stun:stun.example.org:3478"));
+        assert!(is_public_ice_url("turns:1.1.1.1:443?transport=tcp"));
     }
 }

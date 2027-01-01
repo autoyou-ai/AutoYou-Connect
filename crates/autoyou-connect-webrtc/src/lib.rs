@@ -54,7 +54,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use zeroize::Zeroizing;
 
@@ -671,11 +671,12 @@ async fn write_signal(stream: &mut ConnectStream, signal: &Signal) -> Result<(),
 
 async fn read_signal(reader: &mut BufReader<ConnectStream>, kind: &str) -> Result<Signal, WebRtcError> {
     let mut line = String::new();
-    tokio::time::timeout(Duration::from_secs(30), reader.read_line(&mut line))
+    let mut limited = reader.take((MAX_SDP_BYTES + 1) as u64);
+    tokio::time::timeout(Duration::from_secs(30), limited.read_line(&mut line))
         .await
         .map_err(|_| WebRtcError::Timeout("signal"))?
         .map_err(engine)?;
-    if line.len() > MAX_SDP_BYTES {
+    if line.is_empty() || line.len() > MAX_SDP_BYTES {
         return Err(WebRtcError::InvalidSdp);
     }
     let signal: Signal = serde_json::from_str(line.trim()).map_err(|_| WebRtcError::InvalidSdp)?;

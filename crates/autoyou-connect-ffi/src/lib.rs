@@ -634,8 +634,11 @@ impl ConnectSession {
     /// Expose a remote shared app on a local port; returns the URL to load in
     /// a WebView or browser (`listen` like `127.0.0.1:0`).
     pub async fn forward(&self, service: String, listen: String) -> Result<String, ConnectFfiError> {
-        let address =
+        let address: std::net::SocketAddr =
             listen.parse().map_err(|_| ConnectFfiError::Failed { message: format!("invalid listen address {listen}") })?;
+        if !address.ip().is_loopback() {
+            return Err(ConnectFfiError::Failed { message: "forward listen address must be loopback".into() });
+        }
         let session = self.peer.session().clone();
         let forward = run(async move { autoyou_connect::http::forward(session, &service, address).await })
             .await?

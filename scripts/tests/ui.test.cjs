@@ -6,7 +6,7 @@ const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 const vm = require('node:vm');
 
-const source = path => readFileSync(resolve(__dirname, '../..', path), 'utf8');
+const source = path => readFileSync(resolve(__dirname, '../..', path), 'utf8').replace(/\r\n/g, '\n');
 const dashboard = source('crates/autoyou-connect-app/ui/app.js');
 const extension = source('platforms/chrome/extension/connect.js');
 
@@ -171,6 +171,16 @@ test('only a complete, verified Chrome message receives its final acknowledgemen
   await receive(chunk(1, body.subarray(6), '0'.repeat(64)));
   assert.equal(acks.length, 3);
   assert.equal(state.reassembly.size, 0);
+});
+
+test('extension blocks active MIME types from blob URLs', () => {
+  const safeBlobType = load(extension, 'const SAFE_BLOB_TYPES =', 'function filterIceServers(', 'safeBlobType');
+  for (const dangerous of ['text/html', 'image/svg+xml', 'application/xhtml+xml', 'text/javascript', 'text/html; charset=utf-8']) {
+    assert.equal(safeBlobType(dangerous), 'application/octet-stream');
+  }
+  for (const allowed of ['image/png', 'audio/ogg', 'video/mp4', 'text/plain']) {
+    assert.equal(safeBlobType(allowed), allowed);
+  }
 });
 
 test('error toast text meets the 4.5 to 1 contrast threshold', () => {

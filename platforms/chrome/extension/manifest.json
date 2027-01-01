@@ -6,15 +6,16 @@
   "permissions": [
     "storage",
     "sidePanel",
-    "proxy",
-    "notifications"
+    "proxy"
   ],
   "host_permissions": [
     "http://127.0.0.1/*",
     "http://localhost/*",
-    "https://*/*",
-    "http://*/*"
+    "https://*/*"
   ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'"
+  },
   "background": {
     "service_worker": "background.js"
   },

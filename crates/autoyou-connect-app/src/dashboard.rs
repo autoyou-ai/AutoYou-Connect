@@ -37,17 +37,16 @@ const PAGE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'sel
 const NO_PAGE: &str = "There is no page here. Open AutoYou Connect again from the app.";
 const CANNOT_READ: &str = "That file couldn't be read. Try again.";
 
-fn is_trusted_origin(origin: &str) -> bool {
+fn is_trusted_origin(origin: &str, port: u16) -> bool {
     let lower = origin.trim().to_ascii_lowercase();
-    matches!(lower.as_str(), "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost" | "null")
-        || lower.starts_with("http://127.0.0.1:")
-        || lower.starts_with("http://localhost:")
-        || lower.starts_with("http://[::1]:")
-        || lower.starts_with("chrome-extension://")
+    matches!(lower.as_str(), "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost")
+        || lower == format!("http://127.0.0.1:{port}")
+        || lower == format!("http://localhost:{port}")
+        || lower == format!("http://[::1]:{port}")
 }
 
-fn with_trusted_cors(mut response: Response<Body>, origin: Option<&str>) -> Response<Body> {
-    if let Some(orig) = origin.filter(|o| is_trusted_origin(o))
+fn with_trusted_cors(mut response: Response<Body>, origin: Option<&str>, port: u16) -> Response<Body> {
+    if let Some(orig) = origin.filter(|o| is_trusted_origin(o, port))
         && let Ok(val) = header::HeaderValue::from_str(orig)
     {
         let headers = response.headers_mut();
@@ -115,6 +114,7 @@ pub async fn serve(engine: Arc<Engine>, listen: SocketAddr) -> Result<Dashboard,
         *current = Some(url.clone());
     }
     let shared_token = Arc::new(token.clone());
+    let port = address.port();
     tokio::spawn(async move {
         loop {
             let Ok((socket, _)) = (tokio::select! {()=engine.node.stopped()=>return, result=listener.accept()=>result}) else {
@@ -125,13 +125,13 @@ pub async fn serve(engine: Arc<Engine>, listen: SocketAddr) -> Result<Dashboard,
             tokio::spawn(async move {
                 let service = hyper::service::service_fn(move |request| {
                     let (engine, token) = (engine.clone(), token.clone());
-                    async move { Ok::<_, Infallible>(route(engine, &token, request).await) }
+                    async move { Ok::<_, Infallible>(route(engine, &token, port, request).await) }
                 });
                 let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(socket), service).await;
             });
         }
     });
-    Ok(Dashboard { url, base_url, token, port: address.port() })
+    Ok(Dashboard { url, base_url, token, port })
 }
 
 fn loopback_host(request: &Request<Incoming>) -> bool {
@@ -187,27 +187,34 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 fn authorized(request: &Request<Incoming>, query: &HashMap<String, String>, token: &str) -> bool {
+    use subtle::ConstantTimeEq;
     let header_tok = request.headers().get("x-connect-token").and_then(|h| h.to_str().ok());
     let query_tok = query.get("token").map(String::as_str);
     let supplied = header_tok.or(query_tok).unwrap_or_default();
-    supplied.len() == token.len() && supplied.bytes().zip(token.bytes()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0
+    supplied.len() == token.len() && bool::from(supplied.as_bytes().ct_eq(token.as_bytes()))
 }
 
-async fn route(engine: Arc<Engine>, token: &str, request: Request<Incoming>) -> Response<Body> {
+async fn route(engine: Arc<Engine>, token: &str, port: u16, request: Request<Incoming>) -> Response<Body> {
     let origin = request.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);
     if engine.node.is_stopped() {
         return respond(StatusCode::SERVICE_UNAVAILABLE, "text/plain", NO_PAGE);
     }
-    let response = route_inner(engine, token, request, origin.as_deref()).await;
-    with_trusted_cors(response, origin.as_deref())
+    let response = route_inner(engine, token, port, request, origin.as_deref()).await;
+    with_trusted_cors(response, origin.as_deref(), port)
 }
 
-async fn route_inner(engine: Arc<Engine>, token: &str, request: Request<Incoming>, origin: Option<&str>) -> Response<Body> {
+async fn route_inner(
+    engine: Arc<Engine>,
+    token: &str,
+    port: u16,
+    request: Request<Incoming>,
+    origin: Option<&str>,
+) -> Response<Body> {
     if !loopback_host(&request) {
         return respond(StatusCode::MISDIRECTED_REQUEST, "text/plain", "This page only works on this computer.");
     }
     if request.method() == Method::OPTIONS {
-        if origin.is_some_and(|o| !is_trusted_origin(o)) {
+        if origin.is_some_and(|o| !is_trusted_origin(o, port)) {
             return respond(StatusCode::FORBIDDEN, "text/plain", "This website is not allowed to use AutoYou Connect.");
         }
         return Response::builder()
@@ -387,7 +394,10 @@ async fn handle_streaming_upload(engine: Arc<Engine>, query: HashMap<String, Str
     let duration_ms = query.get("duration_ms").and_then(|v| v.parse::<u64>().ok());
 
     let _ = tokio::fs::create_dir_all(engine.transfers.staged_dir()).await;
-    let suffix = b64(&autoyou_connect::auth::random_bytes::<6>().unwrap_or([0; 6]));
+    let Ok(rand_suffix) = autoyou_connect::auth::random_bytes::<6>() else {
+        return error_reply(ApiError::invalid(NO_SECURE_KEY));
+    };
+    let suffix = b64(&rand_suffix);
     let staged_path = engine.transfers.staged_dir().join(format!("{suffix}_{filename}"));
 
     let mut opts = std::fs::OpenOptions::new();
@@ -477,5 +487,29 @@ fn only_passive_media_may_open_inside_the_dashboard() {
     }
     for mime in ["image/png", "audio/ogg", "video/mp4"] {
         assert!(safe_inline_media(mime));
+    }
+}
+
+#[test]
+fn cors_only_trusts_exact_dashboard_port_and_tauri_origins() {
+    for ok in [
+        "http://127.0.0.1:43210",
+        "http://localhost:43210",
+        "http://[::1]:43210",
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+    ] {
+        assert!(is_trusted_origin(ok, 43210), "{ok}");
+    }
+    for bad in [
+        "null",
+        "chrome-extension://abcdefghijklmnop",
+        "http://127.0.0.1:43211",
+        "http://localhost:8080",
+        "http://127.0.0.1:43210.evil.example",
+        "https://example.com",
+    ] {
+        assert!(!is_trusted_origin(bad, 43210), "{bad}");
     }
 }

@@ -191,18 +191,27 @@ pub fn format_ice_servers_json(servers: &[IceServerSpec]) -> Value {
     Value::Array(items)
 }
 
+const MAX_PEER_ICE_SERVERS: usize = 8;
+const MAX_PEER_ICE_URLS: usize = 4;
+
 pub fn parse_ice_servers_value(val: Option<&Value>) -> Vec<IceServerSpec> {
     let Some(arr) = val.and_then(Value::as_array) else { return Vec::new() };
     let mut out = Vec::new();
-    for item in arr {
+    for item in arr.iter().take(MAX_PEER_ICE_SERVERS) {
         if let Some(s) = item.as_str() {
-            out.push(IceServerSpec { urls: vec![s.to_string()], username: String::new(), credential: String::new() });
+            if autoyou_connect_webrtc::ice::is_public_ice_url(s) {
+                out.push(IceServerSpec { urls: vec![s.to_string()], username: String::new(), credential: String::new() });
+            }
         } else if let Some(obj) = item.as_object() {
             let urls: Vec<String> = match obj.get("urls") {
                 Some(Value::String(s)) => vec![s.clone()],
                 Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
                 _ => Vec::new(),
-            };
+            }
+            .into_iter()
+            .filter(|u| autoyou_connect_webrtc::ice::is_public_ice_url(u))
+            .take(MAX_PEER_ICE_URLS)
+            .collect();
             if !urls.is_empty() {
                 out.push(IceServerSpec {
                     urls,
@@ -597,10 +606,12 @@ impl AutoPairHost {
         if !cfg.security_mode.needs_totp() {
             return Ok(());
         }
+        // Key lockout on the transport-authenticated sender prefix (before any client-chosen session suffix).
+        let bucket_key = sender_key.split('|').next().unwrap_or(sender_key);
         // Per-sender brute-force backoff for online TOTP verification.
         {
             let attempts = self.failed_totp_attempts.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some((count, last)) = attempts.get(sender_key)
+            if let Some((count, last)) = attempts.get(bucket_key)
                 && *count >= 5
                 && last.elapsed() < Duration::from_secs(60)
             {
@@ -627,11 +638,15 @@ impl AutoPairHost {
             }
         };
         if accepted {
-            self.failed_totp_attempts.lock().unwrap_or_else(|p| p.into_inner()).remove(sender_key);
+            self.failed_totp_attempts.lock().unwrap_or_else(|p| p.into_inner()).remove(bucket_key);
             Ok(())
         } else {
             let mut attempts = self.failed_totp_attempts.lock().unwrap_or_else(|p| p.into_inner());
-            let entry = attempts.entry(sender_key.to_string()).or_insert((0, Instant::now()));
+            attempts.retain(|_, (_, last)| last.elapsed() < Duration::from_secs(60));
+            if attempts.len() >= 1024 && !attempts.contains_key(bucket_key) {
+                return Err(AutoPairHostError::RateLimited);
+            }
+            let entry = attempts.entry(bucket_key.to_string()).or_insert((0, Instant::now()));
             if entry.1.elapsed() >= Duration::from_secs(60) {
                 *entry = (1, Instant::now());
             } else {
@@ -652,6 +667,9 @@ impl AutoPairHost {
                 break;
             }
         }
+        let mut totp_attempts = self.failed_totp_attempts.lock().unwrap_or_else(|p| p.into_inner());
+        totp_attempts.retain(|_, (_, last)| last.elapsed() < Duration::from_secs(60));
+        drop(totp_attempts);
         let mut peers = self.active_peers.lock().unwrap_or_else(|p| p.into_inner());
         peers.retain(|_, v| !v.peer.is_closed() && v.created_at.elapsed() < Duration::from_secs(600));
     }
@@ -758,6 +776,9 @@ impl AutoPairHost {
             self.cpace_sessions.lock().unwrap_or_else(|p| p.into_inner()).remove(sender_key);
             let (dec, ctx) = decrypt_pake_request(body, &cfg.password)
                 .map_err(|_| AutoPairHostError::AuthFailed("PAKE1 decryption failed (wrong password)".into()))?;
+            if ctx.purpose != "autopair" {
+                return Err(AutoPairHostError::AuthFailed("unexpected PAKE1 pairing purpose".into()));
+            }
             self.verify_totp(sender_key, ctx.totp_code.as_deref(), &cfg)?;
             (dec, ReplyCipher::Pake(ctx))
         } else {

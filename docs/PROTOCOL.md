@@ -148,7 +148,7 @@ In addition to `autoyou/pair/1` answers, `autoyou-connect-app` speaks the live
    `SHA-256("{otp}:{password}")` to `POST /auth` and exchanges WebRTC SDP +
    candidates at `POST/GET /signal/{session_id}` for the ordered `"chat"` SCTP
    DataChannel.
-2. **SCTP framing (`shared/datachannel_manager.py`)**: JSON envelopes over 1,024 bytes
+2. **SCTP framing (`DataChannelManager` protocol)**: JSON envelopes over 1,024 bytes
    split into `chunk` frames (`chunk_id`, `chunk_index`, `total_chunks`,
    `total_size`, full-payload SHA-256 `checksum`, `chunk_data_b64`) with a
    bounded `chunk_ack` window. Connect accepts at most 128 MiB per reassembled message and 256 MiB across incomplete messages. Use file transfers for larger content.
@@ -227,7 +227,7 @@ permitted requests as `pap_agent_invoke` with `on_behalf_of` and
 `on_behalf_of_id`. The server applies its own sharing rules to this device as
 well, and its owner chooses the device's agents on the AutoYou dashboard.
 
-## 6. WebRTC identity — **Connect**
+## 7. WebRTC identity — **Connect**
 
 `binding = SHA-256("AutoYou Connect WebRTC binding v1\0" ‖ len-prefixed(sorted
 offer fingerprints) ‖ len-prefixed(sorted answer fingerprints))`. The first
@@ -235,7 +235,7 @@ message each way on `autoyou` is `LinkIdentify{endpoint_id, protocol
 "pair"|"session", initiator, signature = Ed25519(key, "AutoYou Connect WebRTC
 identity v1\0" ‖ binding ‖ initiator ‖ protocol)}`.
 
-## 7. Media
+## 8. Media
 
 Lane 8, `stream_id = source_id`: the 64-byte `AYMF` header (kind, codec,
 keyframe, generation, epoch, source, sequence, timestamp µs, duration µs,

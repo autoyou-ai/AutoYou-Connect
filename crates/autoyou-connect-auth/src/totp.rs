@@ -41,7 +41,7 @@ impl TotpSecret {
     pub fn from_base32(text: &str) -> Result<Self, AuthError> {
         let mut bits = 0u32;
         let mut count = 0u32;
-        let mut out = Vec::new();
+        let mut out = Zeroizing::new(Vec::new());
         for ch in text.bytes().filter(|b| !matches!(b, b' ' | b'-' | b'=')) {
             let value = ALPHABET.iter().position(|a| *a == ch.to_ascii_uppercase()).ok_or(AuthError::Invalid)? as u32;
             bits = (bits << 5) | value;

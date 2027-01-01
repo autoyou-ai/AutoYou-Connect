@@ -8,7 +8,7 @@
 use crate::crypto::{
     DtlsKeyExchange, DtlsNegotiated, DtlsPolicy, DtlsSlot, DtlsVersionTracker, crypto_provider, generate_dtls_certificate,
 };
-use crate::ice::{IceServerSpec, TurnAllocation, local_host_ips, stun_discover_srflx};
+use crate::ice::{IceServerSpec, TurnAllocation, local_host_ips, stun_discover_srflx_with_policy};
 use crate::media::{BweKind, Codec, KeyframeRequestKind, MediaData, MediaTrack, MediaTrackSpec, Mid, PayloadParams, Pt};
 use autoyou_connect_wire::media::{MAX_AUDIO_FRAME_BYTES, MAX_VIDEO_FRAME_BYTES};
 use bytes::Bytes;
@@ -555,12 +555,13 @@ async fn init_rtc(
     if !loopback_only {
         // Never mutate config. Some pairing protocols encode its public list in an offer.
         let managed = if config.local_ice { crate::ice::for_profile(config.ice_profile.as_deref())? } else { None };
+        let public_only = managed.is_none();
         let servers = managed.as_deref().unwrap_or(&config.ice_servers);
         for server in servers {
             for url in &server.urls {
                 let lower = url.trim().to_ascii_lowercase();
                 if lower.starts_with("stun:") && !got_srflx {
-                    if let Some(srflx) = stun_discover_srflx(&socket, url, STUN_PROBE_TIMEOUT).await
+                    if let Some(srflx) = stun_discover_srflx_with_policy(&socket, url, STUN_PROBE_TIMEOUT, public_only).await
                         && let Ok(cand) = Candidate::server_reflexive(srflx, base_candidate_addr, Protocol::Udp)
                         && let Some(added) = rtc.add_local_candidate(cand)
                     {
@@ -570,8 +571,15 @@ async fn init_rtc(
                 } else if (lower.starts_with("turn:") || lower.starts_with("turns:"))
                     && turn_alloc.len() < 8
                     && !server.username.is_empty()
-                    && let Some(alloc) =
-                        TurnAllocation::allocate(&socket, url, &server.username, &server.credential, TURN_ALLOC_TIMEOUT).await
+                    && let Some(alloc) = TurnAllocation::allocate_with_policy(
+                        &socket,
+                        url,
+                        &server.username,
+                        &server.credential,
+                        TURN_ALLOC_TIMEOUT,
+                        public_only,
+                    )
+                    .await
                 {
                     if !got_srflx
                         && let Some(srflx) = alloc.srflx_addr
