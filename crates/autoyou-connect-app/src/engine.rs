@@ -24,7 +24,7 @@ use autoyou_connect::{
     ConnectError, ConnectNode, ConnectTicket, Credentials, NodeError, PeerSession, SessionEvent,
     core::SessionRole,
     http::{LocalForward, ServiceKind, ServiceSpec},
-    wire::{MessageType, call::CallEvent, envelope::Envelope, now_ms},
+    wire::{MessageType, ProtocolError, call::CallEvent, envelope::Envelope, now_ms},
 };
 use autoyou_connect_pairing::autopair::{AutoPairClientResult, IncomingPairedSession};
 use bytes::Bytes;
@@ -154,6 +154,9 @@ impl From<ConnectError> for ApiError {
             }
             ConnectError::Link(_) | ConnectError::Timeout => {
                 Self::new("unreachable", "Couldn't reach the other device. Check that it's turned on and online, then try again.")
+            }
+            ConnectError::Protocol(ProtocolError::Expired) => {
+                Self::new("expired", "This invite link has expired. Ask for a new one.")
             }
             ConnectError::Protocol(_) => Self::invalid("That doesn't look like an AutoYou link. Copy all of it and try again."),
             ConnectError::Invalid(detail) => invalid_input(&detail),

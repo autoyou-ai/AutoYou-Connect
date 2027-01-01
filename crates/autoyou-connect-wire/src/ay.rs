@@ -38,12 +38,14 @@ pub fn parse(link: &str, action: &str) -> Result<Envelope, ProtocolError> {
         || prefix != format!("ay://{kind}")
         || deadline.len() != 10
         || !deadline.bytes().all(|b| b.is_ascii_digit())
-        || expires <= now
         || expires > now + 600
         || field(nonce, 16)?.len() != 16
         || (key != "-" && field(key, 32)?.len() != 32)
     {
         return Err(InvalidEnvelope);
+    }
+    if expires <= now {
+        return Err(ProtocolError::Expired);
     }
     for (idx, hint) in [quic, iroh, lan, rtc].into_iter().enumerate() {
         if hint == "-" {
@@ -131,8 +133,10 @@ mod tests {
         assert_eq!(parse(&link, "p").unwrap().payload, "/otp\nexample");
         assert!(parse(&link, "c").is_err());
         assert!(parse(&link.replace("#", "?"), "p").is_err());
-        assert!(parse(&(link + "."), "p").is_err());
+        assert!(parse(&format!("{link}."), "p").is_err());
         assert!(issue("p", "reply", "/otp\nexample", None, [Some("quic://example"), None, None, None], None).is_err());
         assert!(issue("p", "reply", "/otp\nexample", None, [None; 4], Some(1)).is_err());
+        let old = link.replacen(&link[11..21], &(now_ms() / 1000 - 1).to_string(), 1);
+        assert_eq!(parse(&old, "p").err(), Some(ProtocolError::Expired));
     }
 }

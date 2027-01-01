@@ -717,11 +717,14 @@ fn main() {
         std::process::exit(2);
     }
     let mut context = tauri::generate_context!();
-    if let Some(root) = &test_root {
+    // The configuration ignores an absolute WebView folder, so tests create the window themselves.
+    let test_windows = test_root.as_ref().map(|root| {
+        let windows = context.config().app.windows.clone();
         for window in &mut context.config_mut().app.windows {
-            window.data_directory = Some(std::path::PathBuf::from(root).join("connect-webview"));
+            window.create = false;
         }
-    }
+        (windows, std::path::PathBuf::from(root).join("connect-webview"))
+    });
     let builder = if app_store_build() || test_root.is_some() {
         tauri::Builder::default()
     } else {
@@ -746,6 +749,11 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            if let Some((windows, folder)) = &test_windows {
+                for window in windows {
+                    tauri::WebviewWindowBuilder::from_config(&handle, window)?.data_directory(folder.clone()).build()?;
+                }
+            }
             // Set a larger runtime icon for Alt-Tab and high-DPI taskbars.
             // The Mac Dock uses CFBundleIconFile from the application bundle.
             #[cfg(any(target_os = "linux", target_os = "windows"))]

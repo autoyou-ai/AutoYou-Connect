@@ -65,6 +65,8 @@ pub enum ProtocolError {
     IncompleteFrame,
     #[error("invalid application envelope")]
     InvalidEnvelope,
+    #[error("the invitation has expired")]
+    Expired,
     #[error("legacy transport chunks are not Iroh application messages")]
     LegacyChunk,
     #[error("application session is not authorized")]

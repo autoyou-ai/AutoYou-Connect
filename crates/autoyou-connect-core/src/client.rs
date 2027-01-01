@@ -390,7 +390,12 @@ impl ClientRegistry {
                 Record::Auth(AuthMessage::AuthChallenge { methods, salt, kdf, nonce, .. }) => {
                     let password = credentials.password.clone().ok_or(ConnectError::PasswordRequired)?;
                     let totp = if methods.contains(&AuthMethod::Totp) {
-                        Some(credentials.totp.clone().ok_or(ConnectError::TotpRequired)?)
+                        // Ask again for an empty or mistyped code instead of sending it.
+                        let code = credentials
+                            .totp
+                            .clone()
+                            .filter(|c| (6..=8).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_digit()));
+                        Some(code.ok_or(ConnectError::TotpRequired)?)
                     } else {
                         None
                     };

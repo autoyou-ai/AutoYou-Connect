@@ -9,6 +9,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9.-]{3,50}$')][string]$IdentityName,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Publisher,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$PublisherDisplayName,
+    [ValidateSet("x64", "arm64")][string]$Architecture = $(if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }),
     [switch]$Build
 )
 
@@ -19,7 +20,8 @@ $desktopRoot = Join-Path $connectRoot "apps\autoyou-connect-desktop"
 $tauriConfigPath = Join-Path $desktopRoot "tauri.conf.json"
 $iconPath = Join-Path $desktopRoot "icons\icon.png"
 
-if (-not $DesktopExe) { $DesktopExe = Join-Path $connectRoot "target\release\autoyou-connect-desktop.exe" }
+$targetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $connectRoot "target" }
+if (-not $DesktopExe) { $DesktopExe = Join-Path $targetRoot "release\autoyou-connect-desktop.exe" }
 if (-not $OutputDir) { $OutputDir = Join-Path $windowsRoot "dist\msix" }
 $DesktopExe = [System.IO.Path]::GetFullPath($DesktopExe)
 $OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
@@ -36,7 +38,7 @@ if ($versionParts.Count -ne 3 -or @($versionParts | Where-Object { $_ -notmatch 
     throw "AutoYou Connect version must have three numeric parts: $($tauriConfig.version)"
 }
 $packageVersion = ($versionParts + "0") -join "."
-$packageName = "$IdentityName-v2-$packageVersion-x64.msix"
+$packageName = "$IdentityName-v2-$packageVersion-$Architecture.msix"
 $packagePath = Join-Path $OutputDir $packageName
 if (Test-Path -LiteralPath $packagePath) {
     throw "Refusing to replace an existing Store package: $packagePath"
@@ -121,7 +123,7 @@ $manifest = @"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
          xmlns:win32dependencies="http://schemas.microsoft.com/appx/manifest/externaldependencies"
          IgnorableNamespaces="uap uap10 rescap win32dependencies">
-  <Identity Name="$IdentityName" Publisher="$([System.Security.SecurityElement]::Escape($Publisher))" Version="$packageVersion" ProcessorArchitecture="x64" />
+  <Identity Name="$IdentityName" Publisher="$([System.Security.SecurityElement]::Escape($Publisher))" Version="$packageVersion" ProcessorArchitecture="$Architecture" />
   <Properties>
     <DisplayName>AutoYou Connect</DisplayName>
     <PublisherDisplayName>$([System.Security.SecurityElement]::Escape($PublisherDisplayName))</PublisherDisplayName>

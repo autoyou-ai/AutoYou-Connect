@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/autoyou-ai/AutoYou-Connect/blob/main/SECURITY.md
+    about: Report security problems by email. Please keep the details out of public issues.

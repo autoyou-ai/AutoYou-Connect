@@ -1,0 +1,39 @@
+name: Something does not work
+description: Tell us what you tried, what you expected and what happened.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please leave out invite links, dashboard addresses, device IDs, tokens and personal logs.
+        Replace private information with made-up examples.
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you try?
+      placeholder: |
+        1. On the first computer I chose Share an app
+        2. On the second computer I pasted the invite
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect, and what happened?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Connect version
+      description: It is under Settings, or run "autoyou-connect --version".
+    validations:
+      required: true
+  - type: textarea
+    id: computers
+    attributes:
+      label: The computers
+      description: The system and processor of each one.
+      placeholder: Windows 11 (Intel) and macOS 15 (Apple silicon)
+    validations:
+      required: true

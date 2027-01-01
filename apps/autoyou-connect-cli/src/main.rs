@@ -144,7 +144,7 @@ enum Command {
     },
     /// Join another device or an AutoYou server.
     Join {
-        /// Invite link (autoyou-connect://connect...), server invite (it starts with /otp) or server address (https://...).
+        /// Invite link (ay://c#... or autoyou-connect://connect...), server invite (it starts with /otp) or server address (https://...).
         link: String,
         /// What this device does: both (host and join) or join (join only).
         #[arg(long)]
@@ -160,7 +160,7 @@ enum Command {
         #[command(flatten)]
         secret: SecretArgs,
     },
-    /// Open an autoyou-connect:// link. Works like `join`.
+    /// Open an ay:// or autoyou-connect:// link. Works like `join`.
     Open {
         /// The link you received.
         link: String,
@@ -428,7 +428,8 @@ fn print_events(engine: &Arc<Engine>) {
                     let what = if event["role"] == "host" { "A device connected to you" } else { "You are connected" };
                     println!("{what}: {}", event["remote"].as_str().unwrap_or(""))
                 }
-                Some("chat") if event["message"]["mine"] != true => println!(
+                // A file on its own has no text. The transfer line below reports it.
+                Some("chat") if event["message"]["mine"] != true && event["message"]["text"].as_str() != Some("") => println!(
                     "[{}] {}: {}",
                     short(event["conversation"].as_str().unwrap_or("")),
                     event["message"]["from_name"].as_str().unwrap_or("another device"),

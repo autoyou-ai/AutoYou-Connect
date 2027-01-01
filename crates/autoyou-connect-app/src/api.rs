@@ -10,7 +10,7 @@ use crate::server_client::{inspect_server_input, parse_ice_servers};
 use crate::settings::normalize_role;
 use autoyou_connect::{
     ConnectError, ConnectTicket, Credentials, SecurityMode,
-    wire::{auth::KdfParams, call::CallEvent, scope},
+    wire::{ProtocolError, auth::KdfParams, call::CallEvent, scope},
 };
 use autoyou_connect_pairing::autopair::{AutoPairSecurityMode, SecurityTier};
 use autoyou_connect_pairing::peer_link::{COMMAND_OFFER as PEER_COMMAND_OFFER, inspect_peer_link_input};
@@ -829,7 +829,10 @@ fn preview(engine: &Arc<Engine>, link: &str) -> Result<Value, ApiError> {
             json!({"kind": "autoyou-server", "name": "AutoYou server", "needs_password": false, "needs_code": false, "apps": []}),
         );
     }
-    let ticket = ConnectTicket::decode(link).map_err(|_| ApiError::invalid(PASTE_AN_INVITE))?;
+    let ticket = ConnectTicket::decode(link).map_err(|error| match error {
+        ProtocolError::Expired => ConnectError::from(error).into(),
+        _ => ApiError::invalid(PASTE_AN_INVITE),
+    })?;
     let host = ticket
         .endpoint_id()
         .map_err(|_| ApiError::invalid("That doesn't look like an AutoYou link. Copy all of it and try again."))?;

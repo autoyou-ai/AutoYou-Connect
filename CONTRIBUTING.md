@@ -115,7 +115,8 @@ cargo build --release --locked -p autoyou-connect-desktop --features tauri/custo
 .\target\release\autoyou-connect-desktop.exe
 ```
 
-Use PowerShell 7 (`pwsh`) for a local unsigned NSIS installer and portable ZIP:
+Make a local unsigned NSIS installer and portable ZIP with PowerShell 7 (`pwsh`) or the
+`powershell` that comes with Windows:
 
 ```powershell
 cargo install tauri-cli --version 2.12.6 --locked

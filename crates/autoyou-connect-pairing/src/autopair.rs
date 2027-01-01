@@ -301,7 +301,9 @@ impl AutoPairClient {
     ) -> Result<(String, AutoPairClientPending), String> {
         let (peer, offer_sdp) = RtcPeer::create_offer(rtc_cfg, &[DataChannelSpec::reliable(CHAT_CHANNEL_LABEL)]).await?;
         let peer = Arc::new(peer);
-        let offer_json = build_offer_json(password, &offer_sdp, &rtc_cfg.ice_servers);
+        // A plain offer can be read on its way. Never put anything made from a password in it.
+        let sealed_password = if security_mode.needs_password() { password } else { "" };
+        let offer_json = build_offer_json(sealed_password, &offer_sdp, &rtc_cfg.ice_servers);
         let compressed = compress_payload(&offer_json);
 
         let (wire_body, pake_session) = if security_mode.needs_password() {
@@ -415,6 +417,17 @@ fn offers_only_advertise_public_helpers() {
     assert!(offer.contains("stun:example.org"));
     assert!(!offer.contains("fixture"));
     assert!(!offer.contains("private.example.org"));
+}
+
+#[tokio::test]
+async fn a_plain_offer_never_contains_a_password_hash() {
+    let config = RtcPeerConfig::loopback();
+    let (command, pending) =
+        AutoPairClient::build_direct_offer(AutoPairSecurityMode::Normal, "synthetic password", None, &config).await.unwrap();
+    pending.peer.close();
+    let offer = decompress_payload(strip_command_prefix(&command, AUTOPAIR_PREFIX)).unwrap();
+    assert!(offer.contains("\"offer\""));
+    assert!(!offer.contains("\"hash\"") && !offer.contains(&sha256_hex(b"synthetic password")));
 }
 
 // ===========================================================================
