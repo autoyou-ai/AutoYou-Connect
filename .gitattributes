@@ -1,0 +1,2 @@
+# The checks compare source text, so every checkout uses the same line endings.
+* text=auto eol=lf
