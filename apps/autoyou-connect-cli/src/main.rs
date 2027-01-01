@@ -1219,8 +1219,23 @@ fn apply_security(engine: &Arc<Engine>, mode: &str, secret: &SecretArgs) -> Resu
     Ok(())
 }
 
+fn main() {
+    // Windows gives the main thread 1 MiB of stack. Pairing in a debug build needs more.
+    match std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(start) {
+        Ok(app) => {
+            if app.join().is_err() {
+                std::process::exit(101);
+            }
+        }
+        Err(error) => {
+            eprintln!("autoyou-connect: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
 #[tokio::main]
-async fn main() {
+async fn start() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("AUTOYOU_CONNECT_LOG").unwrap_or_else(|_| "warn".into()))
         .with_writer(std::io::stderr)
