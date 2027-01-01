@@ -216,13 +216,12 @@ impl ConnectTicket {
         let json = URL_SAFE_NO_PAD.decode(body).map_err(|_| ProtocolError::InvalidEnvelope)?;
         let ticket: Self = serde_json::from_slice(&json).map_err(|_| ProtocolError::InvalidEnvelope)?;
         ticket.validate()?;
-        if let Some(t) = ay {
-            if t.mode != ticket.security.as_str()
+        if let Some(t) = ay
+            && (t.mode != ticket.security.as_str()
                 || (t.key != "-" && t.key != b64(&crate::identity::ticket_endpoint(&ticket.endpoint)?))
-                || ticket.expires_at_ms.is_some_and(|exp| exp <= crate::now_ms())
-            {
-                return Err(ProtocolError::InvalidEnvelope);
-            }
+                || ticket.expires_at_ms.is_some_and(|exp| exp <= crate::now_ms()))
+        {
+            return Err(ProtocolError::InvalidEnvelope);
         }
         Ok(ticket)
     }

@@ -1,0 +1,12 @@
+# Advisories that do not affect Connect, each with its reason.
+# The dependency advisories workflow checks that these packages are not built.
+[advisories]
+ignore = [
+    # zbus 4.4.0 and zvariant 4.2.0 are in Cargo.lock only because keyring 3.6.3 lists an optional
+    # asynchronous Secret Service backend. Connect uses keyring's other backend, so they are never built.
+    # The zbus and zvariant versions that Connect does build have the fixes.
+    "RUSTSEC-2026-0724",
+    "RUSTSEC-2026-0740",
+    "RUSTSEC-2026-0741",
+    "RUSTSEC-2026-0752",
+]

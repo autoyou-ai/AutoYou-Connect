@@ -1510,7 +1510,7 @@
     },
     {
       "name": "field-offset",
-      "version": "0.3.6",
+      "version": "0.3.8",
       "declared_license": "MIT OR Apache-2.0",
       "has_license_file": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index"
@@ -4079,7 +4079,7 @@
     },
     {
       "name": "serde",
-      "version": "1.0.229",
+      "version": "1.0.230",
       "declared_license": "MIT OR Apache-2.0",
       "has_license_file": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index"
@@ -4107,14 +4107,14 @@
     },
     {
       "name": "serde_core",
-      "version": "1.0.229",
+      "version": "1.0.230",
       "declared_license": "MIT OR Apache-2.0",
       "has_license_file": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index"
     },
     {
       "name": "serde_derive",
-      "version": "1.0.229",
+      "version": "1.0.230",
       "declared_license": "MIT OR Apache-2.0",
       "has_license_file": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index"
@@ -6109,14 +6109,14 @@
     },
     {
       "name": "zbus",
-      "version": "5.19.1",
+      "version": "5.19.3",
       "declared_license": "MIT",
       "has_license_file": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index"
     },
     {
       "name": "zbus",
-      "version": "6.9.0",
+      "version": "6.12.0",
       "declared_license": "MIT",
       "has_license_file": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index"
@@ -6130,14 +6130,14 @@
     },
     {
       "name": "zbus_macros",
-      "version": "5.19.1",
+      "version": "5.19.3",
       "declared_license": "MIT",
       "has_license_file": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index"
     },
     {
       "name": "zbus_macros",
-      "version": "6.9.0",
+      "version": "6.12.0",
       "declared_license": "MIT",
       "has_license_file": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index"
@@ -6158,7 +6158,7 @@
     },
     {
       "name": "zbus_utils",
-      "version": "6.2.0",
+      "version": "6.3.0",
       "declared_license": "MIT",
       "has_license_file": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index"
@@ -6249,14 +6249,14 @@
     },
     {
       "name": "zocket",
-      "version": "0.2.2",
+      "version": "0.3.0",
       "declared_license": "MIT",
       "has_license_file": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index"
     },
     {
       "name": "zruntime",
-      "version": "0.2.5",
+      "version": "0.3.1",
       "declared_license": "MIT",
       "has_license_file": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index"
@@ -6270,7 +6270,7 @@
     },
     {
       "name": "zvariant",
-      "version": "5.15.1",
+      "version": "5.15.3",
       "declared_license": "MIT",
       "has_license_file": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index"
@@ -6298,7 +6298,7 @@
     },
     {
       "name": "zvariant_utils",
-      "version": "4.2.0",
+      "version": "4.2.2",
       "declared_license": "MIT",
       "has_license_file": false,
       "source": "registry+https://github.com/rust-lang/crates.io-index"

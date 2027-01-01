@@ -11,4 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: cargo install cargo-audit --locked
+      # .cargo/audit.toml skips advisories for packages that are in Cargo.lock but never built. Prove that here.
+      - name: Confirm the skipped packages are not built
+        run: |
+          for package in zbus@4.4.0 zvariant@4.2.0; do
+            users="$(cargo tree --locked --workspace --all-features --target all --edges all --invert "$package")"
+            if [ -n "$users" ]; then
+              echo "$package is now built. Remove its entry from .cargo/audit.toml."
+              echo "$users"
+              exit 1
+            fi
+          done
       - run: cargo audit --file Cargo.lock
