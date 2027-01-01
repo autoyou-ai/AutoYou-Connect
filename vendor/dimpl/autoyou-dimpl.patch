@@ -1,6 +1,6 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -61,6 +61,8 @@
+@@ -61,6 +61,8 @@ rcgen = [
      "aws-lc-rs",
  ]
  rust-crypto = [
@@ -9,7 +9,7 @@
      "dep:aes-gcm",
      "dep:chacha20poly1305",
      "dep:chacha20",
-@@ -227,6 +229,16 @@
+@@ -227,6 +229,16 @@ version = "2.6"
  version = "0.3"
  features = ["formatting"]
  
@@ -28,7 +28,7 @@
  features = [
 --- a/src/auto.rs
 +++ b/src/auto.rs
-@@ -93,10 +93,18 @@
+@@ -93,10 +93,18 @@ impl HybridClientHello {
          let mut rng = SeededRng::new(config.rng_seed());
          let random = Random::new(&mut rng);
  
@@ -51,7 +51,7 @@
          let kx_buf = Buf::new();
          let key_exchange = group.start_exchange(kx_buf).map_err(Error::CryptoError)?;
  
-@@ -128,7 +136,7 @@
+@@ -128,7 +136,7 @@ impl HybridClientHello {
  
          // 2. supported_groups (filtered by config)
          let start = ext_buf.len();
@@ -60,7 +60,7 @@
          let sg = SupportedGroupsExtension { groups };
          sg.serialize(&mut ext_buf);
          ext_entries.push((EXT_SUPPORTED_GROUPS, start, ext_buf.len()));
-@@ -158,7 +166,7 @@
+@@ -158,7 +166,7 @@ impl HybridClientHello {
  
          // 5. use_srtp
          let start = ext_buf.len();
@@ -71,7 +71,7 @@
  
 --- a/src/config.rs
 +++ b/src/config.rs
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,7 @@ use std::sync::Arc;
  use std::time::Duration;
  
  use crate::crypto::{CryptoProvider, SupportedDtls12CipherSuite};
@@ -79,7 +79,7 @@
  use crate::crypto::{SupportedDtls13CipherSuite, SupportedKxGroup};
  use crate::dtls12::message::Dtls12CipherSuite;
  use crate::types::{Dtls13CipherSuite, NamedGroup};
-@@ -77,6 +78,7 @@
+@@ -77,6 +78,7 @@ pub struct Config {
      dtls12_cipher_suites: Option<Vec<Dtls12CipherSuite>>,
      dtls13_cipher_suites: Option<Vec<Dtls13CipherSuite>>,
      kx_groups: Option<Vec<NamedGroup>>,
@@ -87,22 +87,24 @@
      psk: Option<Psk>,
  }
  
-@@ -98,8 +100,14 @@
+@@ -98,10 +100,16 @@ impl Config {
              dtls12_cipher_suites: None,
              dtls13_cipher_suites: None,
              kx_groups: None,
 +            srtp_profiles: SrtpProfile::ALL.to_vec(),
              psk: None,
          }
-+    }
-+
+     }
+ 
 +    /// Enabled DTLS-SRTP profiles, in caller preference order.
 +    pub fn srtp_profiles(&self) -> &[SrtpProfile] {
 +        &self.srtp_profiles
-     }
- 
++    }
++
      /// Max transmission unit.
-@@ -305,6 +313,7 @@
+     ///
+     /// The largest size UDP packets we will produce.
+@@ -305,6 +313,7 @@ pub struct ConfigBuilder {
      dtls12_cipher_suites: Option<Vec<Dtls12CipherSuite>>,
      dtls13_cipher_suites: Option<Vec<Dtls13CipherSuite>>,
      kx_groups: Option<Vec<NamedGroup>>,
@@ -110,7 +112,7 @@
      psk: Option<Psk>,
  }
  
-@@ -500,6 +509,13 @@
+@@ -500,6 +509,13 @@ impl ConfigBuilder {
          self
      }
  
@@ -124,7 +126,7 @@
      /// Build the configuration.
      ///
      /// Validates timing settings and the crypto provider before returning the
-@@ -512,6 +528,11 @@
+@@ -512,6 +528,11 @@ impl ConfigBuilder {
      /// 4. RustCrypto provider (if `rust-crypto` feature is enabled)
      /// 5. Panic if no provider is available
      pub fn build(self) -> Result<Config, Error> {
@@ -136,7 +138,7 @@
          if self.handshake_timeout.is_zero() || self.handshake_timeout > MAX_TIMING_DURATION {
              return Err(ConfigError::InvalidHandshakeTimeout.into());
          }
-@@ -608,6 +629,7 @@
+@@ -608,6 +629,7 @@ impl ConfigBuilder {
              let dtls12_kx_count = crypto_provider
                  .supported_kx_groups()
                  .filter(&filtered_kx)
@@ -144,7 +146,7 @@
                  .count();
              if dtls12_kx_count == 0 {
                  return Err(Error::ConfigError(
-@@ -642,6 +664,7 @@
+@@ -642,6 +664,7 @@ impl ConfigBuilder {
              dtls12_cipher_suites: self.dtls12_cipher_suites,
              dtls13_cipher_suites: self.dtls13_cipher_suites,
              kx_groups: self.kx_groups,
@@ -154,7 +156,7 @@
      }
 --- a/src/crypto/keying.rs
 +++ b/src/crypto/keying.rs
-@@ -32,6 +32,8 @@
+@@ -32,6 +32,8 @@ impl std::fmt::Debug for KeyingMaterial {
  pub enum SrtpProfile {
      /// SRTP_AES128_CM_HMAC_SHA1_80 (RFC 5764)
      AES128_CM_SHA1_80,
@@ -163,7 +165,7 @@
      /// AEAD_AES_128_GCM (RFC 7714)
      AEAD_AES_128_GCM,
      /// AEAD_AES_256_GCM (RFC 7714)
-@@ -53,7 +55,7 @@
+@@ -53,7 +55,7 @@ impl SrtpProfile {
               // MASTER_KEY_LEN * 2 + MASTER_SALT * 2
               // TODO: This is a duplication of info that is held in srtp.rs, because we
               // don't want a dependency in that direction.
@@ -172,7 +174,7 @@
              SrtpProfile::AEAD_AES_128_GCM   => 16 * 2 + 12 * 2,
              SrtpProfile::AEAD_AES_256_GCM   => 32 * 2 + 12 * 2,
          }
-@@ -64,6 +66,7 @@
+@@ -64,6 +66,7 @@ impl std::fmt::Display for SrtpProfile {
      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
          match self {
              SrtpProfile::AES128_CM_SHA1_80 => write!(f, "SRTP_AES128_CM_SHA1_80"),
@@ -182,7 +184,7 @@
          }
 --- a/src/crypto/provider.rs
 +++ b/src/crypto/provider.rs
-@@ -288,6 +288,27 @@
+@@ -288,6 +288,27 @@ pub trait SupportedKxGroup: CryptoSafe {
      /// Start a new key exchange, generating ephemeral keypair.
      /// The provided `buf` will be used to store the public key.
      fn start_exchange(&self, buf: Buf) -> Result<Box<dyn ActiveKeyExchange>, CryptoError>;
@@ -212,7 +214,7 @@
  /// Signature verification against certificates.
 --- a/src/crypto/rust_crypto/kx_group.rs
 +++ b/src/crypto/rust_crypto/kx_group.rs
-@@ -178,18 +178,233 @@
+@@ -178,19 +178,234 @@ impl SupportedKxGroup for P384 {
      }
  }
  
@@ -381,7 +383,7 @@
  #[cfg(test)]
  mod tests {
      use super::*;
-+
+ 
 +    #[test]
 +    fn x25519mlkem768_client_and_server_agree() {
 +        let client = X25519MlKem768Kx
@@ -446,12 +448,13 @@
 +        client.complete(&share, &mut client_secret).expect("client completes");
 +        assert_eq!(&*client_secret, &*server_secret);
 +    }
- 
++
      #[test]
      fn x25519_non_contributory_peer_key_returns_invalid_public_key() {
+         let exchange = X25519Kx
 --- a/src/crypto/validation/mod.rs
 +++ b/src/crypto/validation/mod.rs
-@@ -40,7 +40,10 @@
+@@ -40,7 +40,10 @@ impl CryptoProvider {
          self.kx_groups.iter().copied().filter(|kx| {
              matches!(
                  kx.name(),
@@ -463,7 +466,7 @@
              )
          })
      }
-@@ -364,32 +367,29 @@
+@@ -364,32 +367,29 @@ impl CryptoProvider {
          for kx in self.supported_kx_groups() {
              let group = kx.name();
  
@@ -485,9 +488,18 @@
 -
              let alice_pub = alice.pub_key().to_vec();
 -            let bob_pub = bob.pub_key().to_vec();
-+
+-
+-            let mut alice_secret = Buf::new();
+-            alice.complete(&bob_pub, &mut alice_secret).map_err(|e| {
+-                provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
+-                    group,
+-                    source: e,
+-                })
+-            })?;
+ 
 +            let mut bob_share = Buf::new();
-+            let mut bob_secret = Buf::new();
+             let mut bob_secret = Buf::new();
+-            bob.complete(&alice_pub, &mut bob_secret).map_err(|e| {
 +            kx.server_exchange(&alice_pub, Buf::new(), &mut bob_share, &mut bob_secret)
 +                .map_err(|e| {
 +                    provider_error(CryptoProviderValidationError::KeyExchangeStartFailed {
@@ -495,24 +507,34 @@
 +                        source: e,
 +                    })
 +                })?;
- 
-             let mut alice_secret = Buf::new();
--            alice.complete(&bob_pub, &mut alice_secret).map_err(|e| {
--                provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
--                    group,
--                    source: e,
--                })
--            })?;
--
--            let mut bob_secret = Buf::new();
--            bob.complete(&alice_pub, &mut bob_secret).map_err(|e| {
++
++            let mut alice_secret = Buf::new();
 +            alice.complete(&bob_share, &mut alice_secret).map_err(|e| {
                  provider_error(CryptoProviderValidationError::KeyExchangeCompleteFailed {
                      group,
                      source: e,
+@@ -735,8 +735,16 @@ mod tests_rust_crypto {
+     #[test]
+     fn test_default_provider_has_kx_groups() {
+         let provider = rust_crypto::default_provider();
+-        let count = provider.supported_kx_groups().count();
+-        assert_eq!(count, 3); // X25519, P-256, and P-384
++        let groups: Vec<_> = provider.supported_kx_groups().map(|kx| kx.name()).collect();
++        assert_eq!(
++            groups,
++            [
++                NamedGroup::X25519MLKEM768,
++                NamedGroup::X25519,
++                NamedGroup::Secp256r1,
++                NamedGroup::Secp384r1,
++            ]
++        );
+     }
+ 
+     #[test]
 --- a/src/dtls12/client.rs
 +++ b/src/dtls12/client.rs
-@@ -95,6 +95,14 @@
+@@ -95,6 +95,14 @@ pub(crate) enum LocalEvent {
  }
  
  impl Client {
@@ -527,7 +549,7 @@
      pub(crate) fn new_with_engine(mut engine: Engine, now: Instant) -> Client {
          engine.set_client(true);
          let extension_data = engine.pop_buffer();
-@@ -528,7 +536,13 @@
+@@ -528,7 +536,13 @@ impl State {
              .srtp_profiles()
              .and_then(|profiles| profiles.first())
          {
@@ -544,7 +566,7 @@
          // Without extended master secret, in DTLS1.2 a security attack
 --- a/src/dtls12/context.rs
 +++ b/src/dtls12/context.rs
-@@ -183,6 +183,7 @@
+@@ -183,6 +183,7 @@ impl CryptoContext {
          let kx_group = self
              .provider()
              .supported_kx_groups()
@@ -552,7 +574,7 @@
              .find(|g| g.name() == named_group)
              .ok_or(CryptoError::UnsupportedEcdheNamedGroup(named_group))?;
  
-@@ -202,6 +203,7 @@
+@@ -202,6 +203,7 @@ impl CryptoContext {
          let kx_group = self
              .provider()
              .supported_kx_groups()
@@ -562,7 +584,7 @@
  
 --- a/src/dtls12/message/client_hello.rs
 +++ b/src/dtls12/message/client_hello.rs
-@@ -92,7 +92,7 @@
+@@ -92,7 +92,7 @@ impl ClientHello {
          ranges.push((ExtensionType::SignatureAlgorithms, start_pos, buf.len()));
  
          // Add use_srtp extension for DTLS-SRTP support
@@ -573,7 +595,7 @@
          ranges.push((ExtensionType::UseSrtp, start_pos, buf.len()));
 --- a/src/dtls12/message/extensions/use_srtp.rs
 +++ b/src/dtls12/message/extensions/use_srtp.rs
-@@ -15,6 +15,7 @@
+@@ -15,6 +15,7 @@ pub type SrtpProfileVec = ArrayVec<SrtpProfileId, { SrtpProfileId::supported().l
  pub enum SrtpProfileId {
      #[default]
      SRTP_AES128_CM_SHA1_80 = 0x0001,
@@ -581,7 +603,7 @@
      SRTP_AEAD_AES_128_GCM = 0x0007,
      SRTP_AEAD_AES_256_GCM = 0x0008,
  }
-@@ -24,6 +25,7 @@
+@@ -24,6 +25,7 @@ impl SrtpProfileId {
          let (input, value) = be_u16(input)?;
          let profile = match value {
              0x0001 => SrtpProfileId::SRTP_AES128_CM_SHA1_80,
@@ -589,7 +611,7 @@
              0x0007 => SrtpProfileId::SRTP_AEAD_AES_128_GCM,
              0x0008 => SrtpProfileId::SRTP_AEAD_AES_256_GCM,
              _ => {
-@@ -41,16 +43,17 @@
+@@ -41,16 +43,17 @@ impl SrtpProfileId {
      }
  
      /// All recognized SRTP profile IDs (every non-`Unknown` variant).
@@ -609,7 +631,7 @@
          Self::all()
      }
  }
-@@ -59,6 +62,7 @@
+@@ -59,6 +62,7 @@ impl From<SrtpProfile> for SrtpProfileId {
      fn from(profile: SrtpProfile) -> Self {
          match profile {
              SrtpProfile::AES128_CM_SHA1_80 => SrtpProfileId::SRTP_AES128_CM_SHA1_80,
@@ -617,7 +639,7 @@
              SrtpProfile::AEAD_AES_128_GCM => SrtpProfileId::SRTP_AEAD_AES_128_GCM,
              SrtpProfile::AEAD_AES_256_GCM => SrtpProfileId::SRTP_AEAD_AES_256_GCM,
          }
-@@ -69,6 +73,7 @@
+@@ -69,6 +73,7 @@ impl From<SrtpProfileId> for SrtpProfile {
      fn from(profile: SrtpProfileId) -> Self {
          match profile {
              SrtpProfileId::SRTP_AES128_CM_SHA1_80 => SrtpProfile::AES128_CM_SHA1_80,
@@ -625,20 +647,20 @@
              SrtpProfileId::SRTP_AEAD_AES_128_GCM => SrtpProfile::AEAD_AES_128_GCM,
              SrtpProfileId::SRTP_AEAD_AES_256_GCM => SrtpProfile::AEAD_AES_256_GCM,
          }
-@@ -85,6 +90,12 @@
- impl UseSrtpExtension {
-     pub fn new(profiles: SrtpProfileVec, mki: ArrayVec<u8, 255>) -> Self {
+@@ -87,6 +92,12 @@ impl UseSrtpExtension {
          UseSrtpExtension { profiles, mki }
-+    }
-+
+     }
+ 
 +    /// Config::build validates the maximum profile count before this internal conversion.
 +    pub fn with_profiles(profiles: &[SrtpProfile]) -> Self {
 +        let profiles: SrtpProfileVec = profiles.iter().copied().map(Into::into).collect();
 +        Self { profiles, mki: ArrayVec::new() }
-     }
- 
++    }
++
      /// Create a default UseSrtpExtension with standard profiles
-@@ -118,6 +129,9 @@
+     pub fn default() -> Self {
+         let mut profiles = SrtpProfileVec::new();
+@@ -118,6 +129,9 @@ impl UseSrtpExtension {
              let (rest, value) = be_u16(profile_input)?;
              profiles_rest = rest;
              match value {
@@ -648,9 +670,43 @@
                  0x0001 => profiles
                      .try_push(SrtpProfileId::SRTP_AES128_CM_SHA1_80)
                      .map_err(|_| Err::Failure(Error::new(profile_input, ErrorKind::LengthValue)))?,
+@@ -214,19 +228,20 @@ mod tests {
+         // Provided bytes: [0,8,0,7,0,8,0,1,0,2,0]
+         // Meaning:
+         // 0x0008 -> profiles length = 8 bytes (4 profile IDs)
+-        // profiles: 0x0007, 0x0008, 0x0001, 0x0002 (0x0002 is unknown and should be ignored)
++        // profiles: 0x0007, 0x0008, 0x0001, 0x0002
+         // MKI length = 0
+         let bytes = [0, 8, 0, 7, 0, 8, 0, 1, 0, 2, 0];
+ 
+         let (_, parsed) = UseSrtpExtension::parse(&bytes).expect("parse UseSrtpExtension");
+ 
+-        // Expect only the three known profiles, in the same order as offered
++        // Expect the four known profiles, in the same order as offered
+         assert_eq!(
+             parsed.profiles.as_slice(),
+             &[
+                 SrtpProfileId::SRTP_AEAD_AES_128_GCM,
+                 SrtpProfileId::SRTP_AEAD_AES_256_GCM,
+-                SrtpProfileId::SRTP_AES128_CM_SHA1_80
++                SrtpProfileId::SRTP_AES128_CM_SHA1_80,
++                SrtpProfileId::SRTP_AES128_CM_SHA1_32
+             ]
+         );
+         assert_eq!(parsed.mki, ArrayVec::<u8, 255>::new());
+@@ -235,7 +250,8 @@ mod tests {
+     #[test]
+     fn too_many_supported_srtp_profiles_are_rejected() {
+         let bytes = [
+-            0x00, 0x08, // Four profile IDs.
++            0x00, 0x0a, // Five profile IDs.
++            0x00, 0x01, // SRTP_AES128_CM_SHA1_80.
+             0x00, 0x01, // SRTP_AES128_CM_SHA1_80.
+             0x00, 0x01, // SRTP_AES128_CM_SHA1_80.
+             0x00, 0x01, // SRTP_AES128_CM_SHA1_80.
 --- a/src/dtls12/server.rs
 +++ b/src/dtls12/server.rs
-@@ -124,6 +124,14 @@
+@@ -124,6 +124,14 @@ enum State {
  }
  
  impl Server {
@@ -665,7 +721,7 @@
      /// Create a new DTLS server
      pub fn new(config: Arc<Config>, certificate: crate::DtlsCertificate, now: Instant) -> Server {
          assert!(
-@@ -455,11 +463,7 @@
+@@ -455,11 +463,7 @@ impl State {
          if let Some(profiles) = client_srtp_profiles {
              // Map client profile ids to SrtpProfile, then pick our preferred
              let mut selected_profile: Option<SrtpProfile> = None;
@@ -678,7 +734,7 @@
                  if profiles.iter().any(|pid| preferred == (*pid).into()) {
                      selected_profile = Some(preferred);
                      break;
-@@ -554,6 +558,7 @@
+@@ -554,6 +558,7 @@ impl State {
              .config()
              .kx_groups()
              .map(|g| g.name())
@@ -686,7 +742,7 @@
              .collect();
          let selected_named_group = select_named_group(
              server.client_supported_groups.as_ref(),
-@@ -1220,6 +1225,7 @@
+@@ -1220,6 +1225,7 @@ fn handshake_create_server_hello(
          SrtpProfile::AEAD_AES_256_GCM => SrtpProfileId::SRTP_AEAD_AES_256_GCM,
          SrtpProfile::AEAD_AES_128_GCM => SrtpProfileId::SRTP_AEAD_AES_128_GCM,
          SrtpProfile::AES128_CM_SHA1_80 => SrtpProfileId::SRTP_AES128_CM_SHA1_80,
@@ -696,7 +752,7 @@
      let sh = ServerHello::new(
 --- a/src/dtls13/client.rs
 +++ b/src/dtls13/client.rs
-@@ -221,6 +221,10 @@
+@@ -221,6 +221,10 @@ impl Client {
          }
      }
  
@@ -707,7 +763,7 @@
      pub fn into_server(self) -> Server {
          Server::new_with_engine(self.engine, self.last_now, false)
      }
-@@ -664,6 +668,7 @@
+@@ -664,6 +668,7 @@ impl State {
          key_exchange
              .complete(peer_pub_key, &mut shared_secret)
              .map_err(Error::CryptoError)?;
@@ -715,7 +771,7 @@
  
          // Derive handshake secrets
          let (c_hs_traffic, s_hs_traffic, handshake_secret) =
-@@ -706,7 +711,13 @@
+@@ -706,7 +711,13 @@ impl State {
          };
  
          if let Some(profile) = ee.srtp_profiles().and_then(|profiles| profiles.first()) {
@@ -730,7 +786,7 @@
          }
  
          client.engine.advance_peer_handshake_seq();
-@@ -1231,7 +1242,7 @@
+@@ -1231,7 +1242,7 @@ fn handshake_create_client_hello(
  
      // 2. supported_groups extension
      let sg_start = ext_buf.len();
@@ -739,7 +795,7 @@
      let sg = SupportedGroupsExtension { groups };
      sg.serialize(&mut ext_buf);
      let sg_end = ext_buf.len();
-@@ -1267,7 +1278,7 @@
+@@ -1267,7 +1278,7 @@ fn handshake_create_client_hello(
  
      // 5. use_srtp extension
      let srtp_start = ext_buf.len();
@@ -750,7 +806,7 @@
      extensions.push(Extension {
 --- a/src/dtls13/engine.rs
 +++ b/src/dtls13/engine.rs
-@@ -64,6 +64,9 @@
+@@ -64,6 +64,9 @@ pub struct Engine {
      /// The cipher suite in use. Set by ServerHello.
      cipher_suite: Option<Dtls13CipherSuite>,
  
@@ -760,7 +816,7 @@
      /// Handshake send keys (epoch 2)
      hs_send_keys: Option<EpochKeys>,
  
-@@ -224,6 +227,7 @@
+@@ -224,6 +227,7 @@ impl Engine {
              queue_rx: QueueRx::new(),
              queue_tx: QueueTx::new(),
              cipher_suite: None,
@@ -768,24 +824,24 @@
              hs_send_keys: None,
              hs_recv_keys: None,
              hs_expected_recv_seq: 0,
-@@ -315,6 +319,14 @@
- 
-     pub fn cipher_suite(&self) -> Option<Dtls13CipherSuite> {
+@@ -317,6 +321,14 @@ impl Engine {
          self.cipher_suite
-+    }
-+
+     }
+ 
 +    pub fn negotiated_kx_group(&self) -> Option<crate::types::NamedGroup> {
 +        self.negotiated_kx_group
 +    }
 +
 +    pub fn set_negotiated_kx_group(&mut self, group: crate::types::NamedGroup) {
 +        self.negotiated_kx_group = Some(group);
-     }
- 
++    }
++
      pub fn set_cipher_suite(&mut self, cipher_suite: Dtls13CipherSuite) {
+         self.cipher_suite = Some(cipher_suite);
+     }
 --- a/src/dtls13/message/client_hello.rs
 +++ b/src/dtls13/message/client_hello.rs
-@@ -30,8 +30,8 @@
+@@ -30,8 +30,8 @@ pub struct ClientHello {
  struct ParsedExtensions {
      supported_versions: Option<SupportedVersionsClientHello>,
      key_share: Option<KeyShareClientHello>,
@@ -796,7 +852,7 @@
  }
  
  impl ClientHello {
-@@ -207,11 +207,11 @@
+@@ -207,11 +207,11 @@ impl ClientHello {
          self.parsed_extensions.key_share.as_ref()
      }
  
@@ -812,7 +868,7 @@
  
 --- a/src/dtls13/message/encrypted_extensions.rs
 +++ b/src/dtls13/message/encrypted_extensions.rs
-@@ -12,7 +12,7 @@
+@@ -12,7 +12,7 @@ use nom::number::complete::be_u16;
  pub struct EncryptedExtensions {
      pub extensions: ArrayVec<Extension, 5>,
      // Receive-side values; outbound serialization uses the raw extensions above.
@@ -821,7 +877,7 @@
  }
  
  impl EncryptedExtensions {
-@@ -70,7 +70,7 @@
+@@ -70,7 +70,7 @@ impl EncryptedExtensions {
          }
      }
  
@@ -832,7 +888,7 @@
  
 --- a/src/dtls13/message/extensions/supported_groups.rs
 +++ b/src/dtls13/message/extensions/supported_groups.rs
-@@ -9,7 +9,7 @@
+@@ -9,7 +9,7 @@ use nom::error::{Error, ErrorKind};
  /// SupportedGroups extension as defined in RFC 8422
  #[derive(Debug, Clone, PartialEq, Eq)]
  pub struct SupportedGroupsExtension {
@@ -841,7 +897,7 @@
  }
  
  impl SupportedGroupsExtension {
-@@ -24,7 +24,7 @@
+@@ -24,7 +24,7 @@ impl SupportedGroupsExtension {
              return Err(Err::Failure(Error::new(input, ErrorKind::LengthValue)));
          }
  
@@ -852,7 +908,7 @@
          while !current_input.is_empty() {
 --- a/src/dtls13/message/extensions/use_srtp.rs
 +++ b/src/dtls13/message/extensions/use_srtp.rs
-@@ -13,6 +13,7 @@
+@@ -13,6 +13,7 @@ use nom::{Err, IResult};
  pub enum SrtpProfileId {
      #[default]
      SRTP_AES128_CM_SHA1_80 = 0x0001,
@@ -860,7 +916,7 @@
      SRTP_AEAD_AES_128_GCM = 0x0007,
      SRTP_AEAD_AES_256_GCM = 0x0008,
  }
-@@ -22,6 +23,7 @@
+@@ -22,6 +23,7 @@ impl SrtpProfileId {
          let (input, value) = be_u16(input)?;
          let profile = match value {
              0x0001 => SrtpProfileId::SRTP_AES128_CM_SHA1_80,
@@ -868,7 +924,7 @@
              0x0007 => SrtpProfileId::SRTP_AEAD_AES_128_GCM,
              0x0008 => SrtpProfileId::SRTP_AEAD_AES_256_GCM,
              _ => {
-@@ -39,16 +41,17 @@
+@@ -39,16 +41,17 @@ impl SrtpProfileId {
      }
  
      /// All recognized SRTP profile IDs (every non-`Unknown` variant).
@@ -888,7 +944,7 @@
          Self::all()
      }
  }
-@@ -57,6 +60,7 @@
+@@ -57,6 +60,7 @@ impl From<SrtpProfile> for SrtpProfileId {
      fn from(profile: SrtpProfile) -> Self {
          match profile {
              SrtpProfile::AES128_CM_SHA1_80 => SrtpProfileId::SRTP_AES128_CM_SHA1_80,
@@ -896,7 +952,7 @@
              SrtpProfile::AEAD_AES_128_GCM => SrtpProfileId::SRTP_AEAD_AES_128_GCM,
              SrtpProfile::AEAD_AES_256_GCM => SrtpProfileId::SRTP_AEAD_AES_256_GCM,
          }
-@@ -67,6 +71,7 @@
+@@ -67,6 +71,7 @@ impl From<SrtpProfileId> for SrtpProfile {
      fn from(profile: SrtpProfileId) -> Self {
          match profile {
              SrtpProfileId::SRTP_AES128_CM_SHA1_80 => SrtpProfile::AES128_CM_SHA1_80,
@@ -904,7 +960,7 @@
              SrtpProfileId::SRTP_AEAD_AES_128_GCM => SrtpProfile::AEAD_AES_128_GCM,
              SrtpProfileId::SRTP_AEAD_AES_256_GCM => SrtpProfile::AEAD_AES_256_GCM,
          }
-@@ -76,13 +81,19 @@
+@@ -76,15 +81,21 @@ impl From<SrtpProfileId> for SrtpProfile {
  /// UseSrtp extension as defined in RFC 5764
  #[derive(Debug, Clone, PartialEq, Eq)]
  pub struct UseSrtpExtension {
@@ -917,16 +973,18 @@
 -    pub fn new(profiles: ArrayVec<SrtpProfileId, 3>, mki: ArrayVec<u8, 255>) -> Self {
 +    pub fn new(profiles: ArrayVec<SrtpProfileId, 4>, mki: ArrayVec<u8, 255>) -> Self {
          UseSrtpExtension { profiles, mki }
-+    }
-+
+     }
+ 
 +    /// Config::build validates the maximum profile count before this internal conversion.
 +    pub fn with_profiles(profiles: &[SrtpProfile]) -> Self {
 +        let profiles: ArrayVec<SrtpProfileId, 4> = profiles.iter().copied().map(Into::into).collect();
 +        Self { profiles, mki: ArrayVec::new() }
-     }
- 
++    }
++
      /// Create a default UseSrtpExtension with standard profiles
-@@ -108,7 +119,7 @@
+     pub fn default() -> Self {
+         let mut profiles = ArrayVec::new();
+@@ -108,7 +119,7 @@ impl UseSrtpExtension {
          let (input, profiles_data) = take(profiles_length)(input)?;
  
          // Parse the profiles (ignore unknown profile IDs instead of failing)
@@ -935,7 +993,7 @@
          let mut profiles_rest = profiles_data;
  
          while profiles_rest.len() >= 2 {
-@@ -116,6 +127,9 @@
+@@ -116,6 +127,9 @@ impl UseSrtpExtension {
              let (rest, value) = be_u16(profile_input)?;
              profiles_rest = rest;
              match value {
@@ -945,9 +1003,29 @@
                  0x0001 => profiles
                      .try_push(SrtpProfileId::SRTP_AES128_CM_SHA1_80)
                      .map_err(|_| Err::Failure(Error::new(profile_input, ErrorKind::LengthValue)))?,
+@@ -218,7 +232,8 @@ mod tests {
+             &[
+                 SrtpProfileId::SRTP_AEAD_AES_128_GCM,
+                 SrtpProfileId::SRTP_AEAD_AES_256_GCM,
+-                SrtpProfileId::SRTP_AES128_CM_SHA1_80
++                SrtpProfileId::SRTP_AES128_CM_SHA1_80,
++                SrtpProfileId::SRTP_AES128_CM_SHA1_32
+             ]
+         );
+         assert_eq!(parsed.mki, ArrayVec::<u8, 255>::new());
+@@ -237,7 +252,8 @@ mod tests {
+     #[test]
+     fn too_many_supported_srtp_profiles_are_rejected() {
+         let bytes = [
+-            0x00, 0x08, // Four profile IDs.
++            0x00, 0x0a, // Five profile IDs.
++            0x00, 0x01, // SRTP_AES128_CM_SHA1_80.
+             0x00, 0x01, // SRTP_AES128_CM_SHA1_80.
+             0x00, 0x01, // SRTP_AES128_CM_SHA1_80.
+             0x00, 0x01, // SRTP_AES128_CM_SHA1_80.
 --- a/src/dtls13/server.rs
 +++ b/src/dtls13/server.rs
-@@ -216,6 +216,11 @@
+@@ -216,6 +216,11 @@ impl Server {
          Client::new_with_engine(self.engine, self.last_now)
      }
  
@@ -959,7 +1037,7 @@
      /// Whether this server is in auto-sense mode.
      pub fn is_auto_mode(&self) -> bool {
          self.auto_mode
-@@ -539,22 +544,41 @@
+@@ -539,22 +544,41 @@ impl State {
  
          // Pre-compute whether we also need a key_share group selection, so
          // we can piggyback it on a cookie HRR (avoiding two sequential HRRs).
@@ -973,13 +1051,13 @@
 -        let has_matching_key_share = key_shares
 +        // Best group both sides support, in our preference order.
 +        let best_common_group = our_groups
-             .iter()
--            .any(|entry| our_groups.contains(&entry.group));
++            .iter()
 +            .find(|g| client_groups.contains(g))
 +            .copied();
 +        // The key share we could use right away, in our preference order.
 +        let usable_share_group = our_groups
-+            .iter()
+             .iter()
+-            .any(|entry| our_groups.contains(&entry.group));
 +            .find(|g| key_shares.iter().any(|entry| entry.group == **g))
 +            .copied();
 +        let has_matching_key_share = usable_share_group.is_some();
@@ -990,26 +1068,26 @@
 +        let upgrade_to_post_quantum = !server.hello_retry
 +            && best_common_group.is_some_and(|g| g.is_post_quantum_hybrid())
 +            && usable_share_group != best_common_group;
-+
+ 
+-        // Determine which group to request if key_share is missing
+-        let hrr_group = if !has_matching_key_share {
 +        debug!(
 +            "Key exchange offer: client shares {:?}, client groups {:?}, ours {:?}",
 +            key_shares.iter().map(|e| e.group).collect::<ArrayVec<NamedGroup, { NamedGroup::supported().len() }>>(),
 +            client_groups,
-+            our_groups
-+        );
- 
-         // Determine which group to request if key_share is missing
--        let hrr_group = if !has_matching_key_share {
--            our_groups
+             our_groups
 -                .iter()
 -                .find(|g| client_groups.contains(g))
 -                .copied()
++        );
++
++        // Determine which group to request if key_share is missing
 +        let hrr_group = if !has_matching_key_share || upgrade_to_post_quantum {
 +            best_common_group
          } else {
              None
          };
-@@ -611,6 +635,13 @@
+@@ -611,6 +635,13 @@ impl State {
  
                  return Ok(Self::AwaitClientHello);
              }
@@ -1023,7 +1101,7 @@
          } else if let Some(ref cookie_bytes) = client_cookie_data {
              // Validate if a cookie was provided even when not required
              let expected_cookie = compute_cookie(
-@@ -627,19 +658,19 @@
+@@ -627,19 +658,19 @@ impl State {
              }
          }
  
@@ -1051,7 +1129,7 @@
  
              return if let Some(group) = common_group {
                  // Need HRR for key exchange
-@@ -692,26 +723,25 @@
+@@ -692,26 +723,25 @@ impl State {
                  crate::CryptoError::KeyExchangeGroupNotFound(selected_group),
              ))?;
  
@@ -1089,7 +1167,7 @@
  
          // Select SRTP profile: first from client list that the server supports.
          // Per RFC 5764 Section 4.1.1, the server MUST select a profile that
-@@ -719,7 +749,7 @@
+@@ -719,7 +749,7 @@ impl State {
          if let Some(profiles) = client_srtp_profiles {
              for profile_id in profiles {
                  let profile: SrtpProfile = (*profile_id).into();
@@ -1100,7 +1178,7 @@
                  }
 --- a/src/error.rs
 +++ b/src/error.rs
-@@ -416,6 +416,8 @@
+@@ -416,6 +416,8 @@ pub enum CertificateError {
  #[derive(Debug, Clone, PartialEq, Eq)]
  #[non_exhaustive]
  pub enum SecurityError {
@@ -1109,7 +1187,7 @@
      /// `HelloVerifyRequest` used an unsupported protocol version.
      UnsupportedHelloVerifyRequestVersion(ProtocolVersion),
      /// A server selected an unsupported protocol version.
-@@ -538,6 +540,8 @@
+@@ -538,6 +540,8 @@ pub enum TimeoutError {
  #[derive(Debug, Clone, PartialEq, Eq)]
  #[non_exhaustive]
  pub enum ConfigError {
@@ -1118,7 +1196,7 @@
      /// The configured MTU is smaller than dimpl permits.
      MtuTooSmall {
          /// The configured MTU.
-@@ -1092,6 +1096,7 @@
+@@ -1092,6 +1096,7 @@ impl fmt::Display for CertificateError {
  impl fmt::Display for SecurityError {
      fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
          match self {
@@ -1126,7 +1204,7 @@
              Self::UnsupportedHelloVerifyRequestVersion(version) => {
                  write!(
                      f,
-@@ -1232,6 +1237,7 @@
+@@ -1232,6 +1237,7 @@ impl fmt::Display for TimeoutError {
  impl fmt::Display for ConfigError {
      fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
          match self {
@@ -1136,14 +1214,10 @@
              }
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -558,6 +558,21 @@
-                     Some(ProtocolVersion::DTLS1_3)
-                 }
-             }
-+            Inner::ClientPending(_) => None,
-+        }
-+    }
-+
+@@ -562,6 +562,21 @@ impl Dtls {
+         }
+     }
+ 
 +    /// Returns the key exchange group the handshake agreed, such as
 +    /// [`NamedGroup::X25519MLKEM768`] for a post-quantum hybrid exchange.
 +    ///
@@ -1155,12 +1229,16 @@
 +            Inner::Server12(s) => s.negotiated_kx_group(),
 +            Inner::Client13(c) => c.negotiated_kx_group(),
 +            Inner::Server13(s) => s.negotiated_kx_group(),
-             Inner::ClientPending(_) => None,
-         }
-     }
++            Inner::ClientPending(_) => None,
++        }
++    }
++
+     /// Return true while DTLS shutdown is in progress.
+     ///
+     /// This becomes true after local shutdown starts, or while a received
 --- a/src/types.rs
 +++ b/src/types.rs
-@@ -141,6 +141,9 @@
+@@ -141,6 +141,9 @@ impl NamedGroup {
      pub const X25519: Self = Self(29);
      /// X448 (Curve448 for ECDHE).
      pub const X448: Self = Self(30);
@@ -1170,7 +1248,7 @@
  
      /// Convert a wire format u16 value to a `NamedGroup`.
      pub const fn from_u16(value: u16) -> Self {
-@@ -154,7 +157,14 @@
+@@ -154,7 +157,14 @@ impl NamedGroup {
  
      /// Returns true if this is not a known TLS named group wire value.
      pub const fn is_unknown(&self) -> bool {
@@ -1186,7 +1264,7 @@
      }
  
      /// Parse a `NamedGroup` from wire format.
-@@ -169,7 +179,7 @@
+@@ -169,7 +179,7 @@ impl NamedGroup {
      }
  
      /// All recognized named groups (every non-`Unknown` variant).
@@ -1195,7 +1273,7 @@
          &[
              NamedGroup::Sect163k1,
              NamedGroup::Sect163r1,
-@@ -198,12 +208,14 @@
+@@ -198,12 +208,14 @@ impl NamedGroup {
              NamedGroup::Secp521r1,
              NamedGroup::X25519,
              NamedGroup::X448,
@@ -1211,7 +1289,7 @@
              NamedGroup::X25519,
              NamedGroup::Secp256r1,
              NamedGroup::Secp384r1,
-@@ -242,6 +254,7 @@
+@@ -242,6 +254,7 @@ impl fmt::Debug for NamedGroup {
              NamedGroup::Secp521r1 => f.write_str("Secp521r1"),
              NamedGroup::X25519 => f.write_str("X25519"),
              NamedGroup::X448 => f.write_str("X448"),
@@ -1219,3 +1297,83 @@
              _ => f.debug_tuple("Unknown").field(&self.0).finish(),
          }
      }
+--- a/tests/dtls13_cookie.rs
++++ b/tests/dtls13_cookie.rs
+@@ -15,9 +15,26 @@ use std::time::Instant;
+ 
+ use dimpl::{Dtls, DtlsCertificate};
+ 
+-use crate::common::{drain_outputs, dtls13_config};
++use crate::common::{complete_dtls13_handshake, drain_outputs, dtls13_config, dtls13_config_with_mtu};
+ use crate::ossl_helper::{DtlsCertOptions, OsslDtlsCert};
+ 
++// The cookie fixtures inspect complete Hello extensions in a single datagram.
++// Leave room for the hybrid share and the retry cookie in the 2048-byte test buffer.
++fn cookie_fixture() -> Arc<dimpl::Config> {
++    dtls13_config_with_mtu(2048)
++}
++
++#[test]
++fn dtls13_cookie_retry_completes_at_default_mtu() {
++    let config = dtls13_config();
++    let now = Instant::now();
++    let mut client = Dtls::new_13(Arc::clone(&config), certificate(), now);
++    client.set_active(true);
++    let mut server = Dtls::new_13(config, certificate(), now);
++    server.set_active(false);
++    complete_dtls13_handshake(&mut client, &mut server, now);
++}
++
+ fn certificate() -> DtlsCertificate {
+     let cert = OsslDtlsCert::new(DtlsCertOptions::default());
+     DtlsCertificate {
+@@ -115,7 +132,7 @@ fn dtls13_client_rejects_hrr_cookie_extension_trailing_bytes() {
+ 
+     let client_cert = certificate();
+     let server_cert = certificate();
+-    let config = dtls13_config();
++    let config = cookie_fixture();
+     let now = Instant::now();
+ 
+     let mut client = Dtls::new_13(Arc::clone(&config), client_cert, now);
+@@ -163,7 +180,7 @@ fn dtls13_server_rejects_clienthello_cookie_extension_trailing_bytes() {
+ 
+     let client_cert = certificate();
+     let server_cert = certificate();
+-    let config = dtls13_config();
++    let config = cookie_fixture();
+     let now = Instant::now();
+ 
+     let mut client = Dtls::new_13(Arc::clone(&config), client_cert, now);
+@@ -213,7 +230,7 @@ fn dtls13_cookie_only_retry_preserves_key_share() {
+     const COOKIE: u16 = 44;
+     const KEY_SHARE: u16 = 51;
+ 
+-    let config = dtls13_config();
++    let config = cookie_fixture();
+     let now = Instant::now();
+     let mut client = Dtls::new_13(Arc::clone(&config), certificate(), now);
+     client.set_active(true);
+@@ -271,6 +288,7 @@ fn dtls13_wolfssl_cookie_only_retry_preserves_key_share() {
+     use std::time::Duration;
+ 
+     use crate::wolfssl_helper::WolfDtlsCert;
++    use dimpl::crypto::NamedGroup;
+ 
+     const COOKIE: u16 = 44;
+     const KEY_SHARE: u16 = 51;
+@@ -280,7 +298,13 @@ fn dtls13_wolfssl_cookie_only_retry_preserves_key_share() {
+     let mut server = wolf_cert.new_dtls13_impl(true).expect("wolfSSL server");
+     let mut events = VecDeque::new();
+     let mut now = Instant::now();
+-    let mut client = Dtls::new_13(dtls13_config(), certificate(), now);
++    // Offer a share supported by both peers so wolfSSL only needs to request
++    // a cookie. The other tests exercise the provider's default hybrid share.
++    let config = dimpl::Config::builder()
++        .kx_groups(&[NamedGroup::Secp256r1])
++        .build()
++        .expect("wolfSSL interop config");
++    let mut client = Dtls::new_13(Arc::new(config), certificate(), now);
+     client.set_active(true);
+ 
+     client.handle_timeout(now).expect("send CH1");

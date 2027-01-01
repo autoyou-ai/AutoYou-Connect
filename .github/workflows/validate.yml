@@ -72,6 +72,15 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Confirm the vendored DTLS source is the official release plus the recorded patch
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/dimpl.crate" https://static.crates.io/crates/dimpl/dimpl-0.9.0.crate
+          echo "b2c7b707106416bb46237cf25b702975015079fc5fa8791232b639bc4619c2de  $RUNNER_TEMP/dimpl.crate" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/upstream"
+          tar -xzf "$RUNNER_TEMP/dimpl.crate" -C "$RUNNER_TEMP/upstream" --strip-components 1
+          patch -s -d "$RUNNER_TEMP/upstream" -p1 < vendor/dimpl/autoyou-dimpl.patch
+          diff -rq -x AUTOYOU-PATCH.md -x autoyou-dimpl.patch "$RUNNER_TEMP/upstream" vendor/dimpl | grep -v "^Only in $RUNNER_TEMP/upstream" > differences.txt || true
+          if [ -s differences.txt ]; then cat differences.txt; exit 1; fi
       - name: Exercise vendored DTLS tests
         run: |
           rustup toolchain install 1.101.0 --profile minimal
