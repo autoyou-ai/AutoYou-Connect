@@ -223,6 +223,10 @@ async fn bidirectional_file_and_media_transfers_space_fanout_range_and_roles() {
     let ana_addr: SocketAddr = format!("127.0.0.1:{}", ana_dash.port).parse().unwrap();
     let ben_addr: SocketAddr = format!("127.0.0.1:{}", ben_dash.port).parse().unwrap();
 
+    let (_, page, _) = raw_http(ana_addr, Method::GET, "/", &[], Bytes::new()).await;
+    let policy = page["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("script-src 'self';") && policy.contains("frame-ancestors 'none'"), "{policy}");
+
     // 1. Dynamic runtime role switching: switching Studio to `client` blocks incoming joins without restart.
     let inv_blocked = dispatch(&host, "invite", &json!({})).await.unwrap()["link"].as_str().unwrap().to_string();
     dispatch(&host, "role", &json!({"role": "client"})).await.unwrap();

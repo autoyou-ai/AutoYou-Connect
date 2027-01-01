@@ -27,6 +27,13 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 type Body = BoxBody<Bytes, Infallible>;
 
+/// Only this app's own scripts run, and no other page can frame it. Web images load after a click in chat.
+const PAGE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+    img-src 'self' data: blob: https: http://127.0.0.1:* http://localhost:*; \
+    media-src 'self' blob: mediastream: http://127.0.0.1:* http://localhost:*; \
+    connect-src 'self' http://127.0.0.1:* http://localhost:*; \
+    object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 const NO_PAGE: &str = "There is no page here. Open AutoYou Connect again from the app.";
 const CANNOT_READ: &str = "That file couldn't be read. Try again.";
 
@@ -212,7 +219,11 @@ async fn route_inner(engine: Arc<Engine>, token: &str, request: Request<Incoming
     let path = request.uri().path().to_string();
     if request.method() == Method::GET {
         match path.as_str() {
-            "/" | "/index.html" => return respond(StatusCode::OK, "text/html; charset=utf-8", ui::INDEX),
+            "/" | "/index.html" => {
+                let mut page = respond(StatusCode::OK, "text/html; charset=utf-8", ui::INDEX);
+                page.headers_mut().insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(PAGE_POLICY));
+                return page;
+            }
             "/app.css" => return respond(StatusCode::OK, "text/css; charset=utf-8", ui::CSS),
             "/chat-rich.js" => return respond(StatusCode::OK, "text/javascript; charset=utf-8", ui::CHAT_JS),
             "/chat-rich.css" => return respond(StatusCode::OK, "text/css; charset=utf-8", ui::CHAT_CSS),

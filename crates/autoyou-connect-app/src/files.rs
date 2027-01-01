@@ -49,15 +49,34 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Invisible characters that reorder or hide part of a name, so `invoice<RLO>fdp.exe` reads as `invoiceexe.pdf`.
+fn hides_text(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Windows opens these names as devices in every folder, with or without an extension.
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+}
+
 pub fn sanitize_filename(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
     let cleaned: String = base
         .chars()
+        .filter(|c| !hides_text(*c))
         .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
         .take(200)
         .collect();
     let trimmed = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
-    if trimmed.is_empty() { "attachment".into() } else { trimmed.to_string() }
+    if trimmed.is_empty() {
+        "attachment".into()
+    } else if is_device_name(trimmed) {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
 }
 
 pub fn infer_mime_and_kind(filename: &str, explicit_mime: Option<&str>, explicit_kind: Option<&str>) -> (String, String) {
@@ -827,6 +846,14 @@ mod tests {
         assert_eq!(sanitize_filename("../../etc/passwd"), "passwd");
         assert_eq!(sanitize_filename("..\\secret\\report:2026?.pdf"), "report_2026_.pdf");
         assert_eq!(sanitize_filename("..."), "attachment");
+        assert_eq!(sanitize_filename("invoice\u{202E}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(sanitize_filename("\u{200B}\u{2066}"), "attachment");
+        for device in ["CON", "nul.txt", "Com1.tar.gz", "LPT9"] {
+            assert_eq!(sanitize_filename(device), format!("_{device}"));
+        }
+        for plain in ["console.txt", "com0", "COM10.log", "résumé 履歴書.pdf"] {
+            assert_eq!(sanitize_filename(plain), plain);
+        }
     }
 
     #[test]

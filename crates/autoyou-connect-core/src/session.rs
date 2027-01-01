@@ -555,6 +555,8 @@ impl Inner {
                         let _ = sender.send(Ok(reply));
                     }
                 }
+                // An empty record uses no credit, so queueing it would let a peer grow this queue without limit.
+                StreamRecord::Data(bytes) if bytes.is_empty() => {}
                 StreamRecord::Data(bytes) => {
                     if let Some(entry) = streams.get_mut(&key) {
                         let len = bytes.len() as u64;
@@ -569,7 +571,7 @@ impl Inner {
                     }
                 }
                 StreamRecord::End => {
-                    if let Some(entry) = streams.get_mut(&key) {
+                    if let Some(entry) = streams.get_mut(&key).filter(|entry| !entry.inbound_done) {
                         entry.inbound_done = true;
                         match &entry.inbound {
                             Some(tx) => {
@@ -805,5 +807,51 @@ impl Inner {
             }
         }
         self.link.close(0, &reason);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Link, link::memory_pair};
+    use autoyou_connect_wire::{Principal, SESSION_ALPN, scope};
+
+    #[tokio::test]
+    async fn records_that_use_no_credit_are_not_queued() {
+        let (peer, link) = memory_pair([1; 32], [2; 32], SESSION_ALPN, [3; 32]);
+        let principal = Principal {
+            endpoint_id: "synthetic-endpoint".into(),
+            device_id: "synthetic-device".into(),
+            owner_id: "synthetic-owner".into(),
+            conversation_id: "synthetic-conversation".into(),
+            generation: 1,
+            authorization_epoch: 1,
+            expires_at_ms: now_ms() + 60_000,
+            scopes: vec![scope::FILES.into()],
+        };
+        let session = Session::start(link, SessionRole::Host, principal.try_into().unwrap(), None);
+        let mut records = vec![StreamRecord::Open(serde_json::json!({"kind": "synthetic"}))];
+        records.extend((0..200).map(|_| StreamRecord::Data(Vec::new())));
+        records.push(StreamRecord::Data(b"text".to_vec()));
+        records.extend((0..200).map(|_| StreamRecord::End));
+        for (sequence, record) in records.into_iter().enumerate() {
+            let frame = Frame::new(Lane::Binary, 1, 1, sequence as u64, record.encode().unwrap());
+            peer.send(frame, Delivery::Reliable).await.unwrap();
+        }
+        let incoming = session.accept_stream().await.unwrap();
+        let key = (Lane::Binary as u8, 1);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !lock(&session.inner.streams).get(&key).is_some_and(|entry| entry.inbound_done) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // One data record and one end, whatever else the peer sent.
+        assert_eq!(lock(&session.inner.streams)[&key].early.len(), 2);
+        let mut stream = incoming.accept(serde_json::json!({})).await.unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).await.unwrap();
+        assert_eq!(text, "text");
     }
 }
