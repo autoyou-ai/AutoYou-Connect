@@ -8,6 +8,14 @@ let package = Package(
     products: [.library(name: "AutoYouConnect", targets: ["AutoYouConnect"])],
     targets: [
         .binaryTarget(name: "AutoYouConnectFFI", path: "AutoYouConnectFFI.xcframework"),
-        .target(name: "AutoYouConnect", dependencies: ["AutoYouConnectFFI"], path: "Sources/AutoYouConnect"),
+        .target(
+            name: "AutoYouConnect",
+            dependencies: ["AutoYouConnectFFI"],
+            path: "Sources/AutoYouConnect",
+            linkerSettings: [
+                .linkedFramework("CoreBluetooth"),
+                .linkedFramework("SystemConfiguration"),
+            ]
+        ),
     ]
 )
