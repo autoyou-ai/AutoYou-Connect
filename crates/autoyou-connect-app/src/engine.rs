@@ -258,6 +258,10 @@ pub struct Engine {
     pub dashboard_url: Mutex<Option<String>>,
 }
 
+/// Shown when someone starts a live call to an AutoYou server from Connect.
+pub(crate) const SERVER_CALLS_UNAVAILABLE: &str =
+    "Calls to an AutoYou server are not available in Connect yet. Send a voice message instead.";
+
 impl Engine {
     pub fn new(node: ConnectNode, state_dir: PathBuf, settings: UiSettings, platform: Platform) -> Arc<Self> {
         Self::new_with_network(node, state_dir, settings, platform, false)
@@ -1784,6 +1788,12 @@ impl Engine {
         let peer = self.session(session).filter(|peer| !peer.is_closed());
         if server.is_none() && peer.is_none() {
             return Err(ApiError::new("offline", NOT_CONNECTED));
+        }
+        // An AutoYou server reaches Connect over a data channel only and has no
+        // handler for Connect's call signalling, so it could never answer. A Peer
+        // Link reaches another Connect app, which does.
+        if server.as_ref().is_some_and(|srv| srv.pairing_mode != "peer_link") {
+            return Err(ApiError::invalid(SERVER_CALLS_UNAVAILABLE));
         }
         if !lock(&self.pending_calls).local(session, &event) {
             return Err(ApiError::invalid("This call has already ended."));

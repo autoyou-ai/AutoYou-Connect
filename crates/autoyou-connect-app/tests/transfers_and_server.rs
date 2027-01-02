@@ -914,6 +914,24 @@ async fn autoyou_server_encrypted_otp_sctp_chat_proxy_and_bidirectional_files() 
             .any(|s| s["id"] == server_conv && s["is_autoyou_server"] == true && s["status"] == "online")
     );
 
+    // An AutoYou server has no handler for Connect's call signalling, so a call is
+    // refused before anything is sent instead of ringing forever.
+    let server_session = client.state()["spaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == server_conv)
+        .and_then(|s| s["session"].as_u64())
+        .expect("server conversation carries its session");
+    let refused = dispatch(
+        &client,
+        "call",
+        &json!({"session": server_session, "event": {"event": "call_state", "call_id": "6f9d4c52-7a2e-4d8b-9f1a-3c5e7b9d1f20", "state": "invite", "audio": true, "video": false}}),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.message.contains("voice message"), "{}", refused.message);
+
     // 3. Multi-chunk SCTP `chunk` + `chunk_ack` sliding-window chat in both directions!
     let big_client_msg = format!("LARGE_CLIENT_MSG:{}", "C".repeat(34 * 1024));
     client.chat(&server_conv, &big_client_msg).await.unwrap();

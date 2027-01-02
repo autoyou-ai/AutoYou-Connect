@@ -13,6 +13,10 @@ See [docs/releases/81.9.8.md](docs/releases/81.9.8.md).
   iOS/Android shells, Chrome extension, and Windows packaging.
 - Dependency advisory updates and automated upstream patch verification for vendored `dimpl`.
 - Windows CLI stack-sizing, reserved filename sanitization, and test-harness fixes.
+- Conversations with an AutoYou server no longer show Voice and Video call buttons,
+  because the link to a server carries data only and no server answers Connect's
+  call signalling. Peer Links to another Connect app still call. Voice messages
+  reach servers as before.
 
 ## 81.9.7
 

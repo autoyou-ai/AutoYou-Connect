@@ -454,6 +454,7 @@
   // A Peer Link device can also open in the browser, but it is a phone or computer, not an AutoYou server.
   const isPeerLink = (c) => Boolean(c && c.pairing_mode === 'peer_link');
   const looksLikeServer = (c) => Boolean(c && c.server && !isPeerLink(c));
+  const SERVER_CALL_HINT = 'Calls to an AutoYou server are not available in Connect yet. Send a voice message instead.';
   const pagesHint = (c) => (isPeerLink(c) ? 'See the apps it shares.' : SERVER_PAGES_HINT);
   const isUp = (c) => c.status === 'online' || c.status === 'connecting';
   // Only devices joined with an invite link reconnect by themselves. Peer Link needs a new invitation each time.
@@ -939,7 +940,7 @@
               try { const { url } = await api('open-app', { conversation: selectedObj.id, app: 'web-workspace' }); await openUrl(url); }
               catch (e) { toast(e.message, { error: true }); }
             } }) : null,
-          selectedObj.session ? button('', { size: 'sm', iconName: 'phone', title: 'Voice call', onclick: () => startCall(selectedObj, false) }) : null))
+          selectedObj.session && !looksLikeServer(selectedObj) ? button('', { size: 'sm', iconName: 'phone', title: 'Voice call', onclick: () => startCall(selectedObj, false) }) : null))
       : h('p', { class: 'subtle', style: 'text-align:center;padding:0 16px 16px', text: 'Your connections will appear here.' });
 
     return h('div', { class: 'map' }, svg, inspector);
@@ -969,7 +970,10 @@
     const statusLine = c.status === 'online'
       ? [c.kind === 'visitor' ? 'Connected to you' : 'Online', transportText(c.transport), c.rtt != null ? delayText(c.rtt) : null].filter(Boolean).join(' · ')
       : statusText(c) || c.status;
-    const canCall = Boolean(c.session) && c.kind !== 'my-space';
+    // AutoYou servers take voice messages, not live calls, from Connect: its
+    // link to a server carries data only.
+    const offersCall = c.kind !== 'my-space' && !looksLikeServer(c);
+    const canCall = Boolean(c.session) && offersCall;
     const convTransfers = [...transfersById.values()].filter((t) => t.conversation === c.id);
     const tabs = [
       ['chat', 'Chat', 'chat'],
@@ -995,8 +999,8 @@
           } }) : null,
           desktopSharing && c.session && c.status === 'online' && !c.space && !c.server && !c.peer_link && !isPeerLink(c)
             ? button('', { iconName: 'screen', title: 'Share desktop', onclick: () => desktopSharing.offer(c) }) : null,
-          c.kind === 'my-space' ? null : button('', { iconName: 'phone', title: canCall ? 'Voice call' : 'Connect to call', disabled: !canCall, onclick: () => startCall(c, false) }),
-          c.kind === 'my-space' ? null : button('', { iconName: 'video', title: canCall ? 'Video call' : 'Connect to call', disabled: !canCall, onclick: () => startCall(c, true) }),
+          offersCall ? button('', { iconName: 'phone', title: canCall ? 'Voice call' : 'Connect to call', disabled: !canCall, onclick: () => startCall(c, false) }) : null,
+          offersCall ? button('', { iconName: 'video', title: canCall ? 'Video call' : 'Connect to call', disabled: !canCall, onclick: () => startCall(c, true) }) : null,
           moreMenu(c))),
       h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([id, label, iconName]) =>
         h('button', { class: 'tab', role: 'tab', 'aria-selected': String(route.tab === id), onclick: () => { route.tab = id; render(); } }, icon(iconName, 'icon sm'), label))),
@@ -4334,6 +4338,7 @@
 
   async function startCall(c, video) {
     if (!c.session) return;
+    if (looksLikeServer(c)) { toast(SERVER_CALL_HINT); return; }
     if (callsInBrowser()) {
       try { await native('open_call_in_browser', { session: c.session, video, answer: false }); toast('Your browser is opening the call.'); }
       catch (error) { toast(String(error), { error: true }); }
